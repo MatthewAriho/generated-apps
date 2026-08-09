@@ -685,3 +685,32 @@ html, body {
   max-height: 120px;
   overflow-y: auto;
 }
+
+/* Sort-direction chip (C2) — visually distinct from the sort chips so it
+   reads as a modifier rather than another sort option. */
+.order-chip {
+  border-style: dashed;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Movie search (C1) */
+.search-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  /* 16px stops iOS zooming the page when the field is focused. */
+  font-size: 16px;
+}
+
+.search-input:focus { outline: none; border-color: currentColor; }

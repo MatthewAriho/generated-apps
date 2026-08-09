@@ -26,8 +26,8 @@ Status: ⬜ todo · 🔄 in progress · ✅ done · ⏸️ deferred · ❓ needs
 
 | # | Feature | Difficulty | Status | Notes |
 |---|---------|-----------|--------|-------|
-| C2 | Ordering asc/desc | XS | ⬜ | `SORT_MAP` + `reverse` exist (main.py:202). Add toggle. |
-| C1 | Search function | S | ⬜ | New filter endpoint + search box. |
+| C2 | Ordering asc/desc | XS | ✅ | `order=asc\|desc` param on `/api/movies/watch`; each sort keeps a sensible default (dates desc, foreign asc, **runtime asc — preserved**, see below). Direction chip in the Watch header showing the meaning ("Newest first" / "Longest first" / "Foreign first"), hidden for `random` which has no direction. Changing sort resets to that sort's natural direction. **Caught a regression:** flipping runtime's default to desc broke the pre-existing `test_get_watch_movies_runtime`; original shortest-first is the better default anyway ("what fits tonight?"). |
+| C1 | Search function | S | ✅ | `/api/movies/search?q=&source=&limit=` — matches title, director, genre, country, year; ranked so an exact/prefix title beats an incidental genre match. Debounced search box (250ms) at the top of Watch; results replace the curated strips while searching, Clear restores them; focus/caret restored after re-render. Verified on the real 222-movie library: `dune`→2, `nolan`→Interstellar+Tenet, `1999`→4. |
 | C3 | Mark seen (Plex watched) | M | ⬜ | `MOCK_WATCHED` mocked; wire real Plex watched + badge. |
 | C4 | Friends + Plex servers (their libraries/watchlists) | XL | ⬜ | Plex friends/resources API, multi-server, new model + UI. |
 

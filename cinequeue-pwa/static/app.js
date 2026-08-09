@@ -139,7 +139,12 @@ window.queueFromDetail = async function () {
 
 // ── Watch tab ──────────────────────────────────────────────────────────────
 let watchSort = "random";
+// "" = let the server pick the sensible direction for the chosen sort.
+let watchOrder = "";
 let watchCount = 3;
+let watchQuery = "";
+let _watchSearchCache = [];
+let _searchTimer = null;
 let _watchPlexCache = [];
 let _watchRecommendCache = [];
 
@@ -147,10 +152,23 @@ async function loadWatch() {
   const panel = document.getElementById("panel-watch");
   panel.innerHTML = `<div class="empty-state">Loading...</div>`;
 
+  // Searching replaces the curated strips — showing both at once is noise.
+  if (watchQuery.trim()) {
+    try {
+      const data = await api(`movies/search?q=${encodeURIComponent(watchQuery)}&source=all`);
+      _watchSearchCache = data.movies;
+      renderWatch();
+      tabLoaded.watch = true;
+    } catch (e) {
+      panel.innerHTML = h("div", "empty-state", `Error: ${e.message}`);
+    }
+    return;
+  }
+
   try {
     const [plexData, recData] = await Promise.all([
-      api(`movies/watch?count=${watchCount}&sort=${watchSort}&source=plex`),
-      api(`movies/watch?count=${watchCount}&sort=${watchSort}&source=all`),
+      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=plex`),
+      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=all`),
     ]);
     _watchPlexCache = plexData.movies;
     _watchRecommendCache = recData.movies;
@@ -170,6 +188,27 @@ function renderWatch() {
   _movieDetailCache = [];
   let html = "";
 
+  // Search box — always present so it's discoverable.
+  html += `<div class="search-row">
+    <input class="search-input" id="movie-search" type="search" inputmode="search"
+           placeholder="Search title, director, year\u2026"
+           value="${(watchQuery || "").replace(/"/g, "&quot;")}"
+           oninput="onSearchInput(this.value)" />
+    ${watchQuery ? `<button class="chip" onclick="clearSearch()">Clear</button>` : ""}
+  </div>`;
+
+  if (watchQuery.trim()) {
+    if (_watchSearchCache.length) {
+      html += h("div", "section-label",
+        `Results <span class="section-count">${_watchSearchCache.length}</span>`);
+      html += renderMovieGrid(_watchSearchCache);
+    } else {
+      html += h("div", "empty-state", `Nothing matches "${watchQuery}".`);
+    }
+    panel.innerHTML = html;
+    return;
+  }
+
   // Sort chips + count in a compact header
   html += `<div class="watch-header">
     <div class="filter-row">`;
@@ -177,8 +216,22 @@ function renderWatch() {
     const cls = s === watchSort ? "chip active" : "chip";
     html += `<button class="${cls}" onclick="setSort('${s}')">${sortLabels[s]}</button>`;
   }
-  html += `</div>
-    <div class="count-row">
+  html += `</div>`;
+
+  // Direction toggle. Meaningless for a shuffle, so it's hidden there.
+  if (watchSort !== "random") {
+    const dir = watchOrder || (["plex_date", "lb_date"].includes(watchSort) ? "desc" : "asc");
+    const arrow = dir === "desc" ? "\u2193" : "\u2191";
+    const label = { plex_date: dir === "desc" ? "Newest first" : "Oldest first",
+                    lb_date:   dir === "desc" ? "Newest first" : "Oldest first",
+                    runtime:   dir === "desc" ? "Longest first" : "Shortest first",
+                    foreign:   dir === "asc"  ? "Foreign first" : "Domestic first" }[watchSort] || dir;
+    html += `<div class="filter-row">
+      <button class="chip order-chip" onclick="toggleOrder()" title="Reverse order">${arrow} ${label}</button>
+    </div>`;
+  }
+
+  html += `<div class="count-row">
       <button class="count-btn" onclick="changeCount(-1)">&minus;</button>
       <span class="count-val" id="count-val">${watchCount}</span>
       <button class="count-btn" onclick="changeCount(1)">+</button>
@@ -249,6 +302,44 @@ window.changeCount = function (d) {
 
 window.setSort = function (s) {
   watchSort = s;
+  // Each sort starts at its own natural direction rather than inheriting the
+  // previous one (e.g. switching to Runtime shouldn't mean "shortest first"
+  // just because you'd reversed the date sort).
+  watchOrder = "";
+  tabLoaded.watch = false;
+  loadWatch();
+};
+
+// Called from the direction chip. Resolves the current effective direction
+// first, so the first tap always flips what the user can actually see.
+// Debounced so every keystroke doesn't fire a request; 250ms is below the
+// threshold where typing feels laggy.
+window.onSearchInput = function (v) {
+  watchQuery = v;
+  clearTimeout(_searchTimer);
+  _searchTimer = setTimeout(() => {
+    tabLoaded.watch = false;
+    loadWatch().then(() => {
+      // Re-rendering replaces the input, so restore focus and caret.
+      const el = document.getElementById("movie-search");
+      if (el && document.activeElement !== el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, 250);
+};
+
+window.clearSearch = function () {
+  watchQuery = "";
+  tabLoaded.watch = false;
+  loadWatch();
+};
+
+window.toggleOrder = function () {
+  const descByDefault = ["plex_date", "lb_date"].includes(watchSort);
+  const current = watchOrder || (descByDefault ? "desc" : "asc");
+  watchOrder = current === "desc" ? "asc" : "desc";
   tabLoaded.watch = false;
   loadWatch();
 };

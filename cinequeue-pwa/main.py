@@ -188,16 +188,88 @@ def get_movies():
     }
 
 
+@_app.get("/api/movies/search")
+def search_movies(
+    q: str = "",
+    source: str = "all",
+    limit: int = 60,
+):
+    """Search the loaded library by title, director, genre or year.
+
+    source: plex | lb | all
+    Matching is case-insensitive substring across several fields, because
+    people search for half-remembered things ("cuaron", "1999", "noir") as
+    often as exact titles. Results are ranked so a title match outranks an
+    incidental genre match.
+    """
+    term = (q or "").strip().lower()
+    if not term:
+        return {"query": q, "count": 0, "movies": []}
+
+    if source == "plex":
+        pool = list(_plex_movies)
+    elif source == "lb":
+        pool = list(_lb_movies)
+    else:
+        seen = set()
+        pool = []
+        for m in _plex_movies + _lb_movies:
+            key = (m.get("title", "").lower(), m.get("year", ""))
+            if key not in seen:
+                seen.add(key)
+                pool.append(m)
+
+    def score(m):
+        title = str(m.get("title", "")).lower()
+        if not title:
+            return 0
+        if title == term:
+            return 100
+        if title.startswith(term):
+            return 80
+        if term in title:
+            return 60
+        for field, pts in (("director", 40), ("genre", 25), ("country", 15)):
+            if term in str(m.get(field, "")).lower():
+                return pts
+        if term == str(m.get("year", "")):
+            return 30
+        return 0
+
+    scored = [(score(m), m) for m in pool if not is_bad_movie(m)]
+    hits = [m for sc, m in sorted(
+        (t for t in scored if t[0] > 0),
+        # Highest score first, then newest — stable and predictable.
+        key=lambda t: (-t[0], str(t[1].get("plex_added", "")) ), reverse=False)]
+    return {"query": q, "count": len(hits), "movies": hits[:limit]}
+
+
+# Which direction each sort means when the user hasn't said. Dates and runtime
+# read naturally as "newest/longest first"; foreign is a flag where 0 sorts
+# first, so it wants ascending.
+DEFAULT_SORT_DESC = {
+    "plex_date": True,
+    "lb_date": True,
+    # Shortest-first is the original behaviour and the more useful default
+    # ("what can I fit in tonight?"); the toggle flips it.
+    "runtime": False,
+    "foreign": False,
+}
+
+
 @_app.get("/api/movies/watch")
 def get_watch_movies(
     count: int = 3,
     sort: str = "random",
     source: str = "plex",
+    order: str = "",
 ):
     """Return a selection of movies for the Watch screen.
 
     source: plex, all (plex + letterboxd combined)
-    sort options: random, plex_date, lb_date, foreign, runtime
+    sort:   random, plex_date, lb_date, foreign, runtime
+    order:  asc | desc — omit to use the sensible default for that sort.
+            Ignored for `random`, which has no meaningful direction.
     """
     SORT_MAP = {
         "random": lambda m: random.random(),
@@ -220,9 +292,15 @@ def get_watch_movies(
     sort_fn = SORT_MAP.get(sort, SORT_MAP["random"])
     if sort == "random":
         selected = random.sample(pool, min(count, len(pool)))
+        resolved_order = ""
     else:
-        selected = sorted(pool, key=sort_fn, reverse=(sort in ("plex_date", "lb_date")))[:count]
-    return {"movies": selected, "sort": sort, "count": len(selected)}
+        if order in ("asc", "desc"):
+            descending = order == "desc"
+        else:
+            descending = DEFAULT_SORT_DESC.get(sort, False)
+        resolved_order = "desc" if descending else "asc"
+        selected = sorted(pool, key=sort_fn, reverse=descending)[:count]
+    return {"movies": selected, "sort": sort, "order": resolved_order, "count": len(selected)}
 
 
 @_app.get("/api/movies/recommend")
