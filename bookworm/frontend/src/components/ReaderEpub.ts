@@ -2,17 +2,12 @@ import ePub from "epubjs";
 import type { Book } from "../api";
 import { progress as progressApi } from "../api";
 import { showToast } from "../pages/toast";
+import {
+  DEFAULT_MARGINS, DEFAULT_PREFS, loadPrefs as loadSharedPrefs,
+  savePrefs as saveSharedPrefs, typographyCss,
+  type ReaderPrefs, type ReaderMargins, type ReadingMode,
+} from "../readerPrefs";
 
-interface ReaderMargins { top: number; bottom: number; left: number; right: number; }
-
-type ReadingMode = "scroll" | "pages";
-
-interface ReaderPrefs {
-  theme: "light" | "sepia" | "dark";
-  fontSize: number;
-  margins: ReaderMargins;
-  readingMode: ReadingMode;
-}
 
 interface Annotation {
   cfi: string;
@@ -63,7 +58,6 @@ interface EpubReaderState {
   };
 }
 
-const DEFAULT_MARGINS: ReaderMargins = { top: 8, bottom: 8, left: 24, right: 24 };
 const MARGIN_STEP = 4;
 const MARGIN_MAX: ReaderMargins = { top: 80, bottom: 80, left: 120, right: 120 };
 const UI_HIDE_DELAY = 3000;
@@ -106,7 +100,7 @@ const ANN_BORDER: Record<string, string> = {
 const state: EpubReaderState = {
   book: null, rendition: null, currentCfi: "", lastLocationEvent: null,
   sessionStart: new Date(), saveTimer: null, uiTimer: null,
-  prefs: { theme: "light", fontSize: 100, margins: { ...DEFAULT_MARGINS }, readingMode: "scroll" },
+  prefs: { ...DEFAULT_PREFS, margins: { ...DEFAULT_MARGINS } },
   annotations: [], pendingCfi: null, pendingColor: null, pendingText: "", pendingImage: null,
   bookId: 0, totalPages: 0, locationsReady: false, spineWeights: null, uiVisible: true,
   pageMode: { active: false, container: null, currentPage: 0, totalPageCount: 0, chapterIndex: 0, chapterHtml: "", columnWidth: 0 },
@@ -246,20 +240,10 @@ export function renderEpubReader(_bookData: Book): string {
 // ─── Prefs ───────────────────────────────────────────────────────────────────
 
 function loadPrefs(): ReaderPrefs {
-  try {
-    const p = JSON.parse(localStorage.getItem("bookworm_reader_prefs") ?? "");
-    return {
-      theme: p.theme ?? "light",
-      fontSize: p.fontSize ?? 100,
-      margins: { ...DEFAULT_MARGINS, ...(p.margins ?? {}) },
-      readingMode: p.readingMode ?? "scroll",
-    };
-  } catch {
-    return { theme: "light", fontSize: 100, margins: { ...DEFAULT_MARGINS }, readingMode: "scroll" };
-  }
+  return loadSharedPrefs();
 }
 function savePrefs() {
-  localStorage.setItem("bookworm_reader_prefs", JSON.stringify(state.prefs));
+  saveSharedPrefs(state.prefs);
 }
 
 // ─── epub.js theme ───────────────────────────────────────────────────────────
@@ -279,7 +263,7 @@ function themeRules() {
     },
     "body": {
       "color": `${t.fg} !important`,
-      "line-height": "1.7 !important",
+      "line-height": `${state.prefs.lineHeight} !important`,
       "padding-top": `${margins.top}px !important`,
       "padding-bottom": `${margins.bottom}px !important`,
       "padding-left": `${margins.left}px !important`,
@@ -296,6 +280,15 @@ function themeRules() {
     // every section epub.js renders, including ones rendered AFTER a live
     // theme switch. Colour only => no reflow, so measurement stays intact.
     "body *:not(a):not(.bw-highlight)": { "color": `${t.fg} !important` },
+    // Typography from the shared prefs. font-family is only forced when the
+    // reader picked one — "" leaves the publisher's own fonts alone.
+    "p, div, li, span, body": {
+      ...(state.prefs.fontFamily ? { "font-family": `${state.prefs.fontFamily} !important` } : {}),
+      "text-align": `${state.prefs.textAlign} !important`,
+      ...(state.prefs.textAlign === "justify"
+        ? { "hyphens": "auto", "-webkit-hyphens": "auto" } : {}),
+    },
+    "p": { "margin-bottom": `${state.prefs.paragraphSpacing}em !important` },
     "a": { "color": "#6366f1 !important" },
     ".bw-highlight": { "cursor": "pointer" },
   };
@@ -379,7 +372,10 @@ function applyCustomPageStyles(el: HTMLElement) {
   el.style.background = t.bg;
   el.style.color = t.fg;
   el.style.fontSize = `${fontSize}%`;
-  el.style.lineHeight = "1.7";
+  el.style.lineHeight = String(state.prefs.lineHeight);
+  el.style.textAlign = state.prefs.textAlign;
+  if (state.prefs.fontFamily) el.style.fontFamily = state.prefs.fontFamily;
+  else el.style.removeProperty("font-family");
   el.style.paddingTop = `${margins.top}px`;
   el.style.paddingBottom = `${margins.bottom}px`;
   el.style.paddingLeft = `${margins.left}px`;
@@ -414,7 +410,9 @@ function applyPagesThemeOverride() {
     `.pages-inner a { color: #6366f1 !important; }\n` +
     // Figures must fit the column box, or an oversized image blows out the
     // column width and leaves blank pages after it.
-    `.pages-inner img, .pages-inner svg { max-width: 100% !important; height: auto !important; }`;
+    `.pages-inner img, .pages-inner svg { max-width: 100% !important; height: auto !important; }\n` +
+    `.pages-inner p, .pages-inner div, .pages-inner li { ${typographyCss(state.prefs)} }\n` +
+    `.pages-inner p { margin-bottom: ${state.prefs.paragraphSpacing}em !important; }`;
 }
 
 function syncSettingsUI() {
@@ -432,6 +430,14 @@ function syncSettingsUI() {
     if (el) el.value = String(margins[s]);
   });
 }
+
+// The Settings page edits the same stored prefs; adopt them without a reload.
+window.addEventListener("reader-prefs:changed", (e) => {
+  const next = (e as CustomEvent).detail as ReaderPrefs | undefined;
+  if (!next || (!state.rendition && !state.pageMode.active)) return;
+  state.prefs = { ...state.prefs, ...next };
+  applyPrefs();
+});
 
 function applyReaderChromeTheme() {
   const page = document.getElementById("reader-page");

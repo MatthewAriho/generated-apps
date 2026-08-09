@@ -4,6 +4,10 @@ import { analytics as analyticsApi } from "../api";
 import { getAuthHeaders, clearToken } from "../auth";
 import { navigate } from "../router";
 import { APP_THEMES, getAppTheme, setAppTheme, type AppTheme } from "../theme";
+import {
+  FONT_CHOICES, DEFAULT_PREFS, DEFAULT_MARGINS,
+  loadPrefs, savePrefs, typographyCss, type ReaderPrefs,
+} from "../readerPrefs";
 
 export function renderSettings(): string {
   const currentTheme = getAppTheme();
@@ -28,6 +32,73 @@ export function renderSettings(): string {
       <div class="theme-grid" id="theme-grid">
         ${themeButtons}
       </div>
+    </div>
+
+    <!-- Reading typography (B3) -->
+    <div class="settings-section">
+      <h3>Reading</h3>
+      <p style="font-size:0.85rem;color:var(--muted);margin-bottom:1rem">
+        Applies to every book. Changes show in the preview immediately, and in an
+        open reader without reopening it.
+      </p>
+
+      <div class="type-grid">
+        <label class="type-field">
+          <span>Font</span>
+          <select class="input" id="type-font">
+            ${FONT_CHOICES.map(f => `<option value="${f.value.replace(/"/g, "&quot;")}">${f.label}</option>`).join("")}
+          </select>
+        </label>
+
+        <label class="type-field">
+          <span>Text size — <b id="type-size-val">100%</b></span>
+          <input type="range" id="type-size" min="60" max="200" step="5" />
+        </label>
+
+        <label class="type-field">
+          <span>Line spacing — <b id="type-lh-val">1.7</b></span>
+          <input type="range" id="type-lh" min="1.0" max="2.6" step="0.05" />
+        </label>
+
+        <label class="type-field">
+          <span>Paragraph spacing — <b id="type-para-val">0.6em</b></span>
+          <input type="range" id="type-para" min="0" max="2" step="0.1" />
+        </label>
+
+        <label class="type-field">
+          <span>Alignment</span>
+          <select class="input" id="type-align">
+            <option value="left">Left (ragged right)</option>
+            <option value="justify">Justified</option>
+          </select>
+        </label>
+
+        <label class="type-field">
+          <span>Side margins — <b id="type-margin-val">24px</b></span>
+          <input type="range" id="type-margin" min="0" max="80" step="2" />
+        </label>
+      </div>
+
+      <div class="type-preview-wrap">
+        <div class="type-preview-label">Preview</div>
+        <div class="type-preview" id="type-preview">
+          <h4 id="type-preview-h">Chapter One</h4>
+          <p>
+            A beginning is the time for taking the most delicate care that the balances
+            are correct. Every reader knows this, though few can say precisely why the
+            page in front of them feels comfortable or exhausting.
+          </p>
+          <p>
+            Line spacing, measure, and alignment do most of the work. Justified text on a
+            narrow column opens rivers of white space between words; ragged-right avoids
+            them entirely.
+          </p>
+        </div>
+      </div>
+
+      <button class="btn btn-secondary btn-sm" id="type-reset" style="margin-top:0.75rem">
+        Reset to defaults
+      </button>
     </div>
 
     <!-- Integrations -->
@@ -92,7 +163,80 @@ document.addEventListener("page:mounted", async (e: Event) => {
   bootSettings();
 });
 
+// ── Reading typography (B3) ────────────────────────────────────────────────
+// Edits the same stored prefs the reader uses, so the preview here and the
+// book itself can't disagree — savePrefs() also notifies an open reader.
+function bootTypography(): void {
+  const preview = document.getElementById("type-preview");
+  if (!preview) return;
+
+  let prefs: ReaderPrefs = loadPrefs();
+
+  const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null;
+  const font = $<HTMLSelectElement>("type-font");
+  const size = $<HTMLInputElement>("type-size");
+  const lh = $<HTMLInputElement>("type-lh");
+  const para = $<HTMLInputElement>("type-para");
+  const align = $<HTMLSelectElement>("type-align");
+  const margin = $<HTMLInputElement>("type-margin");
+
+  function render(): void {
+    if (!preview) return;
+    preview.setAttribute("style",
+      `${typographyCss(prefs)} font-size:${prefs.fontSize}%;` +
+      `padding-left:${prefs.margins.left}px; padding-right:${prefs.margins.right}px;`);
+    preview.querySelectorAll("p").forEach(p =>
+      p.style.marginBottom = `${prefs.paragraphSpacing}em`);
+    const setText = (id: string, v: string) => { const e = $(id); if (e) e.textContent = v; };
+    setText("type-size-val", `${prefs.fontSize}%`);
+    setText("type-lh-val", prefs.lineHeight.toFixed(2));
+    setText("type-para-val", `${prefs.paragraphSpacing.toFixed(1)}em`);
+    setText("type-margin-val", `${prefs.margins.left}px`);
+  }
+
+  function syncControls(): void {
+    if (font) font.value = prefs.fontFamily;
+    if (size) size.value = String(prefs.fontSize);
+    if (lh) lh.value = String(prefs.lineHeight);
+    if (para) para.value = String(prefs.paragraphSpacing);
+    if (align) align.value = prefs.textAlign;
+    if (margin) margin.value = String(prefs.margins.left);
+  }
+
+  function commit(patch: Partial<ReaderPrefs>): void {
+    prefs = { ...prefs, ...patch };
+    render();
+    savePrefs(prefs);
+  }
+
+  font?.addEventListener("change", () => commit({ fontFamily: font.value }));
+  align?.addEventListener("change", () => commit({ textAlign: align.value as ReaderPrefs["textAlign"] }));
+  // `input` keeps the preview live while dragging; the write is cheap.
+  size?.addEventListener("input", () => commit({ fontSize: Number(size.value) }));
+  lh?.addEventListener("input", () => commit({ lineHeight: Number(lh.value) }));
+  para?.addEventListener("input", () => commit({ paragraphSpacing: Number(para.value) }));
+  margin?.addEventListener("input", () => {
+    const v = Number(margin.value);
+    // Side margins only — top/bottom stay as set in the reader.
+    commit({ margins: { ...prefs.margins, left: v, right: v } });
+  });
+
+  $("type-reset")?.addEventListener("click", () => {
+    prefs = { ...DEFAULT_PREFS, margins: { ...DEFAULT_MARGINS }, theme: prefs.theme,
+              readingMode: prefs.readingMode };
+    syncControls();
+    render();
+    savePrefs(prefs);
+    showToast("Reading settings reset", "success");
+  });
+
+  syncControls();
+  render();
+}
+
 async function bootSettings(): Promise<void> {
+  bootTypography();
+
   document.getElementById("settings-logout-btn")?.addEventListener("click", () => {
     clearToken();
     navigate("/login");
