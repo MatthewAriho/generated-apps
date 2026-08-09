@@ -1,6 +1,7 @@
-export type AppTheme = "midnight" | "ocean" | "forest" | "ember" | "lavender" | "light" | "cream";
+export type AppTheme = "dark" | "midnight" | "ocean" | "forest" | "ember" | "lavender" | "light" | "cream";
 
 export const APP_THEMES: { id: AppTheme; label: string; preview: string }[] = [
+  { id: "dark", label: "Dark (OLED)", preview: "#000000" },
   { id: "midnight", label: "Midnight", preview: "#1a1a2e" },
   { id: "ocean", label: "Ocean", preview: "#0d1b2a" },
   { id: "forest", label: "Forest", preview: "#1a2e1a" },

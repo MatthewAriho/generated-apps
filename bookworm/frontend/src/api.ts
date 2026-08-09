@@ -118,6 +118,10 @@ export const books = {
   delete(id: number): Promise<void> {
     return request("DELETE", `/books/${id}`);
   },
+  scan(): Promise<{ imported: number; titles: string[]; already_known: number;
+                    failed: { file: string; error: string }[] }> {
+    return request("POST", "/books/scan");
+  },
 };
 
 // ---- Reader ----
@@ -183,6 +187,58 @@ export const search = {
   },
   download(guid: string, indexerId: number): Promise<unknown> {
     return request("POST", "/search/download", { guid, indexer_id: indexerId });
+  },
+};
+
+// ---- Bookshelf (maintained Readarr fork) ----
+
+export interface BookshelfResult {
+  title: string | null;
+  author: string | null;
+  foreign_book_id: string | null;
+  overview: string;
+  year: string;
+  rating: number | null;
+  cover_url: string | null;
+  hardcover_url: string | null;
+  added: boolean;
+}
+
+export interface BookshelfStatus {
+  configured: boolean;
+  reachable: boolean;
+  url?: string;
+  version?: string;
+  app_name?: string;
+  error?: string;
+}
+
+export interface BookshelfQueueItem {
+  id: number;
+  title: string | null;
+  status: string | null;
+  tracked_status: string | null;
+  size: number;
+  size_left: number;
+  progress: number;
+  error: string | null;
+}
+
+export const bookshelf = {
+  status(): Promise<BookshelfStatus> {
+    return request("GET", "/bookshelf/status");
+  },
+  search(q: string): Promise<{ results: BookshelfResult[] }> {
+    return request("GET", `/bookshelf/search?q=${encodeURIComponent(q)}`);
+  },
+  add(foreignBookId: string, searchForBook = true): Promise<unknown> {
+    return request("POST", "/bookshelf/add", {
+      foreign_book_id: foreignBookId,
+      search_for_book: searchForBook,
+    });
+  },
+  queue(): Promise<{ queue: BookshelfQueueItem[] }> {
+    return request("GET", "/bookshelf/queue");
   },
 };
 

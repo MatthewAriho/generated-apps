@@ -137,6 +137,45 @@ epub.js internals only. Dead `.epub-container.scrolled-mode` rule removed
 | #2 Progress never updates / never saves | 1, 5 |
 | #3 Internal epub links not working | 2 (no overlay anywhere; links reach the iframe natively) |
 | #4 Blank pages, then jump ~1/3 into book | 3, 4 (blanks/jump), 5 (the "1/3" magnitude), 6 (pages-mode flavor) |
+| Pages mode entirely blank past page 0 (found post-deploy) | 10 |
+
+**10. Pages mode: `.pages-inner` must have `overflow: visible` (fixes pages mode fully blank after page 0)**
+Found post-deploy, reproduced in a headless-Chromium harness running the real
+compiled `ReaderEpub.ts` against a mock book. The columns overflow inner's
+viewport-width box in the inline direction, and inner had `overflow: hidden` —
+so **the element clipped its own columns before `translateX` ran**. Page 0
+rendered; every later page slid an already-clipped box off-screen (blank).
+Clipping belongs solely to `.pages-wrapper`. Fixed in both the inline
+`cssText` and the `.pages-inner` CSS rule. Column geometry was verified
+correct in the harness (stride = viewport width, content present in every
+column, boundary crossings in both directions, `chapter:X:page:Y` and CFI
+restores all visibly rendering).
+
+**11. Pages mode: synthetic post-tap click double-fired handlers (fixes tap-to-toggle looking dead)**
+A mobile tap fires `touchend` AND a browser-synthesized `click` shortly after.
+Both handlers acted: the UI toggle fired twice (net nothing — looked dead) and
+tap page-turns could double-advance. Fixed with `lastTouchNav` timestamp — the
+click handler ignores clicks within 700ms of a touch gesture. The same ghost
+click was also landing on the just-shown `#reader-overlay`, whose handler
+closes all panels — so tapping a highlight opened the note sheet and instantly
+closed it. Fixed with `panelGuardAt`: overlay clicks within 500ms of a panel
+being opened are ignored.
+
+**12. Pages mode: text-anchored annotations (fixes selection → highlight picker doing nothing)**
+Annotations were 100% epub.js-rendition based (`rendition.on("selected")`,
+`rendition.annotations.highlight`) — pages mode has no rendition, so selection
+did nothing and highlights never rendered. Added a DOM-based engine:
+`pagesCheckSelection()` stages a selection as pseudo-CFI
+`pages:<chapterIndex>:<occurrence>` and shows the existing picker;
+`applyPagesAnnotations()` re-anchors by nth-occurrence text search and wraps
+matches in `<mark class="bw-highlight">` (split per text node); tap/click on a
+mark opens the note sheet; jump-to-annotation loads the chapter and computes
+the page from the mark's column offset. Scroll-created (real-CFI) annotations
+are mapped into pages mode via cfiBase spine matching + stored text.
+Limitation: pages-created highlights are not visible in scroll mode (a text
+anchor can't be converted to a real CFI). Verified in the headless harness:
+tap toggles once, single-page advance, selection→picker→mark, mark tap→note
+sheet, highlight survives chapter round-trip.
 
 ### Deploy smoke test
 

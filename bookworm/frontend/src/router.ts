@@ -7,6 +7,7 @@ export type Route =
   | { name: "search" }
   | { name: "social" }
   | { name: "analytics" }
+  | { name: "highlights" }
   | { name: "settings" };
 
 type RouteHandler = (route: Route) => void;
@@ -25,6 +26,7 @@ export function parseHash(hash: string): Route {
   if (h === "search") return { name: "search" };
   if (h === "social") return { name: "social" };
   if (h === "analytics") return { name: "analytics" };
+  if (h === "highlights") return { name: "highlights" };
   if (h === "settings") return { name: "settings" };
   return { name: "login" };
 }

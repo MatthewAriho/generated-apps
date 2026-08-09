@@ -7,6 +7,7 @@ from database import get_db
 from auth import get_current_user
 import models
 from services.prowlarr import search as prowlarr_search, download as prowlarr_download
+from services import bookshelf as bookshelf_service
 
 router = APIRouter()
 
@@ -18,8 +19,62 @@ def get_integrations(current_user: models.User = Depends(get_current_user)):
     return {
         "prowlarr_url": prowlarr_url,
         "prowlarr_configured": bool(prowlarr_url and prowlarr_key),
-        "readarr_port": os.getenv("READARR_PORT", "8788"),
+        "bookshelf_port": os.getenv("BOOKSHELF_PORT", os.getenv("READARR_PORT", "8788")),
+        # Auto-discovered from Bookshelf's own config.xml when not in env, so
+        # this can be true without the user configuring anything by hand.
+        "bookshelf_configured": bookshelf_service.is_configured(),
     }
+
+
+# Both prefixes are served: /bookshelf/* is canonical, /readarr/* stays as an
+# alias so a browser running a cached older bundle keeps working after deploy.
+@router.get("/bookshelf/status")
+@router.get("/readarr/status")
+async def bookshelf_status(current_user: models.User = Depends(get_current_user)):
+    """Never raises — the Settings panel wants to render the failure reason."""
+    return await bookshelf_service.status()
+
+
+@router.get("/bookshelf/search")
+@router.get("/readarr/search")
+async def bookshelf_search(
+    q: str = Query(..., min_length=1),
+    current_user: models.User = Depends(get_current_user),
+):
+    try:
+        return {"results": await bookshelf_service.search(q)}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Bookshelf error: {str(e)}")
+
+
+class BookshelfAddRequest(BaseModel):
+    foreign_book_id: str
+    search_for_book: bool = True
+
+
+@router.post("/bookshelf/add")
+@router.post("/readarr/add")
+async def bookshelf_add(
+    req: BookshelfAddRequest,
+    current_user: models.User = Depends(get_current_user),
+):
+    try:
+        result = await bookshelf_service.add_book(
+            req.foreign_book_id, search_for_book=req.search_for_book
+        )
+        return {"status": "added",
+                "book": {"id": result.get("id"), "title": result.get("title")}}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Bookshelf error: {str(e)}")
+
+
+@router.get("/bookshelf/queue")
+@router.get("/readarr/queue")
+async def bookshelf_queue(current_user: models.User = Depends(get_current_user)):
+    try:
+        return {"queue": await bookshelf_service.queue()}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Bookshelf error: {str(e)}")
 
 
 class DownloadRequest(BaseModel):

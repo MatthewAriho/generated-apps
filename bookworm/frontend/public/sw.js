@@ -1,4 +1,4 @@
-const CACHE_NAME = "bookworm-v27";
+const CACHE_NAME = "bookworm-1786248207";
 const STATIC_ASSETS = ["/bookworm/", "/bookworm/index.html"];
 
 self.addEventListener("install", (event) => {
@@ -17,6 +17,19 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// Listen for cache-clear message from the app
+self.addEventListener("message", (event) => {
+  if (event.data === "clear-cache") {
+    caches.keys().then((keys) =>
+      Promise.all(keys.map((k) => caches.delete(k)))
+    ).then(() => {
+      self.clients.matchAll().then((clients) =>
+        clients.forEach((c) => c.postMessage("cache-cleared"))
+      );
+    });
+  }
+});
+
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
@@ -28,7 +41,22 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Cache-first for static assets, fallback to network
+  // Network-first for HTML pages (ensures fresh index.html with latest asset hashes)
+  if (event.request.mode === "navigate" || event.request.destination === "document"
+      || url.pathname === "/bookworm/" || url.pathname === "/bookworm/index.html") {
+    event.respondWith(
+      fetch(event.request).then((response) => {
+        if (response.ok) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return response;
+      }).catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Cache-first for hashed static assets (JS/CSS bundles), fallback to network
   event.respondWith(
     caches.match(event.request).then(
       (cached) => cached || fetch(event.request).then((response) => {

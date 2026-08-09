@@ -48,6 +48,30 @@ class BookResponse(BaseModel):
         from_attributes = True
 
 
+
+# Embedded PDF/epub titles are often junk — converter watermarks ("Converted to
+# PDF by ..."), stray newlines, or the producing tool's name. A bad title here
+# becomes the book's name in the library, so fall back to the filename when the
+# extracted value looks untrustworthy.
+_JUNK_TITLE_PATTERNS = (
+    "converted to", "converted by", "created by", "microsoft word",
+    "untitled", "document1", "pdfcreator", "calibre",
+)
+
+
+def _clean_title(raw: Optional[str], fallback: str) -> str:
+    title = " ".join((raw or "").split())  # collapses newlines/tabs too
+    if len(title) < 3:
+        return fallback
+    low = title.lower()
+    if any(p in low for p in _JUNK_TITLE_PATTERNS):
+        return fallback
+    # Mostly-symbol strings like "->MKM<-" aren't titles.
+    if sum(c.isalnum() or c.isspace() for c in title) < len(title) * 0.6:
+        return fallback
+    return title
+
+
 def book_to_response(book: models.Book, user_book: Optional[models.UserBook], progress: Optional[models.ReadingProgress]) -> dict:
     genres = []
     if book.genres:
@@ -118,7 +142,7 @@ async def upload_book(
         cover_url = f"/covers/{cover_filename}"
 
     book = models.Book(
-        title=meta.get("title") or Path(file.filename).stem,
+        title=_clean_title(meta.get("title"), Path(file.filename).stem),
         author=meta.get("author"),
         isbn=meta.get("isbn"),
         cover_url=cover_url,
@@ -144,6 +168,100 @@ async def upload_book(
     db.refresh(user_book)
 
     return book_to_response(book, user_book, None)
+
+
+def scan_library_folder(db: Session, owner_id: int) -> dict:
+    """Import book files that arrived in the library folder without an upload.
+
+    Until now the ONLY way a book entered Bookworm was POST /books/upload, so
+    anything Bookshelf downloaded into the shared /books volume stayed invisible
+    here — the file sat on disk, tracked by Bookshelf, while Bookworm's library
+    never knew about it. This walks the folder and imports whatever isn't
+    already in the database.
+
+    Matched by absolute file path, so re-scanning is safe and idempotent.
+    Shared by the HTTP endpoint and the background scheduler.
+    """
+    books_dir = Path(f"{DATA_PATH}/books")
+    books_dir.mkdir(parents=True, exist_ok=True)
+
+    known = {row[0] for row in db.query(models.Book.file_path).all() if row[0]}
+    imported: List[str] = []
+    skipped = 0
+    failed: List[dict] = []
+
+    for path in sorted(books_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        ext = path.suffix.lower().lstrip(".")
+        if ext not in ("epub", "pdf"):
+            continue
+        if str(path) in known:
+            skipped += 1
+            continue
+
+        try:
+            meta = (extract_epub_metadata(str(path)) if ext == "epub"
+                    else extract_pdf_metadata(str(path)))
+        except Exception:
+            meta = {"title": path.stem, "author": None, "isbn": None}
+
+        cover_url = None
+        cover_bytes = meta.get("cover_bytes")
+        if not cover_bytes and meta.get("isbn"):
+            cover_bytes = fetch_openlibrary_cover(meta["isbn"])
+        if not cover_bytes and meta.get("title"):
+            cover_bytes = fetch_openlibrary_cover(meta["title"])
+        if cover_bytes:
+            covers_dir = Path(f"{DATA_PATH}/covers")
+            covers_dir.mkdir(parents=True, exist_ok=True)
+            cover_filename = f"{path.stem}.jpg"
+            with open(covers_dir / cover_filename, "wb") as fh:
+                fh.write(cover_bytes)
+            cover_url = f"/covers/{cover_filename}"
+
+        try:
+            book = models.Book(
+                title=_clean_title(meta.get("title"), path.stem),
+                author=meta.get("author"),
+                isbn=meta.get("isbn"),
+                cover_url=cover_url,
+                file_path=str(path),
+                file_type=models.FileType(ext),
+                total_pages=meta.get("total_pages"),
+                total_words=meta.get("total_words"),
+                genres=json.dumps(meta.get("genres", [])),
+                added_by=owner_id,
+            )
+            db.add(book)
+            db.commit()
+            db.refresh(book)
+            db.add(models.UserBook(
+                user_id=owner_id,
+                book_id=book.id,
+                status=models.ShelfStatus.backlog,
+            ))
+            db.commit()
+            imported.append(book.title)
+        except Exception as e:  # noqa: BLE001 — report it, don't abort the scan
+            db.rollback()
+            failed.append({"file": path.name, "error": str(e)[:200]})
+
+    return {
+        "imported": len(imported),
+        "titles": imported,
+        "already_known": skipped,
+        "failed": failed,
+    }
+
+
+@router.post("/books/scan")
+def scan_library(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Manual trigger for the library folder scan."""
+    return scan_library_folder(db, current_user.id)
 
 
 @router.get("/books", response_model=List[BookResponse])

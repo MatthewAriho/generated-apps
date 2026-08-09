@@ -12,8 +12,26 @@
     <link rel="icon" type="image/svg+xml" href="/bookworm/favicon.svg" />
     <title>Bookworm</title>
     <style>
-      html, body { margin: 0; padding: 0; background: #1a1a2e; }
+      html, body { margin: 0; padding: 0; background: var(--bg, #1a1a2e); }
     </style>
+    <script>
+      // Apply saved theme before first paint so the base background + status-bar
+      // colour match the chosen theme immediately (no flash, no stuck midnight).
+      (function () {
+        try {
+          var THEMES = {
+            dark: "#000000", midnight: "#1a1a2e", ocean: "#0d1b2a",
+            forest: "#1a2e1a", ember: "#1f1410", lavender: "#1a1525",
+            light: "#f5f5f5", cream: "#faf6f0"
+          };
+          var t = localStorage.getItem("bookworm_app_theme");
+          if (!t || !THEMES[t]) t = "midnight";
+          document.documentElement.setAttribute("data-theme", t);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute("content", THEMES[t]);
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="app"></div>

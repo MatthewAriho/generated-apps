@@ -9,6 +9,7 @@ import { renderSearch } from "./pages/Search";
 import { renderAnalytics } from "./pages/Analytics";
 import { renderSettings } from "./pages/Settings";
 import { renderSocial } from "./pages/Social";
+import { renderHighlights } from "./pages/Highlights";
 import { applyAppTheme } from "./theme";
 
 // Apply saved theme immediately (before render to avoid flash)
@@ -52,6 +53,9 @@ onRoute((route) => {
     case "analytics":
       main.innerHTML = renderAnalytics();
       break;
+    case "highlights":
+      main.innerHTML = renderHighlights();
+      break;
     case "settings":
       main.innerHTML = renderSettings();
       break;
@@ -70,10 +74,27 @@ onRoute((route) => {
 
 initRouter();
 
-// Register service worker
+// Register service worker + auto-apply updates.
+// Without this, a newly-deployed SW would skipWaiting/claim but the OPEN page
+// keeps running the old cached JS/CSS until a real reload — and reopening the
+// installed PWA from the app-switcher just resumes the frozen page (no reload),
+// so users kept seeing stale behaviour after a deploy. controllerchange fires
+// when the new SW takes control; we reload once (guarded) to pull fresh assets.
 if ("serviceWorker" in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    // Skip the first-install case (no previous controller) — nothing stale to
+    // replace — and guard against reload loops.
+    if (refreshing || !hadController) return;
+    refreshing = true;
+    window.location.reload();
+  });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/bookworm/sw.js").catch(() => {});
+    navigator.serviceWorker.register("/bookworm/sw.js").then((reg) => {
+      // Proactively check for a newer SW on every launch.
+      reg.update().catch(() => {});
+    }).catch(() => {});
   });
 }
 

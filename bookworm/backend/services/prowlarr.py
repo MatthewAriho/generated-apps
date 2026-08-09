@@ -24,7 +24,15 @@ async def search(query: str) -> List[Dict[str, Any]]:
             "/api/v1/search",
             params={"query": query, "categories": [7000, 7020]},
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            # Same reasoning as download(): the body carries the real reason,
+            # raise_for_status() would discard it.
+            detail = ""
+            try:
+                detail = (resp.json() or {}).get("message") or ""
+            except Exception:  # noqa: BLE001
+                detail = (resp.text or "")[:200]
+            raise RuntimeError(detail or f"Prowlarr returned HTTP {resp.status_code}")
         data = resp.json()
 
     results = []
@@ -45,6 +53,18 @@ async def search(query: str) -> List[Dict[str, Any]]:
 
 
 async def download(guid: str, indexer_id: int) -> Dict[str, Any]:
+    """Send a release to Prowlarr's download client.
+
+    Prowlarr answers every grab failure with a bare HTTP 500, so the useful
+    detail is only in the response body. Two are common and both were showing
+    up as an unreadable "Server error '500'" in the UI:
+
+      * "Torrent Download client isn't configured yet" — Prowlarr needs its OWN
+        download client; the one attached to Bookshelf doesn't count.
+      * "Download client failed to add torrent by url" — usually the torrent is
+        ALREADY in the client (qBittorrent rejects a duplicate hash), which is
+        not really an error worth alarming the user about.
+    """
     url, key = _get_config()
     if not url:
         raise RuntimeError("Prowlarr is not configured.")
@@ -53,5 +73,22 @@ async def download(guid: str, indexer_id: int) -> Dict[str, Any]:
             "/api/v1/search",
             json={"guid": guid, "indexerId": indexer_id},
         )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            detail = ""
+            try:
+                detail = (resp.json() or {}).get("message") or ""
+            except Exception:  # noqa: BLE001 — body may not be JSON
+                detail = (resp.text or "")[:200]
+            low = detail.lower()
+            if "isn't configured" in low or "is not configured" in low:
+                raise RuntimeError(
+                    "Prowlarr has no download client configured. Add one in "
+                    "Prowlarr → Settings → Download Clients."
+                )
+            if "failed to add torrent" in low:
+                raise RuntimeError(
+                    "The download client rejected it — this release is most "
+                    "likely already in qBittorrent."
+                )
+            raise RuntimeError(detail or f"Prowlarr returned HTTP {resp.status_code}")
         return resp.json()

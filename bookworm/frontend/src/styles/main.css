@@ -3,6 +3,7 @@
 [data-theme="midnight"] {
   --bg: #1a1a2e;
   --surface: #16213e;
+  --surface-rgb: 22, 33, 62;
   --card: #0f3460;
   --accent: #e94560;
   --accent-hover: #c73652;
@@ -16,9 +17,23 @@
   --font: 'Inter', system-ui, -apple-system, sans-serif;
 }
 
+[data-theme="dark"] {
+  --bg: #000000;
+  --surface: #0b0b0d;
+  --surface-rgb: 11, 11, 13;
+  --card: #16161a;
+  --accent: #e94560;
+  --accent-hover: #c73652;
+  --text: #e6e6e6;
+  --muted: #7a7a82;
+  --border: rgba(255, 255, 255, 0.08);
+  --shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
+}
+
 [data-theme="ocean"] {
   --bg: #0d1b2a;
   --surface: #1b2838;
+  --surface-rgb: 27, 40, 56;
   --card: #1f3a52;
   --accent: #4fc3f7;
   --accent-hover: #29b6f6;
@@ -31,6 +46,7 @@
 [data-theme="forest"] {
   --bg: #1a2e1a;
   --surface: #1e3a1e;
+  --surface-rgb: 30, 58, 30;
   --card: #2d4a2d;
   --accent: #66bb6a;
   --accent-hover: #4caf50;
@@ -43,6 +59,7 @@
 [data-theme="ember"] {
   --bg: #1f1410;
   --surface: #2c1c14;
+  --surface-rgb: 44, 28, 20;
   --card: #3d2a1e;
   --accent: #ff7043;
   --accent-hover: #f4511e;
@@ -55,6 +72,7 @@
 [data-theme="lavender"] {
   --bg: #1a1525;
   --surface: #252038;
+  --surface-rgb: 37, 32, 56;
   --card: #342d4a;
   --accent: #b388ff;
   --accent-hover: #9c64ff;
@@ -67,6 +85,7 @@
 [data-theme="light"] {
   --bg: #f5f5f5;
   --surface: #ffffff;
+  --surface-rgb: 255, 255, 255;
   --card: #ffffff;
   --accent: #e94560;
   --accent-hover: #c73652;
@@ -79,6 +98,7 @@
 [data-theme="cream"] {
   --bg: #faf6f0;
   --surface: #fff8f0;
+  --surface-rgb: 255, 248, 240;
   --card: #fff3e6;
   --accent: #d4764e;
   --accent-hover: #c0623a;
@@ -177,7 +197,13 @@ button {
   transition: all var(--transition);
   border: none;
   background: none;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
 }
+
+/* Desktop shows text labels only; the icons exist for the mobile bottom bar. */
+.nav-link .nav-icon { display: none; }
 
 .nav-link:hover {
   color: var(--text);
@@ -916,18 +942,24 @@ button {
     align-items: flex-start;
   }
 
-  /* Mobile: bottom nav instead of top */
+  /* Mobile: bottom nav instead of top.
+     Height is content-driven + a safe-area pad: on gesture-nav Android the
+     system bar sits over a fixed bottom element, which was clipping the last
+     row of the bar. */
   .nav {
     position: fixed;
     bottom: 0;
     top: auto;
     left: 0;
     right: 0;
-    height: 58px;
+    height: auto;
+    min-height: 56px;
     padding: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
     border-top: 1px solid var(--border);
     border-bottom: none;
-    justify-content: space-around;
+    justify-content: space-between;
+    align-items: stretch;
     gap: 0;
     z-index: 200;
   }
@@ -936,31 +968,42 @@ button {
 
   .nav-spacer { display: none; }
 
+  .nav-links {
+    display: flex;
+    flex: 1;
+    gap: 0;
+  }
+
   .nav-link {
     flex-direction: column;
-    gap: 2px;
-    font-size: 0.65rem;
-    padding: 6px 12px;
-    flex: 1;
+    gap: 1px;
+    font-size: 0.6rem;
+    line-height: 1.1;
+    padding: 7px 2px;
+    min-height: 56px;
+    flex: 1 1 0;
+    min-width: 0;
     justify-content: center;
     align-items: center;
     border-radius: 0;
+    /* Labels must not wrap or ellipsise into each other at six items. */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
-  .nav-link span { display: block; }
+  .nav-link .nav-label { display: block; }
 
-  .nav-link .nav-icon { font-size: 1.3rem; }
+  .nav-link .nav-icon { display: block; font-size: 1.15rem; line-height: 1; }
 
-  .nav-user {
-    flex-direction: column;
-    gap: 2px;
-    font-size: 0.65rem;
-    padding: 6px 12px;
-  }
+  /* The avatar + username + Logout block does not fit a 56px bar; it was
+     overflowing and the Logout button was cut off by the system nav bar.
+     Logout lives in Settings > Account on mobile instead. */
+  .nav-user { display: none; }
 
-  /* Push page content above bottom nav */
+  /* Push page content above bottom nav (incl. the safe-area pad) */
   .page-content {
-    padding: 1rem 1rem calc(58px + 1rem) 1rem;
+    padding: 1rem 1rem calc(56px + env(safe-area-inset-bottom, 0px) + 1rem) 1rem;
     box-sizing: border-box;
   }
 
@@ -1773,3 +1816,107 @@ button {
     grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
   }
 }
+
+/* ===== Highlights page ===== */
+.hl-group {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 1rem;
+  overflow: hidden;
+}
+
+.hl-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.hl-book-title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+  margin: 0;
+}
+
+.hl-book-author {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.hl-count {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  background: var(--card);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+}
+
+.hl-list { list-style: none; margin: 0; padding: 0; }
+
+.hl-item {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: background var(--transition);
+}
+
+.hl-item:last-child { border-bottom: none; }
+.hl-item:hover { background: rgba(255, 255, 255, 0.04); }
+
+.hl-swatch {
+  flex-shrink: 0;
+  width: 4px;
+  border-radius: 2px;
+  align-self: stretch;
+}
+
+.hl-body { min-width: 0; }
+
+.hl-text {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.hl-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.hl-empty {
+  text-align: center;
+  padding: 3rem 1rem;
+  color: var(--muted);
+}
+
+.hl-empty h3 { color: var(--text); margin: 0 0 0.5rem; }
+.hl-empty p { margin: 0 0 1.25rem; font-size: 0.9rem; }
+
+/* Attached picture on a highlight (B10) */
+.hl-image {
+  margin-top: 0.6rem;
+  max-width: 100%;
+  max-height: 220px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  object-fit: contain;
+}
+
+/* Bookshelf result title → Hardcover catalogue page */
+.bookshelf-title-link {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+  border-bottom: 1px dotted var(--muted);
+}
+.bookshelf-title-link:hover { color: var(--accent); border-bottom-color: var(--accent); }

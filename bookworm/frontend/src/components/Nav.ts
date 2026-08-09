@@ -6,18 +6,23 @@ export function renderNav(): string {
   const initial = username.charAt(0).toUpperCase();
   const currentHash = window.location.hash.replace(/^#\/?/, "");
 
+  // Icons let six destinations fit the mobile bottom bar legibly — labels alone
+  // were already cramped at five on a Pixel-class screen.
   const links = [
-    { path: "library",   label: "Library"   },
-    { path: "search",    label: "Discover"  },
-    { path: "social",    label: "Social"    },
-    { path: "analytics", label: "Analytics" },
-    { path: "settings",  label: "Settings"  },
+    { path: "library",    label: "Library",    icon: "📚" },
+    { path: "search",     label: "Discover",   icon: "🔍" },
+    { path: "highlights", label: "Highlights", icon: "🖍️" },
+    { path: "social",     label: "Social",     icon: "👥" },
+    { path: "analytics",  label: "Analytics",  icon: "📊" },
+    { path: "settings",   label: "Settings",   icon: "⚙️" },
   ];
 
   const linkHtml = links
-    .map(({ path, label }) => {
+    .map(({ path, label, icon }) => {
       const active = currentHash === path || (currentHash === "" && path === "library") ? " active" : "";
-      return `<button class="nav-link${active}" data-nav="${path}">${label}</button>`;
+      return `<button class="nav-link${active}" data-nav="${path}" aria-label="${label}">` +
+        `<span class="nav-icon" aria-hidden="true">${icon}</span>` +
+        `<span class="nav-label">${label}</span></button>`;
     })
     .join("");
 

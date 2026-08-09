@@ -18,6 +18,8 @@ export function renderLibrary(): string {
         <p class="page-subtitle">Your personal collection</p>
       </div>
       <div style="display:flex;gap:0.75rem;align-items:center">
+        <button class="btn btn-secondary" id="scan-btn"
+                title="Import books that Bookshelf downloaded into the library folder">Scan folder</button>
         <button class="btn btn-primary" id="upload-btn">+ Upload</button>
         <input type="file" id="upload-input" accept=".epub,.pdf" style="display:none" multiple />
       </div>
@@ -58,6 +60,36 @@ export function renderLibrary(): string {
   `;
 }
 
+// Import files that were written straight into the library folder — e.g.
+// grabbed by Bookshelf — which never passed through the upload endpoint and so
+// were invisible to Bookworm.
+function bootScanButton(): void {
+  const btn = document.getElementById("scan-btn") as HTMLButtonElement | null;
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    const original = btn.textContent;
+    btn.textContent = "Scanning\u2026";
+    try {
+      const res = await booksApi.scan();
+      if (res.imported > 0) {
+        showToast(`Imported ${res.imported} book${res.imported === 1 ? "" : "s"}`, "success");
+        await loadBooks();
+      } else {
+        showToast(`Nothing new (${res.already_known} already in your library)`, "success");
+      }
+      if (res.failed?.length) {
+        showToast(`${res.failed.length} file(s) couldn't be imported`, "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Scan failed", "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = original;
+    }
+  });
+}
+
 document.addEventListener("page:mounted", (e: Event) => {
   const route = (e as CustomEvent).detail;
   if (route?.name !== "library") return;
@@ -65,6 +97,7 @@ document.addEventListener("page:mounted", (e: Event) => {
 });
 
 async function bootLibrary(): Promise<void> {
+  bootScanButton();
   await loadBooks();
   setupTabs();
   setupUpload();

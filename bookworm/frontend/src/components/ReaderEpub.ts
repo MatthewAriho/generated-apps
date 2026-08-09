@@ -1,6 +1,7 @@
 import ePub from "epubjs";
 import type { Book } from "../api";
 import { progress as progressApi } from "../api";
+import { showToast } from "../pages/toast";
 
 interface ReaderMargins { top: number; bottom: number; left: number; right: number; }
 
@@ -18,7 +19,15 @@ interface Annotation {
   color: string;
   text: string;
   note: string;
+  /** Optional attached picture, stored as a downscaled JPEG data URL. */
+  image?: string;
 }
+
+// Annotations live in localStorage (~5MB per origin), so a raw phone photo
+// (3-8MB, and ~33% bigger again once base64-encoded) would blow the quota and
+// take every other highlight with it. Downscale hard before storing.
+const ANN_IMAGE_MAX_PX = 1024;
+const ANN_IMAGE_QUALITY = 0.7;
 
 interface EpubReaderState {
   book: any;
@@ -33,6 +42,7 @@ interface EpubReaderState {
   pendingCfi: string | null;
   pendingColor: string | null;
   pendingText: string;
+  pendingImage: string | null;
   bookId: number;
   totalPages: number;
   locationsReady: boolean;
@@ -54,12 +64,32 @@ interface EpubReaderState {
 }
 
 const DEFAULT_MARGINS: ReaderMargins = { top: 8, bottom: 8, left: 24, right: 24 };
+const MARGIN_STEP = 4;
+const MARGIN_MAX: ReaderMargins = { top: 80, bottom: 80, left: 120, right: 120 };
 const UI_HIDE_DELAY = 3000;
 
 const THEMES: Record<string, { bg: string; fg: string; containerBg: string }> = {
   light: { bg: "#ffffff", fg: "#2c2c2c", containerBg: "#e8e4df" },
   sepia: { bg: "#f4ecd8", fg: "#4a3728", containerBg: "#ddd0b8" },
-  dark:  { bg: "#1c1c1e", fg: "#d4d4d4", containerBg: "#111111" },
+  dark:  { bg: "#0b0b0d", fg: "#cdcdcd", containerBg: "#000000" },
+};
+
+// Colours for the reader's own chrome (top toolbar + bottom controls).
+// These are keyed by the READER theme, not the app theme: the reading surface
+// follows light/sepia/dark while the app shell follows midnight/ocean/etc, so
+// driving the bars from the app theme left e.g. blue bars framing a black page.
+// Applied as CSS custom properties on #reader-page, which every bar element
+// sits inside — so `var(--text)` / `var(--surface-rgb)` in reader.css resolve to
+// the reading theme within the reader and stay app-themed everywhere else.
+const READER_CHROME: Record<string, {
+  surfaceRgb: string; surface: string; card: string; text: string; muted: string; border: string;
+}> = {
+  light: { surfaceRgb: "232, 228, 223", surface: "#e8e4df", card: "#ffffff",
+           text: "#2c2c2c", muted: "#6b6b6b", border: "rgba(0, 0, 0, 0.12)" },
+  sepia: { surfaceRgb: "221, 208, 184", surface: "#ddd0b8", card: "#f4ecd8",
+           text: "#4a3728", muted: "#7a6754", border: "rgba(74, 55, 40, 0.18)" },
+  dark:  { surfaceRgb: "11, 11, 13",    surface: "#0b0b0d", card: "#1a1a1d",
+           text: "#cdcdcd", muted: "#8a8a90", border: "rgba(255, 255, 255, 0.10)" },
 };
 
 const ANN_COLORS: Record<string, string> = {
@@ -77,7 +107,7 @@ const state: EpubReaderState = {
   book: null, rendition: null, currentCfi: "", lastLocationEvent: null,
   sessionStart: new Date(), saveTimer: null, uiTimer: null,
   prefs: { theme: "light", fontSize: 100, margins: { ...DEFAULT_MARGINS }, readingMode: "scroll" },
-  annotations: [], pendingCfi: null, pendingColor: null, pendingText: "",
+  annotations: [], pendingCfi: null, pendingColor: null, pendingText: "", pendingImage: null,
   bookId: 0, totalPages: 0, locationsReady: false, spineWeights: null, uiVisible: true,
   pageMode: { active: false, container: null, currentPage: 0, totalPageCount: 0, chapterIndex: 0, chapterHtml: "", columnWidth: 0 },
 };
@@ -140,10 +170,38 @@ export function renderEpubReader(_bookData: Book): string {
       <div class="settings-row settings-row-margins">
         <span class="settings-label">Margins (px)</span>
         <div class="margin-grid">
-          <label>Top<input class="margin-input" id="margin-top" type="number" min="0" max="80" value="8" /></label>
-          <label>Bottom<input class="margin-input" id="margin-bottom" type="number" min="0" max="80" value="8" /></label>
-          <label>Left<input class="margin-input" id="margin-left" type="number" min="0" max="120" value="24" /></label>
-          <label>Right<input class="margin-input" id="margin-right" type="number" min="0" max="120" value="24" /></label>
+          <div class="margin-cell">
+            <span class="margin-name">Top</span>
+            <div class="settings-stepper margin-stepper">
+              <button class="margin-step" data-side="top" data-dir="-1" aria-label="Decrease top margin">&#8722;</button>
+              <input class="margin-input" id="margin-top" type="number" min="0" max="80" value="8" />
+              <button class="margin-step" data-side="top" data-dir="1" aria-label="Increase top margin">+</button>
+            </div>
+          </div>
+          <div class="margin-cell">
+            <span class="margin-name">Bottom</span>
+            <div class="settings-stepper margin-stepper">
+              <button class="margin-step" data-side="bottom" data-dir="-1" aria-label="Decrease bottom margin">&#8722;</button>
+              <input class="margin-input" id="margin-bottom" type="number" min="0" max="80" value="8" />
+              <button class="margin-step" data-side="bottom" data-dir="1" aria-label="Increase bottom margin">+</button>
+            </div>
+          </div>
+          <div class="margin-cell">
+            <span class="margin-name">Left</span>
+            <div class="settings-stepper margin-stepper">
+              <button class="margin-step" data-side="left" data-dir="-1" aria-label="Decrease left margin">&#8722;</button>
+              <input class="margin-input" id="margin-left" type="number" min="0" max="120" value="24" />
+              <button class="margin-step" data-side="left" data-dir="1" aria-label="Increase left margin">+</button>
+            </div>
+          </div>
+          <div class="margin-cell">
+            <span class="margin-name">Right</span>
+            <div class="settings-stepper margin-stepper">
+              <button class="margin-step" data-side="right" data-dir="-1" aria-label="Decrease right margin">&#8722;</button>
+              <input class="margin-input" id="margin-right" type="number" min="0" max="120" value="24" />
+              <button class="margin-step" data-side="right" data-dir="1" aria-label="Increase right margin">+</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -163,6 +221,14 @@ export function renderEpubReader(_bookData: Book): string {
       <div class="settings-handle"></div>
       <div class="ann-comment-selected" id="ann-comment-selected"></div>
       <textarea class="ann-comment-input" id="ann-comment-input" placeholder="Add a note… (optional)" rows="3"></textarea>
+      <div class="ann-image-row">
+        <button class="ann-image-btn" id="ann-image-btn" type="button">📷 Attach picture</button>
+        <input type="file" id="ann-image-input" accept="image/*" style="display:none" />
+        <div class="ann-image-preview" id="ann-image-preview" hidden>
+          <img id="ann-image-thumb" alt="Attached picture" />
+          <button class="ann-image-remove" id="ann-image-remove" type="button" title="Remove picture">&#10005;</button>
+        </div>
+      </div>
       <div class="ann-comment-actions">
         <button class="ann-comment-skip" id="ann-comment-skip">Skip</button>
         <button class="ann-comment-save" id="ann-comment-save">Save note</button>
@@ -222,9 +288,69 @@ function themeRules() {
     },
     "*": { "max-width": "100%", "box-sizing": "border-box" },
     "h1,h2,h3,h4,h5,h6": { "color": `${t.fg} !important` },
+    // Books ship their own CSS (e.g. `p { color: #222 }`, `.txt { color: #333 }`).
+    // A direct declaration on a child ALWAYS beats the colour *inherited* from
+    // `body`, so styling only `body`/headings left book text in its original
+    // colour — on a dark theme that renders near-invisible ("new background,
+    // old text"). This !important rule overrides per-element book colours for
+    // every section epub.js renders, including ones rendered AFTER a live
+    // theme switch. Colour only => no reflow, so measurement stays intact.
+    "body *:not(a):not(.bw-highlight)": { "color": `${t.fg} !important` },
     "a": { "color": "#6366f1 !important" },
     ".bw-highlight": { "cursor": "pointer" },
   };
+}
+
+// Force the current theme's COLOURS into every rendered section, including
+// sections epub.js has pre-rendered off-screen. themes.select() only reliably
+// restyles the visible content, so on a live theme switch the adjacent (next)
+// page kept its old baked-in text colour while the container background flipped
+// — the "half-rendered in two themes" bug. This pushes a managed <style> into
+// each section's iframe document. Colours only (no fonts/margins) => no reflow,
+// so it does NOT corrupt epub.js's measurement the way injecting on the
+// "rendered" event did.
+function pushThemeColoursToContents() {
+  if (!state.rendition) return;
+  const t = THEMES[state.prefs.theme];
+  const css =
+    `html, body { background: ${t.bg} !important; }\n` +
+    `body, body *:not(a):not(.bw-highlight) { color: ${t.fg} !important; }\n` +
+    `h1,h2,h3,h4,h5,h6 { color: ${t.fg} !important; }\n` +
+    `a { color: #6366f1 !important; }`;
+  let contents: any[] = [];
+  try { contents = state.rendition.getContents?.() ?? []; } catch { contents = []; }
+  contents.forEach((c: any) => {
+    try {
+      const doc: Document | undefined = c?.document;
+      if (!doc || !doc.head) return;
+      let el = doc.getElementById("bw-live-theme") as HTMLStyleElement | null;
+      if (!el) {
+        el = doc.createElement("style");
+        el.id = "bw-live-theme";
+        doc.head.appendChild(el);
+      }
+      el.textContent = css;
+    } catch {}
+  });
+}
+
+// Suppress Chrome's native text-selection popup ("Copy | Web search | Share")
+// WITHOUT disabling selection — the app still needs the Range to create a
+// highlight, so its own colour picker keeps working. The Android/Chrome
+// selection menu is invoked through the contextmenu path, so cancelling it
+// there kills the "Web search" popup while leaving selection intact. Idempotent
+// per document (guarded by __bwNoSelMenu) so re-render doesn't stack listeners.
+function suppressNativeSelectionMenu(doc: Document | null | undefined) {
+  if (!doc || (doc as any).__bwNoSelMenu) return;
+  (doc as any).__bwNoSelMenu = true;
+  doc.addEventListener("contextmenu", (e) => e.preventDefault());
+  try {
+    const s = doc.createElement("style");
+    s.textContent =
+      "* { -webkit-touch-callout: none !important; }\n" +
+      "img { -webkit-user-select: none !important; user-select: none !important; }";
+    (doc.head || doc.documentElement).appendChild(s);
+  } catch {}
 }
 
 function applyRenditionTheme() {
@@ -240,6 +366,9 @@ function applyRenditionTheme() {
     state.rendition.themes.select("bw");
     state.rendition.themes.fontSize(`${state.prefs.fontSize}%`);
   } catch {}
+  // Belt-and-suspenders: repaint colours on ALL rendered sections so a
+  // pre-rendered next page can't stay in the previous theme.
+  pushThemeColoursToContents();
 }
 
 // ─── Custom paginated styles (Option B) ─────────────────────────────────────
@@ -255,6 +384,37 @@ function applyCustomPageStyles(el: HTMLElement) {
   el.style.paddingBottom = `${margins.bottom}px`;
   el.style.paddingLeft = `${margins.left}px`;
   el.style.paddingRight = `${margins.right}px`;
+  // Repaint the viewer container too. applyRenditionTheme() — the only other
+  // place that sets it — early-returns when there is no rendition, and pages
+  // mode never creates one. So on a live theme switch the container kept the
+  // colour it was given at load: text went dark while the surrounding area
+  // stayed sepia ("half rendered in both themes").
+  const container = document.getElementById("epub-viewer");
+  if (container) container.style.background = t.containerBg;
+  applyPagesThemeOverride();
+}
+
+// Pages mode renders chapter HTML into the main document and then injects the
+// book's own (scoped) CSS via injectEpubStyles(). Setting `color` on the
+// container alone is not enough: a book rule like `p { color: #333 }` is a
+// direct declaration on the child and beats the container's INHERITED colour,
+// so text kept the book's original colour on a themed background. This managed
+// !important stylesheet overrides per-element book colours in pages mode — the
+// same defect the epub.js path has, fixed there via themeRules().
+function applyPagesThemeOverride() {
+  const t = THEMES[state.prefs.theme];
+  let el = document.getElementById("bw-pages-theme") as HTMLStyleElement | null;
+  if (!el) {
+    el = document.createElement("style");
+    el.id = "bw-pages-theme";
+    document.head.appendChild(el);
+  }
+  el.textContent =
+    `.pages-inner, .pages-inner *:not(a):not(.bw-highlight) { color: ${t.fg} !important; }\n` +
+    `.pages-inner a { color: #6366f1 !important; }\n` +
+    // Figures must fit the column box, or an oversized image blows out the
+    // column width and leaves blank pages after it.
+    `.pages-inner img, .pages-inner svg { max-width: 100% !important; height: auto !important; }`;
 }
 
 function syncSettingsUI() {
@@ -273,7 +433,30 @@ function syncSettingsUI() {
   });
 }
 
+function applyReaderChromeTheme() {
+  const page = document.getElementById("reader-page");
+  if (!page) return;
+  const c = READER_CHROME[state.prefs.theme] ?? READER_CHROME.light;
+  page.style.setProperty("--surface-rgb", c.surfaceRgb);
+  // --card drives the control buttons and --surface the TOC/settings panels;
+  // without these the bottom bar kept app-theme navy buttons on a sepia bar.
+  page.style.setProperty("--surface", c.surface);
+  page.style.setProperty("--card", c.card);
+  page.style.setProperty("--text", c.text);
+  page.style.setProperty("--muted", c.muted);
+  page.style.setProperty("--border", c.border);
+  // Elements that don't declare `color` inherit it down from <body>, which was
+  // resolved against the APP theme — overriding the --text custom property
+  // alone wouldn't reach them. Setting colour here reseeds inheritance for the
+  // whole reader subtree (otherwise a light reading theme under a dark app
+  // theme renders light text on a light bar).
+  page.style.color = c.text;
+}
+
 function applyPrefs() {
+  // Runs before the mode guard: the bars must retheme even if neither renderer
+  // is live yet (e.g. theme changed while the book is still loading).
+  applyReaderChromeTheme();
   if (!state.rendition && !state.pageMode.active) return;
   if (state.rendition) applyRenditionTheme();
   if (state.pageMode.active && state.pageMode.container) {
@@ -353,14 +536,63 @@ function updateProgressDisplay(pct: number, page: number | null) {
 
 // ─── Annotations ─────────────────────────────────────────────────────────────
 
+// Set by the Highlights page when a passage is tapped, so the reader opens at
+// that highlight rather than the last-read position. Read-once.
+export const JUMP_CFI_KEY = "bookworm_jump_cfi";
+
+function takeJumpCfi(): string | null {
+  try {
+    const v = sessionStorage.getItem(JUMP_CFI_KEY);
+    if (v) sessionStorage.removeItem(JUMP_CFI_KEY);
+    return v;
+  } catch { return null; }
+}
+
 function loadAnnotations() {
   try { state.annotations = JSON.parse(localStorage.getItem(`bookworm_ann_${state.bookId}`) ?? "[]"); }
   catch { state.annotations = []; }
 }
-function saveAnnotations() {
-  localStorage.setItem(`bookworm_ann_${state.bookId}`, JSON.stringify(state.annotations));
+// Read a picked image file, downscale it to fit ANN_IMAGE_MAX_PX, and return a
+// JPEG data URL. Rejects rather than silently storing something oversized.
+function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("could not read file"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("not a readable image"));
+      img.onload = () => {
+        const scale = Math.min(1, ANN_IMAGE_MAX_PX / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) { reject(new Error("no canvas context")); return; }
+        ctx.drawImage(img, 0, 0, w, h);
+        try { resolve(canvas.toDataURL("image/jpeg", ANN_IMAGE_QUALITY)); }
+        catch (e) { reject(e as Error); }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+// Returns false if the write was rejected (quota). Attached images make this a
+// real possibility, and a silent failure would look like the highlight saved
+// when it didn't — so the caller surfaces it.
+function saveAnnotations(): boolean {
+  try {
+    localStorage.setItem(`bookworm_ann_${state.bookId}`, JSON.stringify(state.annotations));
+    return true;
+  } catch (e) {
+    console.warn("[reader] could not save annotations:", e);
+    return false;
+  }
 }
 function applyAnnotations() {
+  if (state.pageMode.active) { applyPagesAnnotations(); return; }
   if (!state.rendition) return;
   state.annotations.forEach(ann => {
     try {
@@ -369,6 +601,286 @@ function applyAnnotations() {
       );
     } catch {}
   });
+}
+
+// ─── Pages-mode annotations (Option B has no rendition) ─────────────────────
+// Pages mode renders plain DOM, so highlights are text-anchored: an annotation
+// created here gets a pseudo-CFI "pages:<chapterIndex>:<occurrence>" and is
+// re-anchored by finding the nth occurrence of its stored text. Annotations
+// created in scroll mode (real CFIs) are mapped by extracting the spine index
+// from the CFI's cfiBase and matching their stored text (occurrence 0).
+// Limitation: pages-created highlights are not visible in scroll mode, since
+// a text anchor can't be converted back to a real CFI.
+
+function annotationChapterIndex(ann: Annotation): number | null {
+  const pm = ann.cfi.match(/^pages:(\d+):(\d+)$/);
+  if (pm) return parseInt(pm[1], 10);
+  if (ann.cfi.startsWith("epubcfi(")) {
+    const spineItems = state.book?.spine?.spineItems ?? [];
+    for (let i = 0; i < spineItems.length; i++) {
+      if (spineItems[i].cfiBase && ann.cfi.includes(`${spineItems[i].cfiBase}!`)) return i;
+    }
+  }
+  return null;
+}
+
+function annotationOccurrence(ann: Annotation): number {
+  const pm = ann.cfi.match(/^pages:(\d+):(\d+)$/);
+  return pm ? parseInt(pm[2], 10) : 0;
+}
+
+function pagesInnerEl(): HTMLElement | null {
+  return (state.pageMode.container?.querySelector(".pages-inner") as HTMLElement) ?? null;
+}
+
+function clearPagesHighlights(inner: HTMLElement) {
+  inner.querySelectorAll("mark.bw-highlight").forEach(m => {
+    const parent = m.parentNode;
+    if (!parent) return;
+    while (m.firstChild) parent.insertBefore(m.firstChild, m);
+    parent.removeChild(m);
+    parent.normalize();
+  });
+}
+
+function applyPagesAnnotations() {
+  if (!state.pageMode.active) return;
+  const inner = pagesInnerEl();
+  if (!inner) return;
+  clearPagesHighlights(inner);
+  for (const ann of state.annotations) {
+    if (!ann.text) continue;
+    if (annotationChapterIndex(ann) !== state.pageMode.chapterIndex) continue;
+    const full = inner.textContent ?? "";
+    const occ = annotationOccurrence(ann);
+    let idx = -1, from = 0;
+    for (let k = 0; k <= occ; k++) {
+      idx = full.indexOf(ann.text, from);
+      if (idx === -1) break;
+      from = idx + 1;
+    }
+    if (idx === -1) continue;
+    wrapTextOffsets(inner, idx, idx + ann.text.length, ann);
+  }
+}
+
+// Wrap the text between global character offsets [start, end) in <mark>
+// elements, splitting per text node so nested element boundaries survive.
+function wrapTextOffsets(inner: HTMLElement, start: number, end: number, ann: Annotation) {
+  const walker = document.createTreeWalker(inner, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  const targets: { node: Text; s: number; e: number }[] = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text;
+    const len = node.data.length;
+    const s = Math.max(start - pos, 0);
+    const e = Math.min(end - pos, len);
+    if (s < e) targets.push({ node, s, e });
+    pos += len;
+    if (pos >= end) break;
+  }
+  for (const t of targets) {
+    try {
+      const r = document.createRange();
+      r.setStart(t.node, t.s);
+      r.setEnd(t.node, t.e);
+      const mark = document.createElement("mark");
+      mark.className = "bw-highlight";
+      mark.dataset.cfi = ann.cfi;
+      mark.style.backgroundColor = ANN_COLORS[ann.color] ?? ANN_COLORS.yellow;
+      mark.style.color = "inherit";
+      r.surroundContents(mark);
+    } catch {}
+  }
+}
+
+// If the user has a live selection inside the pages content, stage it as a
+// pending annotation and show the colour picker. Returns true if handled.
+function pagesCheckSelection(): boolean {
+  if (!state.pageMode.active) return false;
+  const inner = pagesInnerEl();
+  const sel = document.getSelection();
+  if (!inner || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+  const range = sel.getRangeAt(0);
+  if (!inner.contains(range.commonAncestorContainer)) return false;
+  const text = sel.toString();
+  if (!text.trim()) return false;
+
+  // Which occurrence of this exact text does the selection start at?
+  const pre = document.createRange();
+  pre.selectNodeContents(inner);
+  pre.setEnd(range.startContainer, range.startOffset);
+  const startOffset = pre.toString().length;
+  const full = inner.textContent ?? "";
+  let occ = 0;
+  let i = full.indexOf(text);
+  while (i !== -1 && i < startOffset) { occ++; i = full.indexOf(text, i + 1); }
+
+  state.pendingCfi = `pages:${state.pageMode.chapterIndex}:${occ}`;
+  state.pendingText = text;
+  state.pendingColor = null;
+  // Same treatment as scroll mode — pages mode selects in the main document.
+  captureAndClearSelection(document, sel);
+  showUI();
+  document.getElementById("annotation-picker")?.classList.add("visible");
+  return true;
+}
+
+// ─── In-book images (pages mode) ─────────────────────────────────────────────
+// Pages mode serialises a section's DOM into the main document, so relative
+// image paths ("../images/foo.jpg") resolve against the APP's origin and 404 —
+// the book renders as text with broken images. epub.js's own scroll renderer
+// substitutes blob URLs for us; here we must do it by hand.
+//
+// The critical detail: Archive.getBlob() does `url.substr(1)` — it assumes a
+// leading slash and looks the rest up as a zip entry. Passing a full
+// "http://host/OEBPS/..." URL (as the previous code did) chopped the "h" and
+// never matched, and the bare catch swallowed the failure silently.
+const blobUrlCache = new Map<string, string>();
+
+// Resolve a relative href against a section path, inside the zip namespace.
+// ("OEBPS/text/ch1.xhtml", "../images/a.jpg") -> "OEBPS/images/a.jpg"
+function resolveZipPath(baseHref: string, rel: string): string {
+  const base = baseHref.replace(/^\//, "");
+  const baseDir = base.includes("/") ? base.slice(0, base.lastIndexOf("/") + 1) : "";
+  const out: string[] = [];
+  for (const part of (baseDir + rel).split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") out.pop();
+    else out.push(part);
+  }
+  return out.join("/");
+}
+
+async function epubResourceUrl(section: any, raw: string): Promise<string | null> {
+  const archive = state.book?.archive;
+  if (!archive) return null;
+  const src = raw.split("#")[0].split("?")[0];
+  const path = resolveZipPath(String(section?.href ?? section?.url ?? ""), src);
+  const cached = blobUrlCache.get(path);
+  if (cached) return cached;
+
+  let blob: Blob | null = null;
+  try { blob = await archive.getBlob("/" + path); } catch {}
+  if (!blob) {
+    // Some epubs' manifest paths don't line up with the zip layout; fall back
+    // to matching the filename anywhere in the archive.
+    try {
+      const name = path.split("/").pop();
+      const entry = Object.keys(archive.zip?.files ?? {})
+        .find(k => k === name || k.endsWith("/" + name));
+      if (entry) blob = await archive.getBlob("/" + entry);
+    } catch {}
+  }
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
+  blobUrlCache.set(path, url);
+  return url;
+}
+
+function releaseBlobUrls() {
+  blobUrlCache.forEach(url => { try { URL.revokeObjectURL(url); } catch {} });
+  blobUrlCache.clear();
+}
+
+// Point every in-chapter image at a blob URL from the archive. Handles both
+// <img src> and SVG <image xlink:href>, which some publishers use for figures.
+async function fixChapterImages(root: HTMLElement, section: any) {
+  const els = Array.from(root.querySelectorAll("img, image")) as Element[];
+  for (const el of els) {
+    const isSvg = el.tagName.toLowerCase() === "image";
+    const raw = (isSvg
+      ? el.getAttribute("xlink:href") || el.getAttribute("href")
+      : el.getAttribute("src")) ?? "";
+    if (!raw || /^(https?:|blob:|data:)/i.test(raw)) continue;
+    const url = await epubResourceUrl(section, raw);
+    if (!url) continue;
+    if (isSvg) {
+      el.setAttribute("href", url);
+      el.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", url);
+    } else {
+      el.setAttribute("src", url);
+      el.removeAttribute("srcset"); // stale relative candidates would win
+    }
+  }
+}
+
+// ─── Pending-selection overlay (Chrome "Web search" popup workaround) ────────
+// Android Chrome's text-selection action bar ("Copy | Web search | Share") is
+// browser UI: it cannot be filtered, and it is NOT driven by the contextmenu
+// event, so preventDefault() does not remove it. It IS tied to the live
+// selection though — clearing the selection dismisses it.
+//
+// So: once epub.js has reported the selection (it debounces until the user
+// stops adjusting), we capture the range, paint our own highlight rectangles,
+// then clear the native selection. The user still sees what they picked, the
+// colour picker works off the captured CFI, and Chrome's bar goes away.
+const PENDING_SEL_ID = "bw-pending-sel";
+
+function drawPendingSelection(doc: Document, range: Range) {
+  clearPendingSelection(doc);
+  try {
+    const view = doc.defaultView;
+    const sx = view?.scrollX ?? 0;
+    const sy = view?.scrollY ?? 0;
+    const layer = doc.createElement("div");
+    layer.id = PENDING_SEL_ID;
+    layer.style.cssText = "position:absolute;top:0;left:0;pointer-events:none;z-index:9998;";
+    for (const r of Array.from(range.getClientRects())) {
+      if (!r.width || !r.height) continue;
+      const box = doc.createElement("div");
+      box.style.cssText =
+        `position:absolute;left:${r.left + sx}px;top:${r.top + sy}px;` +
+        `width:${r.width}px;height:${r.height}px;` +
+        `background:rgba(120,170,255,0.35);border-radius:2px;pointer-events:none;`;
+      layer.appendChild(box);
+    }
+    (doc.body || doc.documentElement).appendChild(layer);
+  } catch {}
+}
+
+function clearPendingSelection(doc?: Document | null) {
+  const docs: (Document | null | undefined)[] = [];
+  if (doc) docs.push(doc);
+  else {
+    docs.push(document);
+    try { (state.rendition?.getContents?.() ?? []).forEach((c: any) => docs.push(c?.document)); } catch {}
+  }
+  docs.forEach(d => { try { d?.getElementById(PENDING_SEL_ID)?.remove(); } catch {} });
+}
+
+// Capture the live selection's range, show our own overlay for it, then drop
+// the native selection so Chrome's action bar dismisses.
+function captureAndClearSelection(doc: Document | null | undefined, sel: Selection | null | undefined) {
+  try {
+    if (!doc || !sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0).cloneRange();
+    drawPendingSelection(doc, range);
+    sel.removeAllRanges();
+  } catch {}
+}
+
+function syncPendingImageUI() {
+  const wrap = document.getElementById("ann-image-preview");
+  const thumb = document.getElementById("ann-image-thumb") as HTMLImageElement | null;
+  const btn = document.getElementById("ann-image-btn");
+  if (!wrap || !thumb) return;
+  if (state.pendingImage) {
+    thumb.src = state.pendingImage;
+    wrap.hidden = false;
+    if (btn) btn.textContent = "📷 Replace picture";
+  } else {
+    thumb.removeAttribute("src");
+    wrap.hidden = true;
+    if (btn) btn.textContent = "📷 Attach picture";
+  }
+}
+
+function openPickerForMark(cfi: string) {
+  const ann = state.annotations.find(a => a.cfi === cfi);
+  if (!ann) return;
+  state.pendingCfi = cfi; state.pendingColor = ann.color; state.pendingText = ann.text;
+  openCommentSheet();
 }
 
 // ─── UI visibility (auto-hide) ───────────────────────────────────────────────
@@ -404,16 +916,19 @@ function closeAllPanels() {
   document.getElementById("reader-overlay")?.classList.remove("visible");
 }
 function openToc() {
+  panelGuardAt = Date.now();
   closeAllPanels(); showUI();
   document.getElementById("toc-panel")?.classList.add("open");
   document.getElementById("reader-overlay")?.classList.add("visible");
 }
 function openSettings() {
+  panelGuardAt = Date.now();
   closeAllPanels(); showUI(); syncSettingsUI();
   document.getElementById("settings-sheet")?.classList.add("open");
   document.getElementById("reader-overlay")?.classList.add("visible");
 }
 function openAnnList() {
+  panelGuardAt = Date.now();
   closeAllPanels(); showUI(); renderAnnList();
   document.getElementById("ann-list-panel")?.classList.add("open");
   document.getElementById("reader-overlay")?.classList.add("visible");
@@ -421,14 +936,28 @@ function openAnnList() {
 function hideAnnotationPicker() {
   document.getElementById("annotation-picker")?.classList.remove("visible");
   state.pendingCfi = null; state.pendingColor = null; state.pendingText = "";
+  state.pendingImage = null;
+  syncPendingImageUI();
+  // Drop the painted selection along with the pending state, else it would
+  // linger after the user dismisses the picker.
+  clearPendingSelection();
 }
+// Set whenever a panel/sheet is opened from a touch gesture; the browser's
+// synthetic post-tap click would otherwise land on the reader-overlay and
+// instantly close what the tap just opened.
+let panelGuardAt = 0;
+
 function openCommentSheet() {
+  panelGuardAt = Date.now();
   const sel = document.getElementById("ann-comment-selected");
   if (sel) sel.textContent = state.pendingText.length > 120
     ? state.pendingText.slice(0, 120) + "…" : state.pendingText;
   const input = document.getElementById("ann-comment-input") as HTMLTextAreaElement;
   const existing = state.annotations.find(a => a.cfi === state.pendingCfi);
   if (input) input.value = existing?.note ?? "";
+  // Editing an existing highlight keeps its picture unless the user removes it.
+  state.pendingImage = existing?.image ?? null;
+  syncPendingImageUI();
   document.getElementById("ann-comment-sheet")?.classList.add("open");
   document.getElementById("reader-overlay")?.classList.add("visible");
   setTimeout(() => input?.focus(), 250);
@@ -438,11 +967,28 @@ function openCommentSheet() {
 
 function commitAnnotation(note: string) {
   if (!state.pendingCfi || !state.pendingColor) return;
-  const { pendingCfi: cfi, pendingColor: color, pendingText: text } = state;
+  const { pendingCfi: cfi, pendingColor: color, pendingText: text, pendingImage: image } = state;
+  const previous = state.annotations;
   state.annotations = state.annotations.filter(a => a.cfi !== cfi);
   try { state.rendition?.annotations.remove(cfi, "highlight"); } catch {}
-  state.annotations.push({ cfi, color, text, note });
-  saveAnnotations();
+  state.annotations.push(image ? { cfi, color, text, note, image } : { cfi, color, text, note });
+  if (!saveAnnotations()) {
+    // Almost always the localStorage quota, and almost always an attached
+    // picture pushing it over. Roll back so the user isn't left believing a
+    // highlight was saved, and say which part failed.
+    state.annotations = previous;
+    saveAnnotations();
+    showToast(image
+      ? "Couldn't save — storage full. Try removing the picture."
+      : "Couldn't save highlight — storage full.", "error");
+    hideAnnotationPicker();
+    closeAllPanels();
+    return;
+  }
+  if (state.pageMode.active) {
+    applyPagesAnnotations();
+    try { document.getSelection()?.removeAllRanges(); } catch {}
+  }
   try {
     state.rendition?.annotations.highlight(cfi, {}, undefined, "bw-highlight", { fill: ANN_COLORS[color] });
   } catch {}
@@ -471,6 +1017,7 @@ function renderAnnList() {
         <button class="ann-list-delete" data-cfi="${escAttr(ann.cfi)}">&#10005;</button>
       </div>
       ${ann.note ? `<div class="ann-list-note">"${escHtml(ann.note)}"</div>` : ""}
+      ${ann.image ? `<img class="ann-list-image" src="${escAttr(ann.image)}" alt="Attached picture" />` : ""}
       <div class="ann-list-meta">
         <button class="ann-list-jump" data-cfi="${escAttr(ann.cfi)}">Jump to page</button>
         <button class="ann-list-edit" data-cfi="${escAttr(ann.cfi)}">Edit note</button>
@@ -479,7 +1026,29 @@ function renderAnnList() {
   });
   list.querySelectorAll(".ann-list-jump").forEach(btn =>
     btn.addEventListener("click", () => {
-      if (state.rendition) state.rendition.display((btn as HTMLElement).dataset.cfi!);
+      const cfi = (btn as HTMLElement).dataset.cfi!;
+      if (state.pageMode.active) {
+        const ann = state.annotations.find(a => a.cfi === cfi);
+        const ch = ann ? annotationChapterIndex(ann) : null;
+        if (ch != null) {
+          loadChapter(ch).then(() => setTimeout(() => {
+            const inner = pagesInnerEl();
+            const mark = inner
+              ? ([...inner.querySelectorAll("mark.bw-highlight")] as HTMLElement[])
+                  .find(m => m.dataset.cfi === cfi)
+              : undefined;
+            if (mark && inner) {
+              const page = Math.floor(
+                (mark.getBoundingClientRect().left - inner.getBoundingClientRect().left)
+                / Math.max(1, state.pageMode.columnWidth)
+              );
+              setCustomPage(page);
+            }
+          }, 350));
+        }
+      } else if (state.rendition) {
+        state.rendition.display(cfi);
+      }
       closeAllPanels();
     })
   );
@@ -499,6 +1068,7 @@ function renderAnnList() {
       state.annotations = state.annotations.filter(a => a.cfi !== cfi);
       saveAnnotations();
       try { state.rendition?.annotations.remove(cfi, "highlight"); } catch {}
+      if (state.pageMode.active) applyPagesAnnotations();
       renderAnnList();
     })
   );
@@ -595,16 +1165,25 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
 
   const inner = document.createElement("div");
   inner.className = "pages-inner";
+  // NOTE: overflow must be VISIBLE here. The columns overflow inner's 390px
+  // box in the inline direction; clipping belongs to .pages-wrapper. With
+  // overflow:hidden on inner, the element clips its own columns BEFORE the
+  // translateX runs — page 0 renders and every later page is blank.
   inner.style.cssText = `
     height: 100%;
     column-fill: auto;
     box-sizing: border-box;
-    overflow: hidden;
+    overflow: visible;
     transition: transform 0.25s ease;
     word-wrap: break-word;
     overflow-wrap: break-word;
   `;
   wrapper.appendChild(inner);
+
+  // Pages mode renders into the main document, so suppress the native selection
+  // menu on the wrapper (scoped — doesn't disable context menus app-wide).
+  wrapper.addEventListener("contextmenu", (e) => e.preventDefault());
+  inner.style.setProperty("-webkit-touch-callout", "none");
 
   state.pageMode.active = true;
   state.pageMode.container = wrapper;
@@ -638,11 +1217,37 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
     }
   } catch {}
 
+  // Highlights-page jump: "pages:<chapter>:<occurrence>" CFIs come from pages
+  // mode itself; epubcfi() ones are mapped to their spine section.
+  const jumpCfi = takeJumpCfi();
+  if (jumpCfi) {
+    const pm = jumpCfi.match(/^pages:(\d+):\d+$/);
+    if (pm) { startChapter = parseInt(pm[1], 10); startPage = 0; }
+    else if (jumpCfi.startsWith("epubcfi(")) {
+      const spineItems = state.book.spine?.spineItems ?? [];
+      for (let i = 0; i < spineItems.length; i++) {
+        if (spineItems[i].cfiBase && jumpCfi.includes(`${spineItems[i].cfiBase}!`)) {
+          startChapter = i; startPage = 0; break;
+        }
+      }
+    }
+  }
+
   state.pageMode.chapterIndex = startChapter;
   await loadChapter(startChapter, log, startPage);
 
-  // Touch handling for custom pages — simple, no hacks needed
+  // Touch handling for custom pages — simple, no hacks needed.
+  // NOTE: a mobile tap fires touchend AND a synthetic click ~300ms later; if
+  // both handlers act, the UI toggle fires twice (looks dead) and page turns
+  // double-advance. lastTouchNav suppresses the synthetic click.
   let touchStartX = 0, touchStartY = 0, touchStartTime = 0;
+  let lastTouchNav = 0;
+
+  const selectionInInner = (): boolean => {
+    const sel = document.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
+    return inner.contains(sel.getRangeAt(0).commonAncestorContainer);
+  };
 
   wrapper.addEventListener("touchstart", (e: TouchEvent) => {
     touchStartX = e.touches[0].clientX;
@@ -651,6 +1256,15 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
   }, { passive: true });
 
   wrapper.addEventListener("touchend", (e: TouchEvent) => {
+    lastTouchNav = Date.now();
+
+    // Long-press selection ends with a touchend: give the browser a beat to
+    // finalize the selection, then offer the highlight picker.
+    setTimeout(() => { pagesCheckSelection(); }, 80);
+
+    // Never page/toggle while text is selected
+    if (selectionInInner()) return;
+
     const dx = e.changedTouches[0].clientX - touchStartX;
     const dy = e.changedTouches[0].clientY - touchStartY;
     const dt = Date.now() - touchStartTime;
@@ -667,9 +1281,10 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
       const w = wrapper.clientWidth;
       const tapX = e.changedTouches[0].clientX;
 
-      // Check if tapped a link
       const target = document.elementFromPoint(tapX, e.changedTouches[0].clientY);
       if (target?.closest?.("a")) return; // let link work
+      const mk = target?.closest?.("mark.bw-highlight") as HTMLElement | null;
+      if (mk?.dataset.cfi) { openPickerForMark(mk.dataset.cfi); return; }
 
       if (tapX < w * 0.3) {
         customPagePrev();
@@ -681,9 +1296,15 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
     }
   }, { passive: true });
 
-  // Mouse click for desktop
+  // Mouse click for desktop (suppressed for 700ms after any touch gesture so
+  // the browser's synthetic post-tap click doesn't double-fire)
   wrapper.addEventListener("click", (e: MouseEvent) => {
+    if (Date.now() - lastTouchNav < 700) return;
+    if (pagesCheckSelection()) return; // mouse drag-select just ended
+
     const target = e.target as HTMLElement;
+    const mk = target?.closest?.("mark.bw-highlight") as HTMLElement | null;
+    if (mk?.dataset.cfi) { openPickerForMark(mk.dataset.cfi); return; }
     if (target?.closest?.("a")) {
       e.preventDefault();
       const href = (target.closest("a") as HTMLAnchorElement).getAttribute("href");
@@ -724,18 +1345,8 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
     // Inject chapter HTML
     inner.innerHTML = html;
 
-    // Fix images: resolve relative URLs to blob URLs from epub
-    const images = inner.querySelectorAll("img");
-    for (const img of images) {
-      const src = img.getAttribute("src");
-      if (src && !src.startsWith("http") && !src.startsWith("blob") && !src.startsWith("data")) {
-        try {
-          const resolved = new URL(src, section.url).href;
-          const blob = await state.book.archive?.getBlob(resolved);
-          if (blob) img.src = URL.createObjectURL(blob);
-        } catch {}
-      }
-    }
+    // Fix images: point relative paths at blob URLs pulled from the epub zip.
+    await fixChapterImages(inner, section);
 
     // Remove any scripts for safety
     inner.querySelectorAll("script").forEach(s => s.remove());
@@ -764,6 +1375,7 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
         recalcCustomPages();
         requestAnimationFrame(() => {
           const last = Math.max(0, state.pageMode.totalPageCount - 1);
+          applyPagesAnnotations();
           setCustomPage(initialPage < 0 ? last : Math.min(initialPage, last));
           log?.(`Chapter loaded: ${state.pageMode.totalPageCount} pages`);
         });
@@ -953,13 +1565,33 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     }
   } catch {}
 
+  // Opening from the Highlights page targets that passage instead of the saved
+  // position. Consumed once so a later plain open returns to normal progress.
+  const jumpCfi = takeJumpCfi();
+  const savedTarget = displayTarget;
+  if (jumpCfi) { state.currentCfi = jumpCfi; displayTarget = jumpCfi; }
+
+  const tryDisplay = (target: string | undefined) => Promise.race([
+    state.rendition.display(target),
+    new Promise((_, r) => setTimeout(() => r(new Error("display() timeout")), 20000)),
+  ]);
+
   try {
-    await Promise.race([
-      state.rendition.display(displayTarget),
-      new Promise((_, r) => setTimeout(() => r(new Error("display() timeout")), 20000)),
-    ]);
+    await tryDisplay(displayTarget);
     log("SUCCESS");
-  } catch (e) { log(`ERROR: ${e}`); return; }
+  } catch (e) {
+    // A highlight CFI can be stale — e.g. the book was re-uploaded, or the
+    // annotation predates an edition change. display() then rejects and, before
+    // this fallback, the reader returned early and rendered NOTHING: tapping an
+    // old highlight opened a blank page. Retry at the saved position instead.
+    if (!jumpCfi) { log(`ERROR: ${e}`); return; }
+    log(`jump target failed (${e}) — falling back to saved position`);
+    state.currentCfi = savedTarget?.startsWith("epubcfi(") ? savedTarget : "";
+    try {
+      await tryDisplay(savedTarget);
+      log("SUCCESS (fallback)");
+    } catch (e2) { log(`ERROR: ${e2}`); return; }
+  }
 
   applyPrefs();
   applyAnnotations();
@@ -969,6 +1601,17 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
   // content after epub.js had measured it, which broke scroll positioning.)
   state.rendition.on("rendered", () => {
     applyAnnotations();
+    // Sections rendered AFTER a theme switch (e.g. the next chapter) only get
+    // epub.js's registered rules — push the strong colour override into them
+    // too, else they render with the new background but the book's original
+    // text colour.
+    pushThemeColoursToContents();
+    // Kill Chrome's "Web search" selection popup inside each section iframe
+    // (keeps selection + our highlight picker working).
+    try {
+      (state.rendition.getContents?.() ?? []).forEach((c: any) =>
+        suppressNativeSelectionMenu(c?.document));
+    } catch {}
   });
 
   // ── Tap anywhere (non-link, no selection) toggles the toolbar/controls ──
@@ -1011,6 +1654,9 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     state.pendingCfi = cfiRange;
     state.pendingText = text;
     state.pendingColor = null;
+    // Paint our own selection, then drop the native one so Chrome's
+    // "Web search" action bar dismisses. Order matters: capture before clear.
+    captureAndClearSelection(contents?.document, contents?.window?.getSelection?.());
     showUI();
     document.getElementById("annotation-picker")?.classList.add("visible");
   });
@@ -1054,6 +1700,13 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
   state.prefs = loadPrefs();
   state.pageMode = { active: false, container: null, currentPage: 0, totalPageCount: 0, chapterIndex: 0, chapterHtml: "", columnWidth: 0 };
   loadAnnotations();
+  // Theme the bars from the saved reading theme immediately, so they don't
+  // flash the app theme's colours while the book loads.
+  applyReaderChromeTheme();
+
+  // Blob URLs are tied to the previous book's archive — revoke before reload,
+  // otherwise every open leaks one object URL per image.
+  releaseBlobUrls();
 
   if (state.book) { try { state.book.destroy(); } catch {} state.book = null; state.rendition = null; }
 
@@ -1097,6 +1750,7 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
   document.getElementById("ann-list-close")?.addEventListener("click", closeAllPanels);
   document.getElementById("settings-btn")?.addEventListener("click", openSettings);
   document.getElementById("reader-overlay")?.addEventListener("click", () => {
+    if (Date.now() - panelGuardAt < 500) return; // synthetic click right after the tap that opened a panel
     closeAllPanels(); hideAnnotationPicker();
   });
 
@@ -1128,13 +1782,22 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
   document.getElementById("font-down")?.addEventListener("click", () => { state.prefs.fontSize = Math.max(state.prefs.fontSize - 10, 60); applyPrefs(); });
 
   // ── Margins ──
+  const setMargin = (side: keyof ReaderMargins, val: number) => {
+    const clamped = Math.max(0, Math.min(MARGIN_MAX[side], val));
+    state.prefs.margins[side] = clamped;
+    const input = document.getElementById(`margin-${side}`) as HTMLInputElement | null;
+    if (input) input.value = String(clamped);
+    applyPrefs();
+  };
   (["top","bottom","left","right"] as (keyof ReaderMargins)[]).forEach(side => {
     const input = document.getElementById(`margin-${side}`) as HTMLInputElement;
-    input?.addEventListener("change", () => {
-      const val = Math.max(0, Math.min(120, parseInt(input.value,10) || 0));
-      input.value = String(val);
-      state.prefs.margins[side] = val;
-      applyPrefs();
+    input?.addEventListener("change", () => setMargin(side, parseInt(input.value,10) || 0));
+  });
+  document.querySelectorAll<HTMLElement>(".margin-step").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const side = btn.dataset.side as keyof ReaderMargins;
+      const dir = Number(btn.dataset.dir);
+      setMargin(side, state.prefs.margins[side] + dir * MARGIN_STEP);
     });
   });
 
@@ -1152,6 +1815,7 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
       state.annotations = state.annotations.filter(a => a.cfi !== state.pendingCfi);
       saveAnnotations();
       try { state.rendition?.annotations.remove(state.pendingCfi, "highlight"); } catch {}
+      if (state.pageMode.active) applyPagesAnnotations();
     }
     hideAnnotationPicker();
   });
@@ -1160,6 +1824,30 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
     const note = (document.getElementById("ann-comment-input") as HTMLTextAreaElement)?.value.trim() ?? "";
     commitAnnotation(note);
   });
+  // ── Attach picture to a highlight ──
+  const imageInput = document.getElementById("ann-image-input") as HTMLInputElement | null;
+  document.getElementById("ann-image-btn")?.addEventListener("click", () => {
+    panelGuardAt = Date.now(); // the file dialog steals focus; don't let the
+                               // resulting synthetic click close the sheet
+    imageInput?.click();
+  });
+  imageInput?.addEventListener("change", async () => {
+    const file = imageInput.files?.[0];
+    imageInput.value = ""; // let the same file be picked again after removing
+    if (!file) return;
+    try {
+      state.pendingImage = await compressImageFile(file);
+      syncPendingImageUI();
+    } catch (e) {
+      showToast("Couldn't read that image", "error");
+      console.warn("[reader] image attach failed:", e);
+    }
+  });
+  document.getElementById("ann-image-remove")?.addEventListener("click", () => {
+    state.pendingImage = null;
+    syncPendingImageUI();
+  });
+
   document.getElementById("ann-comment-skip")?.addEventListener("click", () => commitAnnotation(""));
 
   // ── Progress inputs ──

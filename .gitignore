@@ -18,3 +18,18 @@ cinequeue-pwa/cinequeue_posters/
 # Node
 node_modules/
 dist/
+
+# Secrets — API keys, tokens, passwords (never commit)
+.env
+*.env
+!.env.example
+
+# Build/debug artifacts — stray copies and zips, not source
+bookworm_bugfix*.zip
+bookworm_bugfix_*/
+bookworm/nginx/bookworm_bugfix.zip
+bookworm/nginx/deploy.sh
+bookworm/nginx/docker-compose.yml
+bookworm/nginx/REQUIREMENTS.md
+bookworm/nginx/BUGS.md
+@eaDir/

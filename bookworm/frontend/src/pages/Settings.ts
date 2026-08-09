@@ -1,7 +1,8 @@
 import { auth, ApiError } from "../api";
 import { showToast } from "./toast";
 import { analytics as analyticsApi } from "../api";
-import { getAuthHeaders } from "../auth";
+import { getAuthHeaders, clearToken } from "../auth";
+import { navigate } from "../router";
 import { APP_THEMES, getAppTheme, setAppTheme, type AppTheme } from "../theme";
 
 export function renderSettings(): string {
@@ -65,10 +66,22 @@ export function renderSettings(): string {
       <button class="btn btn-secondary" id="export-btn">Export Reading Data</button>
     </div>
 
+    <!-- App Update -->
+    <div class="settings-section">
+      <h3>App Update</h3>
+      <p style="font-size:0.875rem;color:var(--muted);margin-bottom:1rem">
+        If the installed app shows stale content, force-clear the cache and reload.
+      </p>
+      <button class="btn btn-secondary" id="force-update-btn">Force Update</button>
+    </div>
+
     <!-- Account info -->
     <div class="settings-section">
       <h3>Account</h3>
       <div id="account-info" style="color:var(--muted);font-size:0.875rem">Loading…</div>
+      <!-- The nav's avatar/logout block is hidden on mobile (it overflowed the
+           bottom bar), so Logout must be reachable from here. -->
+      <button class="btn btn-secondary" id="settings-logout-btn" style="margin-top:1rem">Log out</button>
     </div>
   `;
 }
@@ -80,6 +93,11 @@ document.addEventListener("page:mounted", async (e: Event) => {
 });
 
 async function bootSettings(): Promise<void> {
+  document.getElementById("settings-logout-btn")?.addEventListener("click", () => {
+    clearToken();
+    navigate("/login");
+  });
+
   // Theme picker
   document.querySelectorAll("[data-app-theme]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -144,6 +162,31 @@ async function bootSettings(): Promise<void> {
     if (next.length < 3) { errEl.textContent = "Password must be at least 3 characters"; errEl.style.display = ""; return; }
 
     showToast("Password change not yet implemented", "info");
+  });
+
+  // Force Update
+  document.getElementById("force-update-btn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("force-update-btn") as HTMLButtonElement;
+    btn.disabled = true;
+    btn.textContent = "Updating…";
+    try {
+      // Tell the SW to nuke all caches
+      if (navigator.serviceWorker?.controller) {
+        navigator.serviceWorker.controller.postMessage("clear-cache");
+      }
+      // Also clear caches directly (in case SW is unresponsive)
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+      // Unregister the old SW so the new one installs fresh
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+      showToast("Cache cleared — reloading…", "success");
+      setTimeout(() => window.location.reload(), 500);
+    } catch {
+      showToast("Update failed — try clearing browser data", "error");
+      btn.disabled = false;
+      btn.textContent = "Force Update";
+    }
   });
 
   // Export

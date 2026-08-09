@@ -421,6 +421,33 @@ body.reading-mode .page-content { padding: 0 !important; max-width: none !import
   font-size: 0.75rem;
   color: var(--text-muted);
 }
+.margin-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.margin-name {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.margin-stepper { gap: 0.4rem; }
+.margin-stepper button {
+  width: 30px;
+  height: 30px;
+  font-size: 1rem;
+  line-height: 1;
+  flex: 0 0 auto;
+}
+.margin-stepper .margin-input {
+  width: 100%;
+  flex: 1 1 auto;
+  -moz-appearance: textfield;
+}
+.margin-stepper .margin-input::-webkit-outer-spin-button,
+.margin-stepper .margin-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
 .margin-input {
   width: 60px;
   background: var(--card);
@@ -627,7 +654,10 @@ body.reading-mode .page-content { padding: 0 !important; max-width: none !import
   height: 100%;
   column-fill: auto;
   box-sizing: border-box;
-  overflow: hidden;
+  /* MUST be visible: columns overflow inner horizontally and the wrapper
+     does the clipping. hidden here clips columns before translateX runs,
+     blanking every page after the first. */
+  overflow: visible;
   transition: transform 0.25s ease;
   word-wrap: break-word;
   overflow-wrap: break-word;
@@ -643,9 +673,76 @@ body.reading-mode .page-content { padding: 0 !important; max-width: none !import
   text-decoration: underline;
 }
 
+.pages-inner mark.bw-highlight {
+  padding: 0;
+  color: inherit;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
 /* ===== Scrolled Mode adjustments ===== */
 /* This targets epub.js's INTERNAL container (it names it .epub-container).
    Do not add sizing rules here — epub.js manages iframe dimensions inline. */
 .epub-container iframe {
   border: none;
+}
+
+/* ===== Attach picture to a highlight (B10) ===== */
+.ann-image-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.ann-image-btn {
+  background: var(--card);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.8rem;
+  font-size: 0.8rem;
+  min-height: 40px;
+}
+
+.ann-image-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+.ann-image-preview {
+  position: relative;
+  display: inline-flex;
+}
+
+.ann-image-preview img {
+  max-height: 72px;
+  max-width: 120px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  object-fit: cover;
+}
+
+.ann-image-remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.7rem;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ann-list-image {
+  margin-top: 0.5rem;
+  max-width: 100%;
+  max-height: 160px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  object-fit: contain;
 }
