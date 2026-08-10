@@ -188,11 +188,22 @@ def get_movies():
     }
 
 
+def _is_watched(m):
+    """True when Plex reports the film as watched.
+
+    Cached libraries synced before watched-tracking existed have no flag at
+    all — those are treated as unwatched rather than hidden, so an old cache
+    can never silently empty the Watch screen.
+    """
+    return bool(m.get("watched"))
+
+
 @_app.get("/api/movies/search")
 def search_movies(
     q: str = "",
     source: str = "all",
     limit: int = 60,
+    hide_watched: bool = False,
 ):
     """Search the loaded library by title, director, genre or year.
 
@@ -236,6 +247,8 @@ def search_movies(
             return 30
         return 0
 
+    if hide_watched:
+        pool = [m for m in pool if not _is_watched(m)]
     scored = [(score(m), m) for m in pool if not is_bad_movie(m)]
     hits = [m for sc, m in sorted(
         (t for t in scored if t[0] > 0),
@@ -263,6 +276,7 @@ def get_watch_movies(
     sort: str = "random",
     source: str = "plex",
     order: str = "",
+    hide_watched: bool = False,
 ):
     """Return a selection of movies for the Watch screen.
 
@@ -270,6 +284,8 @@ def get_watch_movies(
     sort:   random, plex_date, lb_date, foreign, runtime
     order:  asc | desc — omit to use the sensible default for that sort.
             Ignored for `random`, which has no meaningful direction.
+    hide_watched: drop films Plex has marked as watched — the main point of
+            tracking watched state is not to be recommended them again.
     """
     SORT_MAP = {
         "random": lambda m: random.random(),
@@ -289,6 +305,9 @@ def get_watch_movies(
                 pool.append(m)
     else:
         pool = [m for m in _plex_movies if not is_bad_movie(m)]
+    if hide_watched:
+        pool = [m for m in pool if not _is_watched(m)]
+
     sort_fn = SORT_MAP.get(sort, SORT_MAP["random"])
     if sort == "random":
         selected = random.sample(pool, min(count, len(pool)))
@@ -300,7 +319,14 @@ def get_watch_movies(
             descending = DEFAULT_SORT_DESC.get(sort, False)
         resolved_order = "desc" if descending else "asc"
         selected = sorted(pool, key=sort_fn, reverse=descending)[:count]
-    return {"movies": selected, "sort": sort, "order": resolved_order, "count": len(selected)}
+    return {
+        "movies": selected,
+        "sort": sort,
+        "order": resolved_order,
+        "count": len(selected),
+        "watched_in_library": sum(1 for m in pool if _is_watched(m)),
+        "pool": len(pool),
+    }
 
 
 @_app.get("/api/movies/recommend")

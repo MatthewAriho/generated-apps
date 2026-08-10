@@ -47,6 +47,19 @@ class PlexClient:
                     plex_added = datetime.fromtimestamp(added).strftime('%Y-%m-%d')
                 except Exception:
                     plex_added = ''
+                # Plex marks a film watched with viewCount >= 1; unwatched items
+                # omit the field entirely. lastViewedAt is epoch seconds.
+                view_count = int(item.get('viewCount') or 0)
+                last_viewed = item.get('lastViewedAt')
+                try:
+                    watched_at = (datetime.fromtimestamp(last_viewed).strftime('%Y-%m-%d')
+                                  if last_viewed else '')
+                except Exception:
+                    watched_at = ''
+                # A partially-watched film has a viewOffset but no viewCount;
+                # treat it as in-progress rather than seen.
+                in_progress = bool(item.get('viewOffset')) and view_count == 0
+
                 raw_c = (item.get('Country') or [{}])[0].get('tag', '')
                 cc = self._COUNTRY.get(raw_c, raw_c[:2].upper() if raw_c else 'US')
                 movies.append({
@@ -62,5 +75,9 @@ class PlexClient:
                     'runtime':     (item.get('duration') or 0) // 60000,
                     'director':    (item.get('Director') or [{}])[0].get('tag', 'Unknown'),
                     'source':      'plex',
+                    'watched':     view_count > 0,
+                    'watched_at':  watched_at,
+                    'view_count':  view_count,
+                    'in_progress': in_progress,
                 })
         return movies

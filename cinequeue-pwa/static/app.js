@@ -143,6 +143,8 @@ let watchSort = "random";
 let watchOrder = "";
 let watchCount = 3;
 let watchQuery = "";
+// Persisted: it's a standing preference, not a per-visit toggle.
+let hideWatched = localStorage.getItem("cq_hide_watched") === "1";
 let _watchSearchCache = [];
 let _searchTimer = null;
 let _watchPlexCache = [];
@@ -155,7 +157,8 @@ async function loadWatch() {
   // Searching replaces the curated strips — showing both at once is noise.
   if (watchQuery.trim()) {
     try {
-      const data = await api(`movies/search?q=${encodeURIComponent(watchQuery)}&source=all`);
+      const data = await api(
+        `movies/search?q=${encodeURIComponent(watchQuery)}&source=all&hide_watched=${hideWatched}`);
       _watchSearchCache = data.movies;
       renderWatch();
       tabLoaded.watch = true;
@@ -167,8 +170,8 @@ async function loadWatch() {
 
   try {
     const [plexData, recData] = await Promise.all([
-      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=plex`),
-      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=all`),
+      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=plex&hide_watched=${hideWatched}`),
+      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=all&hide_watched=${hideWatched}`),
     ]);
     _watchPlexCache = plexData.movies;
     _watchRecommendCache = recData.movies;
@@ -231,6 +234,13 @@ function renderWatch() {
     </div>`;
   }
 
+  html += `<div class="filter-row">
+    <button class="chip${hideWatched ? " active" : ""}" onclick="toggleHideWatched()"
+            title="Hide films Plex says you've already seen">
+      ${hideWatched ? "\u2713 Hiding seen" : "Hide seen"}
+    </button>
+  </div>`;
+
   html += `<div class="count-row">
       <button class="count-btn" onclick="changeCount(-1)">&minus;</button>
       <span class="count-val" id="count-val">${watchCount}</span>
@@ -282,8 +292,14 @@ function renderCard(m, cacheIdx) {
   const imgTag = src
     ? `<img src="${src}" alt="${esc(m.title)}" loading="lazy">`
     : `<div class="card-placeholder">${esc(m.title?.charAt(0) || "?")}</div>`;
-  return `<div class="movie-card" onclick="showMovieDetail(${cacheIdx})">
-    ${imgTag}
+  // Watched films are dimmed with a corner tick rather than hidden, so the
+  // library still reads as complete at a glance.
+  const seen = m.watched ? " is-watched" : (m.in_progress ? " is-partial" : "");
+  const seenMark = m.watched
+    ? `<span class="seen-mark" title="Watched${m.watched_at ? " on " + esc(m.watched_at) : ""}">\u2713</span>`
+    : (m.in_progress ? `<span class="seen-mark partial" title="Partly watched">\u25D0</span>` : "");
+  return `<div class="movie-card${seen}" onclick="showMovieDetail(${cacheIdx})">
+    ${imgTag}${seenMark}
     <div class="card-info">
       <div class="card-title" title="${esc(m.title)}">${esc(m.title)}</div>
       <div class="card-meta">${m.year || "?"} &middot; ${m.runtime || "?"}m</div>
@@ -332,6 +348,13 @@ window.onSearchInput = function (v) {
 
 window.clearSearch = function () {
   watchQuery = "";
+  tabLoaded.watch = false;
+  loadWatch();
+};
+
+window.toggleHideWatched = function () {
+  hideWatched = !hideWatched;
+  localStorage.setItem("cq_hide_watched", hideWatched ? "1" : "0");
   tabLoaded.watch = false;
   loadWatch();
 };

@@ -714,3 +714,28 @@ html, body {
 }
 
 .search-input:focus { outline: none; border-color: currentColor; }
+
+/* Watched state (C3) */
+.movie-card { position: relative; }
+
+/* Dimmed rather than hidden: the shelf still reads as complete. */
+.movie-card.is-watched img,
+.movie-card.is-watched .card-placeholder { opacity: 0.45; }
+.movie-card.is-watched .card-title { opacity: 0.7; }
+
+.seen-mark {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.72);
+  color: #4caf50;
+  font-size: 13px;
+  line-height: 22px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.seen-mark.partial { color: #ffb300; }
