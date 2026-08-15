@@ -24,7 +24,8 @@ tabs.forEach((t) => {
 
 function loadTab(id) {
   const loaders = { watch: loadWatch, suggest: loadSuggest, stats: loadStats,
-                    downloads: loadDownloads, settings: loadSettings };
+                    downloads: loadDownloads, friends: loadFriends,
+                    settings: loadSettings };
   if (loaders[id]) loaders[id]();
 }
 
@@ -366,6 +367,210 @@ window.toggleOrder = function () {
   tabLoaded.watch = false;
   loadWatch();
 };
+
+
+// ── Friends tab (Letterboxd) ────────────────────────────────────────────────
+// Friends are added by hand: Letterboxd's /following/ page is behind Cloudflare
+// (403), so there's no way to discover them. Watchlists are the one path that
+// reliably serves, so every overlap here is watchlist-based.
+let friendsView = "list";
+let friendsSel = null;
+let friendsData = null;
+let friendDetail = null;
+let friendOverlapKind = "both_watchlist";
+let _friendsPollTimer = null;
+
+async function loadFriends() {
+  const panel = document.getElementById("panel-friends");
+  panel.innerHTML = `<div class="empty-state">Loading...</div>`;
+  try {
+    if (friendsView === "detail" && friendsSel) {
+      friendDetail = await api(`friends/${encodeURIComponent(friendsSel)}`);
+      renderFriendDetail();
+    } else {
+      friendsData = await api("friends");
+      renderFriendsList();
+    }
+    tabLoaded.friends = true;
+  } catch (e) {
+    panel.innerHTML = h("div", "empty-state", `Error: ${e.message}`);
+  }
+}
+
+function renderFriendsList() {
+  const panel = document.getElementById("panel-friends");
+  const d = friendsData || { friends: [] };
+  let html = "";
+
+  html += `<div class="friend-add-row">
+    <input class="search-input" id="friend-add" type="text" placeholder="Letterboxd username"
+           onkeydown="if(event.key==='Enter')addFriend()">
+    <button class="chip" onclick="addFriend()">Add</button>
+  </div>`;
+
+  if (d.rate_limited) {
+    html += h("div", "empty-state",
+      "Letterboxd is rate-limiting us right now. Try again in a little while.");
+  }
+
+  if (!d.friends.length) {
+    html += h("div", "empty-state",
+      "No friends yet. Add a Letterboxd username above to compare watchlists.");
+    panel.innerHTML = html;
+    return;
+  }
+
+  html += h("div", "section-label",
+    `Friends <span class="section-count">${d.friends.length}</span>`);
+
+  for (const f of d.friends) {
+    const initial = esc((f.display_name || f.username).charAt(0).toUpperCase());
+    const avatar = f.avatar_url
+      ? `<img class="friend-avatar" src="${API}/poster?url=${encodeURIComponent(f.avatar_url)}" alt="">`
+      : `<div class="friend-avatar friend-avatar-empty">${initial}</div>`;
+    const sub = f.error
+      ? `<span class="text-gold">${esc(f.error)}</span>`
+      : (f.synced_at
+          ? `${f.headline} in common &middot; ${f.watchlist_count} on their list`
+            + (f.watchlist_truncated ? " (partial)" : "")
+          : "Not synced yet");
+    html += `<div class="friend-row">
+      <div onclick="openFriend('${esc(f.username)}')" style="display:flex;align-items:center;gap:0.7rem;flex:1;min-width:0">
+        ${avatar}
+        <div class="friend-main">
+          <div class="friend-name">${esc(f.display_name || f.username)}</div>
+          <div class="friend-sub">${sub}</div>
+        </div>
+      </div>
+      <div class="friend-actions">
+        <button class="chip" onclick="syncFriend('${esc(f.username)}')">${f.synced_at ? "Resync" : "Sync"}</button>
+        <button class="chip" onclick="removeFriend('${esc(f.username)}')">&times;</button>
+      </div>
+    </div>`;
+  }
+  panel.innerHTML = html;
+}
+
+function renderFriendDetail() {
+  const panel = document.getElementById("panel-friends");
+  const d = friendDetail;
+  if (!d) { friendsView = "list"; return loadFriends(); }
+  const f = d.friend;
+  _movieDetailCache = [];
+
+  let html = `<div class="filter-row">
+    <button class="chip" onclick="closeFriend()">&larr; Friends</button>
+    <button class="chip" onclick="syncFriend('${esc(f.username)}')">Resync</button>
+  </div>`;
+
+  html += h("div", "section-label", esc(f.display_name || f.username));
+  if (f.error) html += h("div", "empty-state", esc(f.error));
+  if (!f.synced_at) {
+    html += h("div", "empty-state", "Not synced yet — tap Resync to fetch their watchlist.");
+    panel.innerHTML = html;
+    return;
+  }
+
+  html += `<div class="filter-row">`;
+  for (const [kind, data] of Object.entries(d.overlaps)) {
+    const cls = kind === friendOverlapKind ? "chip active" : "chip";
+    html += `<button class="${cls}" onclick="setOverlapKind('${kind}')">${esc(data.label)} (${data.count})</button>`;
+  }
+  html += `</div>`;
+
+  const sel = d.overlaps[friendOverlapKind] || Object.values(d.overlaps)[0];
+  // Title-matched views can confuse a remake; don't imply certainty.
+  if (sel && !sel.exact) {
+    html += h("div", "fuzzy-note",
+      "Matched by title, so a remake can occasionally be mistaken for the original.");
+  }
+  if (sel && sel.movies.length) {
+    html += renderMovieGrid(sel.movies);
+  } else {
+    html += h("div", "empty-state", "Nothing here.");
+  }
+  panel.innerHTML = html;
+}
+
+window.setOverlapKind = function (kind) {
+  friendOverlapKind = kind;
+  renderFriendDetail();
+};
+
+window.openFriend = function (username) {
+  friendsView = "detail";
+  friendsSel = username;
+  friendOverlapKind = "both_watchlist";
+  loadFriends();
+};
+
+window.closeFriend = function () {
+  friendsView = "list";
+  friendsSel = null;
+  friendDetail = null;
+  loadFriends();
+};
+
+window.addFriend = async function () {
+  const el = document.getElementById("friend-add");
+  const username = (el.value || "").trim().replace(/^@/, "");
+  if (!username) return;
+  el.value = "";
+  try {
+    await api("friends", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username }),
+    });
+    pollFriends(username);
+  } catch (e) {
+    alert(e.message);
+  }
+};
+
+window.removeFriend = async function (username) {
+  if (!confirm(`Remove ${username}?`)) return;
+  try {
+    await api(`friends/${encodeURIComponent(username)}`, { method: "DELETE" });
+    tabLoaded.friends = false;
+    loadFriends();
+  } catch (e) { alert(e.message); }
+};
+
+window.syncFriend = async function (username) {
+  try {
+    const r = await api(`friends/${encodeURIComponent(username)}/sync?force=true`,
+                        { method: "POST" });
+    if (r.status === "fresh") return;
+    pollFriends(username);
+  } catch (e) { alert(e.message); }
+};
+
+// Sync runs as a BackgroundTask, so poll until the timestamp moves. Modelled on
+// pollAndRefreshDl, including its guard against polling a tab you've left.
+function pollFriends(username) {
+  clearInterval(_friendsPollTimer);
+  const started = Date.now();
+  const before = (friendsData?.friends || [])
+    .find((f) => f.username === username)?.synced_at || null;
+  _friendsPollTimer = setInterval(async () => {
+    if (activeTab !== "friends" || Date.now() - started > 90000) {
+      clearInterval(_friendsPollTimer);
+      return;
+    }
+    try {
+      const data = await api("friends");
+      const now = data.friends.find((f) => f.username === username);
+      friendsData = data;
+      if (friendsView === "list") renderFriendsList();
+      if (now && (now.synced_at !== before || now.error)) {
+        clearInterval(_friendsPollTimer);
+        tabLoaded.friends = false;
+        loadFriends();
+      }
+    } catch { clearInterval(_friendsPollTimer); }
+  }, 3000);
+}
 
 // ── Suggest (swipe) tab ────────────────────────────────────────────────────
 let suggestIdx = 0;

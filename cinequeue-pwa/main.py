@@ -5,6 +5,7 @@ All business logic lives in core/; this file wires endpoints.
 
 import os
 import random
+import re
 import threading
 import traceback
 from collections import deque
@@ -21,6 +22,11 @@ from core.cache import MovieCache
 from core.constants import MOCK_PLEX, MOCK_LB, MOCK_WATCHED, FLAG
 from core.plex_client import PlexClient
 from core.letterboxd_client import LetterboxdClient
+from core.friends import (
+    FriendsCache, blank_friend, compute_overlaps, hydrate, is_stale,
+    overlap_counts, rate_limited, sync_friend,
+    DEFAULT_MAX_WATCHLIST_PAGES, DEFAULT_TTL_HOURS,
+)
 from core.synology_client import SynologyClient, nas_ip_from_plex_url
 from core.radarr_client import RadarrClient
 from core.qbit_client import QBitClient
@@ -31,6 +37,7 @@ from core.tmdb import PosterCache, enrich_movies, is_bad_movie, find_intersectio
 _plex_movies = []
 _lb_movies = []
 _lb_stats = {}
+_friends = {}
 
 # ── Server-side log ring buffer ─────────────────────────────────────────────
 _log_buffer = deque(maxlen=200)
@@ -52,10 +59,11 @@ DATA_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def _init_state():
     """Load settings, caches, and download queue from disk."""
-    global _plex_movies, _lb_movies, _lb_stats
+    global _plex_movies, _lb_movies, _lb_stats, _friends
     Settings.init(DATA_DIR)
     Settings.load()
     MovieCache.init(DATA_DIR)
+    FriendsCache.init(DATA_DIR)
     PosterCache.init(DATA_DIR)
     DownloadQueue.load()
 
@@ -65,6 +73,8 @@ def _init_state():
         _lb_movies = cached_lb
         _lb_stats = cached_stats
         find_intersection(_plex_movies, _lb_movies)
+
+    _friends = FriendsCache.load()
 
 
 @asynccontextmanager
@@ -343,7 +353,7 @@ def get_recommendation(index: int = 0):
 # ── Sync / Refresh ───────────────────────────────────────────────────────────
 def _do_sync():
     """Background: fetch fresh data from Plex + Letterboxd, enrich, cache."""
-    global _plex_movies, _lb_movies, _lb_stats
+    global _plex_movies, _lb_movies, _lb_stats, _friends
 
     plex_url = Settings.get('plex_url')
     plex_token = Settings.get('plex_token')
@@ -394,6 +404,153 @@ def sync_movies(background_tasks: BackgroundTasks):
     """Trigger a background sync of Plex + Letterboxd data."""
     background_tasks.add_task(_do_sync)
     return {"status": "sync_started"}
+
+
+
+# ── Friends (Letterboxd) ─────────────────────────────────────────────────────
+# Friends are added by hand: Letterboxd's /following/ page is behind Cloudflare
+# and answers 403, so there is no way to discover them. Watchlists are the one
+# path that reliably serves, so every overlap here is watchlist-based.
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_]{1,30}$")
+
+
+def _valid_username(username):
+    """Letterboxd usernames only.
+
+    Guards the scraper URL against path traversal and keeps arbitrary text out
+    of the frontend's inline onclick handlers.
+    """
+    if not _USERNAME_RE.match(username or ""):
+        raise HTTPException(status_code=400, detail="Invalid Letterboxd username")
+    return username
+
+
+def _friend_or_404(username):
+    friend = _friends.get("friends", {}).get(username)
+    if not friend:
+        raise HTTPException(status_code=404, detail=f"'{username}' is not in your friends list")
+    return friend
+
+
+def _int_setting(key, default):
+    try:
+        return int(Settings.get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+class FriendAdd(BaseModel):
+    username: str
+    display_name: str = ""
+
+
+def _do_friend_sync(username):
+    """Background: fetch one friend's watchlist, then cache their overlaps."""
+    global _friends
+    sync_friend(username, _friends,
+                max_pages=_int_setting("friends_max_watchlist_pages",
+                                       DEFAULT_MAX_WATCHLIST_PAGES),
+                log=slog)
+    friend = _friends["friends"].get(username)
+    if friend:
+        friend["overlap_cached"] = overlap_counts(
+            compute_overlaps(friend, _plex_movies, _lb_movies))
+    FriendsCache.save(_friends)
+
+
+@_app.get("/api/friends")
+def list_friends():
+    """Roster straight from disk — never touches the network."""
+    ttl = _int_setting("friends_ttl_hours", DEFAULT_TTL_HOURS)
+    out = []
+    for username, f in sorted(_friends.get("friends", {}).items()):
+        counts = f.get("overlap_cached") or {}
+        out.append({
+            "username": username,
+            "display_name": f.get("display_name") or username,
+            "avatar_url": f.get("avatar_url"),
+            "watchlist_count": len(f.get("watchlist") or []),
+            "watchlist_truncated": f.get("watchlist_truncated", False),
+            "synced_at": f.get("watchlist_synced_at"),
+            "stale": is_stale(f.get("watchlist_synced_at"), ttl),
+            "error": f.get("error"),
+            "overlap_counts": counts,
+            "headline": counts.get("both_watchlist", 0),
+        })
+    return {
+        "me": Settings.get("lb_username", ""),
+        "friends": out,
+        "rate_limited": rate_limited(_friends),
+    }
+
+
+@_app.post("/api/friends")
+def add_friend(req: FriendAdd, background_tasks: BackgroundTasks):
+    username = _valid_username((req.username or "").lstrip("@").strip())
+    friends = _friends.setdefault("friends", {})
+    if username not in friends:
+        friends[username] = blank_friend(username, req.display_name or None)
+        FriendsCache.save(_friends)
+        slog("info", "friends", f"Added {username}")
+    background_tasks.add_task(_do_friend_sync, username)
+    return {"status": "added", "username": username}
+
+
+@_app.delete("/api/friends/{username}")
+def remove_friend(username: str):
+    _valid_username(username)
+    if _friends.get("friends", {}).pop(username, None) is None:
+        raise HTTPException(status_code=404, detail=f"'{username}' is not in your friends list")
+    FriendsCache.save(_friends)
+    return {"status": "removed", "username": username}
+
+
+@_app.post("/api/friends/{username}/sync")
+def sync_one_friend(username: str, background_tasks: BackgroundTasks, force: bool = False):
+    _valid_username(username)
+    friend = _friend_or_404(username)
+    if rate_limited(_friends):
+        raise HTTPException(status_code=429,
+                            detail="Letterboxd is rate-limiting us — try again shortly")
+    ttl = _int_setting("friends_ttl_hours", DEFAULT_TTL_HOURS)
+    if not force and not is_stale(friend.get("watchlist_synced_at"), ttl):
+        return {"status": "fresh", "username": username,
+                "synced_at": friend.get("watchlist_synced_at")}
+    background_tasks.add_task(_do_friend_sync, username)
+    return {"status": "sync_started", "username": username}
+
+
+@_app.get("/api/friends/{username}")
+def get_friend(username: str):
+    """Friend detail plus computed overlaps, as renderable movie dicts."""
+    _valid_username(username)
+    friend = _friend_or_404(username)
+    overlaps = compute_overlaps(friend, _plex_movies, _lb_movies)
+    ttl = _int_setting("friends_ttl_hours", DEFAULT_TTL_HOURS)
+    return {
+        "friend": {
+            "username": username,
+            "display_name": friend.get("display_name") or username,
+            "avatar_url": friend.get("avatar_url"),
+            "watchlist_count": len(friend.get("watchlist") or []),
+            "watchlist_truncated": friend.get("watchlist_truncated", False),
+            "synced_at": friend.get("watchlist_synced_at"),
+            "stale": is_stale(friend.get("watchlist_synced_at"), ttl),
+            "error": friend.get("error"),
+        },
+        "overlaps": {
+            kind: {
+                "label": data["label"],
+                "exact": data["exact"],
+                "count": len(data["movies"]),
+                # Borrow metadata from already-enriched lists so posters render
+                # without enriching whole watchlists.
+                "movies": hydrate(data["movies"][:120], _plex_movies, _lb_movies),
+            }
+            for kind, data in overlaps.items()
+        },
+    }
 
 
 # ── Analytics ────────────────────────────────────────────────────────────────

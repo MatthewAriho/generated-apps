@@ -13,6 +13,7 @@ calculator/
 cinequeue-pwa/cinequeue.json
 cinequeue-pwa/cinequeue_downloads.json
 cinequeue-pwa/cinequeue_movies.json
+cinequeue-pwa/cinequeue_friends.json
 cinequeue-pwa/cinequeue_posters/
 
 # Node

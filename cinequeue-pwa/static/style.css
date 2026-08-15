@@ -739,3 +739,51 @@ html, body {
 }
 
 .seen-mark.partial { color: #ffb300; }
+
+/* Friends (C4) — 6 tabs is tight on a 360px phone; the labels are the first
+   thing to sacrifice, not the touch targets. */
+@media (max-width: 380px) {
+  .tab-label { font-size: 8px; letter-spacing: -0.2px; }
+}
+
+.friend-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  margin-bottom: 0.5rem;
+}
+
+.friend-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.friend-avatar-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  opacity: 0.7;
+}
+
+.friend-main { flex: 1; min-width: 0; }
+.friend-name { font-weight: 600; }
+.friend-sub { font-size: 0.75rem; opacity: 0.65; }
+.friend-actions { display: flex; gap: 0.35rem; flex-shrink: 0; }
+
+.friend-add-row { display: flex; gap: 0.5rem; margin-bottom: 0.9rem; }
+
+/* Overlaps computed from titles rather than Letterboxd slugs can mis-match a
+   remake; say so rather than implying certainty. */
+.fuzzy-note {
+  font-size: 0.72rem;
+  opacity: 0.6;
+  margin: 0.35rem 0 0.6rem;
+}

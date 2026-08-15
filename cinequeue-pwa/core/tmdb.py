@@ -8,6 +8,7 @@ import ssl
 import urllib.parse
 import urllib.request
 
+from .matching import norm_title
 from .constants import TMDB_COUNTRY
 
 
@@ -85,15 +86,20 @@ def is_bad_movie(m):
 
 
 def find_intersection(plex_movies, lb_movies):
-    """Tag each movie with on_plex / on_lb flags for intersection highlighting."""
-    lb_keys = {m['title'].lower().strip() for m in lb_movies}
-    px_keys = {m['title'].lower().strip() for m in plex_movies}
+    """Tag each movie with on_plex / on_lb flags for intersection highlighting.
+
+    Uses norm_title rather than a bare .lower().strip(): Letterboxd titles are
+    rebuilt from URL slugs ("wall-e" -> "Wall E"), so accents, punctuation and
+    leading articles routinely differ from the Plex spelling of the same film.
+    """
+    lb_keys = {norm_title(m.get('title')) for m in lb_movies}
+    px_keys = {norm_title(m.get('title')) for m in plex_movies}
     for m in plex_movies:
         m['on_plex'] = True
-        m['on_lb'] = m['title'].lower().strip() in lb_keys
+        m['on_lb'] = norm_title(m.get('title')) in lb_keys
     for m in lb_movies:
         m['on_lb'] = True
-        m['on_plex'] = m['title'].lower().strip() in px_keys
+        m['on_plex'] = norm_title(m.get('title')) in px_keys
 
 
 def enrich_movies(movies, api_key):
