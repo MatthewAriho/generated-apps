@@ -176,3 +176,24 @@ def test_paginated_walks_still_propagate_a_block(monkeypatch):
                         lambda self, url: (_ for _ in ()).throw(LetterboxdRateLimited("429")))
     with pytest.raises(LetterboxdRateLimited):
         LetterboxdClient("me").fetch_watchlist()
+
+
+def test_pagination_marker_is_case_insensitive(monkeypatch):
+    """Letterboxd lowercases the username in hrefs; settings may not.
+
+    Real regression: username "Mcmatt7" produced the marker
+    "/Mcmatt7/watchlist/page/2/", but the page contains
+    "/mcmatt7/watchlist/page/2/". The walk stopped after page 1 and a 227-film
+    watchlist came back as 28.
+    """
+    pages = {
+        1: ('<div class="react-component" data-target-link="/film/a/">'
+            '<a href="/mcmatt7/watchlist/page/2/">Next</a>'),
+        2: '<div class="react-component" data-target-link="/film/b/">',
+    }
+    monkeypatch.setattr(LetterboxdClient, "_get",
+                        lambda self, url: pages.get(int(url.rstrip("/").rsplit("/", 1)[-1])))
+    # Username deliberately cased differently from the href.
+    movies = LetterboxdClient("Mcmatt7").fetch_watchlist()
+    assert [m["lb_slug"] for m in movies] == ["a", "b"], (
+        "pagination stopped early — the next-page check is case-sensitive again")

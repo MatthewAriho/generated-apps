@@ -38,6 +38,19 @@ _last_request_at = 0.0
 _request_lock = threading.Lock()
 
 
+def _has_next_page(html, path, next_page):
+    """Is there a link to `next_page` for this path?
+
+    Case-insensitive on purpose. Letterboxd emits the username lowercased in
+    hrefs ("/mcmatt7/watchlist/page/2/") regardless of how it's typed in
+    settings ("Mcmatt7"), so a case-sensitive check silently stops after page 1
+    — which truncated a 227-film watchlist to 28.
+    """
+    if not html:
+        return False
+    return f"/{path}/page/{next_page}/".lower() in html.lower()
+
+
 class LetterboxdRateLimited(Exception):
     """Letterboxd answered 429/403 — back off rather than retrying."""
 
@@ -188,7 +201,7 @@ class LetterboxdClient:
                 if slug not in seen:
                     seen.add(slug)
                     movies.append(self._movie_from_slug(slug))
-            if f'/{path}/page/{page + 1}/' not in html:
+            if not _has_next_page(html, path, page + 1):
                 break
             page += 1
         return movies, False
@@ -229,7 +242,7 @@ class LetterboxdClient:
                 seen.add(person['username'])
                 person['avatar_url'] = avatars.get(person['username'])
                 people.append(person)
-            if f'/following/page/{page + 1}/' not in html:
+            if not _has_next_page(html, f"{self.username}/following", page + 1):
                 break
             page += 1
         return people
