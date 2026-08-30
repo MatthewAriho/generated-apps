@@ -1,4 +1,4 @@
-const CACHE_NAME = "bookworm-1786248207";
+const CACHE_NAME = "bookworm-1788118755";
 const STATIC_ASSETS = ["/bookworm/", "/bookworm/index.html"];
 
 self.addEventListener("install", (event) => {

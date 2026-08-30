@@ -69,3 +69,28 @@ Source scan found no other live 100.x addresses — only vite dev-proxy targets 
 - Pattern worth noting: B6, B4 and the theme bug were ALL pages-mode-only. Scroll mode gets epub.js's own handling; pages mode re-implements it and is where regressions hide. Test pages mode explicitly.
 - **KNOWN LIMITATION (B2):** highlights live in localStorage per-device — no server sync. Highlights made on the phone won't appear on desktop, and clearing site data loses them. Server-backed private highlights = separate task if wanted.
 - Test/debug tooling: local harness serves fresh `nginx/dist` with `/api` proxied to the live NAS (scratchpad `devserve.mjs`) — lets changes be verified on real data BEFORE deploy.
+
+---
+
+## Session status — 2026-08-30
+
+**All planned features are built and committed.** Bookworm B2–B11 + B3 done (B1 audiobooks deferred);
+CineQueue C1–C4 done. 5 commits: `a9ef411`, `af8835d`, `b816dc1`, `31579ad`, `dd5bce6`.
+
+### ⚠️ Outstanding deploys
+| app | state |
+|---|---|
+| **Bookworm** | **NOT deployed.** The `owner_id` fix is still pending — until it ships, `GET /api/books` 500s and the Library shows empty. Also pending: title sanitiser, error-message improvements, B3 typography. |
+| **CineQueue** | **NOT deployed.** C1–C4 all pending. C3 additionally needs a **Plex re-sync** afterwards to populate watched flags — the cached 222 films have none. |
+
+### Known loose ends (not bugs I introduced)
+- Bookshelf queue: 3 items stuck on `downloadClientUnavailable` (queued before qBittorrent was attached) — should clear, else remove/re-add.
+- Bookshelf matched "Howling Dark" to a textbook of the same name — metadata mis-match, file is correct.
+- 23 Frank Herbert books auto-monitored from the author import; user accepted for now (unmonitor via `PUT /api/v1/book/{id}` if noisy).
+- CineQueue analytics still reads `MOCK_WATCHED` even though real watched data now exists — separate cleanup.
+- qBittorrent password sits in `docker-compose.yml` and in git history; user chose to leave it (repo is local/private).
+
+### Verification tooling built this session
+- Playwright + Chromium works in the sandbox (extract libgbm/libxkbcommon debs; see memory).
+- Local harness serves fresh `nginx/dist` with `/api` proxied to the live NAS — verify before deploying.
+- CineQueue browser testing needs `/cinequeue/*` rewritten to `/*` (index.html hardcodes the Funnel path).
