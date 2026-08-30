@@ -1,0 +1,6 @@
+{
+  "name": "guardrail",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "description": "Social Calendar Guardrail — helps you avoid overcommitting socially"
+}

@@ -34,3 +34,6 @@ bookworm/nginx/docker-compose.yml
 bookworm/nginx/REQUIREMENTS.md
 bookworm/nginx/BUGS.md
 @eaDir/
+
+# Node
+guardrail/**/node_modules/
