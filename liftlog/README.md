@@ -10,17 +10,19 @@ Write-back is designed for but deliberately not built (see `SYNC.md`).
 | milestone | state |
 |---|---|
 | 0 — analysis core (PRs, e1RM, formula fitting) | in progress |
-| 1 — sheet discovery + ingestion | not started |
+| 1 — sheet discovery + ingestion | value parsers done; layout detection next (`INGESTION.md`) |
 | 2 — Google Sheets connection | designed (`AUTH.md`), not built |
 | 3 — progression + mesocycle views | not started |
 | 4 — video attachment harness | schema only (`Attachment`) |
 
-## Blocked on
+## Real data seen
 
-Reading your two sheets. Both are private (HTTP 401 → Google sign-in), so the
-discovery layer can't be built against real structure yet. Authorise the Drive
-connector (`/mcp` → "claude.ai Google Drive") or paste header + sample rows per
-tab.
+Two PDF exports analysed (`INGESTION.md`). They confirm the layouts differ
+fundamentally — one is week-per-column-group and wide, the other is one row per
+set — which is why ingestion is discovery-based rather than a fixed schema.
+
+Still needed for live sync: access to the actual Sheets (the PDFs are exports,
+and lossy — adjacent columns overlap in the text layer).
 
 ## Decisions taken
 
