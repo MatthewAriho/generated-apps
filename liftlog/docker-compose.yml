@@ -1,0 +1,17 @@
+version: "3.9"
+
+services:
+  liftlog:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: liftlog
+    restart: unless-stopped
+    environment:
+      - DATA_PATH=/data
+    volumes:
+      # Parsed sets and (later) video attachments live here. Bind-mounted so an
+      # image rebuild never touches training history.
+      - ${DATA_PATH:-./data}:/data
+    ports:
+      - "${PORT:-3095}:8000"

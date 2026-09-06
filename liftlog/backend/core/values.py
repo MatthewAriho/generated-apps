@@ -29,6 +29,21 @@ BODYWEIGHT_TOKENS = {"bw", "bodyweight", "body weight", "body-weight"}
 # Reps entries that aren't counts.
 AMRAP_TOKENS = {"amrap", "max", "max reps", "to failure", "failure"}
 
+# Loads above these are not lifts, they're typos. The heaviest deadlift ever
+# recorded is about 501 kg, so anything past 600 kg is a data-entry slip — the
+# real sheets contain `237220` where `237` was meant, the `220` from the
+# previous week left on the end. Such a value must never reach a PR: it would
+# sit at the top of every chart forever and make the whole app untrustworthy.
+# The bound is deliberately far above any human lift, so no real set trips it.
+IMPLAUSIBLE_KG = 600.0
+IMPLAUSIBLE_LB = 1400.0
+
+
+def implausible_load(weight: Optional[float], unit: str) -> bool:
+    if weight is None:
+        return False
+    return weight > (IMPLAUSIBLE_LB if unit == "lb" else IMPLAUSIBLE_KG)
+
 
 def is_blank(raw) -> bool:
     """True for anything that carries no value, including spreadsheet errors."""
@@ -47,9 +62,27 @@ class Load:
     # unresolvable prescription isn't silently discarded.
     raw: str = ""
     resolvable: bool = True
+    # Parsed cleanly but outside the range of a human lift — a typo in the
+    # sheet. Kept distinct from `resolvable`: we understood the cell perfectly,
+    # we just don't believe it.
+    implausible: bool = False
 
 
 def parse_load(raw, default_unit: str = "kg") -> Load:
+    """Parse a load cell, rejecting values no human could lift.
+
+    The plausibility check is applied once here rather than at each return
+    inside `_parse_load`, so a new load format can't be added without it.
+    """
+    load = _parse_load(raw, default_unit)
+    if implausible_load(load.weight, load.unit):
+        load.implausible = True
+        load.resolvable = False
+        load.weight = None
+    return load
+
+
+def _parse_load(raw, default_unit: str = "kg") -> Load:
     """Parse a load cell.
 
     Handles the forms found in the real sheets: a bare number, a "95 / 206"
@@ -59,6 +92,12 @@ def parse_load(raw, default_unit: str = "kg") -> Load:
     """
     if is_blank(raw):
         return Load(weight=None, unit=default_unit, raw="" if raw is None else str(raw))
+
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        if value <= 0:
+            return Load(weight=None, unit=default_unit, raw=str(raw))
+        return Load(weight=value, unit=default_unit, raw=str(raw))
 
     text = str(raw).strip()
     low = text.lower()
@@ -83,10 +122,13 @@ def parse_load(raw, default_unit: str = "kg") -> Load:
         return Load(weight=None, unit=default_unit, raw=text, resolvable=False)
 
     # Explicit unit suffix.
-    m = re.fullmatch(r"\s*([\d.]+)\s*(kg|kgs|lb|lbs|pounds?)\s*", text, re.I)
+    m = re.fullmatch(r"\s*([\d,]*\.?\d+)\s*(kg|kgs|lb|lbs|pounds?)\s*", text, re.I)
     if m:
         unit = "lb" if m.group(2).lower().startswith(("lb", "pound")) else "kg"
-        return Load(weight=float(m.group(1)), unit=unit, raw=text)
+        try:
+            return Load(weight=float(m.group(1).replace(",", "")), unit=unit, raw=text)
+        except ValueError:
+            pass
 
     # Bare number, possibly with thousands separators.
     m = re.fullmatch(r"\s*([\d,]*\.?\d+)\s*", text)
@@ -115,11 +157,26 @@ def parse_reps(raw) -> Reps:
     if is_blank(raw):
         return Reps(count=None, raw="" if raw is None else str(raw))
 
+    # Spreadsheets store whole numbers as floats, so a reps cell arrives as
+    # 6.0 and str() makes it "6.0" — which an integer regex rejects. Handle the
+    # numeric type directly rather than round-tripping through text.
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        # Negative values are formula artefacts (the sheets contain -0.15 in
+        # RPE-adjacent columns), not rep counts.
+        if value <= 0:
+            return Reps(count=None, raw=str(raw))
+        return Reps(count=int(round(value)), raw=str(raw))
+
     text = str(raw).strip()
     low = text.lower()
 
     if low in AMRAP_TOKENS or "amrap" in low:
         return Reps(count=None, amrap=True, raw=text)
+
+    # A duration, not a rep count: "45-60 Seconds", "30 Seconds Holds".
+    if re.search(r"\b(sec|second|min|minute)", low):
+        return Reps(count=None, raw=text)
 
     # A range like "10-12" or "8 - 10". Take the LOWER bound: the sheet says
     # somewhere in this range was done, and assuming the top would invent PRs.
@@ -145,6 +202,12 @@ def parse_rpe(raw) -> Rpe:
     """Parse RPE: "8", "RPE 8", "RPE 7-8", "RPE 6 Cap"."""
     if is_blank(raw):
         return Rpe(value=None, raw="" if raw is None else str(raw))
+
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        value = float(raw)
+        # RPE is 1-10; anything outside that (notably the -0.15 seen in the
+        # real sheets) is a formula artefact rather than a rating.
+        return Rpe(value=value if 0 < value <= 10 else None, raw=str(raw))
 
     text = str(raw).strip()
     low = text.lower()
@@ -172,7 +235,11 @@ def parse_provided_1rm(raw) -> Optional[float]:
         value = float(str(raw).strip().replace(",", ""))
     except ValueError:
         return None
-    return value if value > 0 else None
+    if value <= 0:
+        return None
+    # Same typo guard as parse_load. The column carries no unit, so use the
+    # looser lb bound rather than risk discarding a real 700 lb e1RM.
+    return None if value > IMPLAUSIBLE_LB else value
 
 
 # Rows that look like data but aren't. Matching is deliberately conservative:
@@ -188,6 +255,12 @@ NON_DATA_PATTERNS = (
     r"^day \d+",
     r"^(mon|tues|wednes|thurs|fri|satur|sun)day$",
     r"^(type|exercise|load|sets|reps|notes)$",   # header echoes
+    # Metric columns that sit to the right of the exercise list and bleed into
+    # a week block when the stride overshoots.
+    r"^(total|central|peripheral) stress$",
+    r"^(leg|push|pull) soreness$",
+    r"soreness$", r"^tiredness$", r"^motivation", r"^percieved", r"^perceived",
+    r"^sum$", r"^\^$", r"^stress index",
 )
 
 

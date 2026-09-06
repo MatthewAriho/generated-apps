@@ -75,6 +75,9 @@ class WorkSet:
     provided_1rm: Optional[float] = None
     mesocycle: Optional[str] = None
     week: Optional[int] = None
+    # True when the date was derived from block/week ordering rather than read
+    # from the sheet — the UI must not present it as a real calendar date.
+    date_is_estimated: bool = False
     is_warmup: bool = False
     notes: Optional[str] = None
     source_sheet: Optional[str] = None

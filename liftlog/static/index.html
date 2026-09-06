@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#12141a">
+  <title>LiftLog</title>
+  <link rel="manifest" href="/liftlog/static/manifest.json">
+  <link rel="stylesheet" href="/liftlog/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>LiftLog</h1>
+    <span id="subtitle" class="muted">strength progression</span>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button class="tab active" data-tab="library">Library</button>
+    <button class="tab" data-tab="prs">PRs</button>
+    <button class="tab" data-tab="blocks">Blocks</button>
+    <button class="tab" data-tab="import">Import</button>
+  </nav>
+
+  <main id="panel"></main>
+  <div id="toast" class="toast"></div>
+  <script src="/liftlog/static/app.js"></script>
+</body>
+</html>

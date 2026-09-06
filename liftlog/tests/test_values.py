@@ -38,7 +38,11 @@ def test_bare_number():
 
 def test_decimal_and_thousands_separator():
     assert parse_load("102.5").weight == 102.5
-    assert parse_load("1,020").weight == 1020
+    # A thousands separator only ever appears on a pounds load: no kg lift needs
+    # four digits, so "1,020" with no unit is a typo and is rejected (see
+    # test_typo_load_is_rejected_not_lifted).
+    assert parse_load("1,020 lbs").weight == 1020
+    assert parse_load("1,020").weight is None
 
 
 def test_explicit_units():
@@ -199,3 +203,36 @@ def test_a_filled_in_1rm_implies_the_set_happened():
 
 def test_amrap_with_load_counts():
     assert looks_performed(parse_load("60"), parse_reps("AMRAP"), None) is True
+
+
+# ── implausible loads ────────────────────────────────────────────────────────
+
+def test_typo_load_is_rejected_not_lifted():
+    """A load no human could lift is a data-entry typo, not a PR.
+
+    Root cause: the real Macrocycle sheet has `237220` in an Actual Load cell
+    where `237` was meant — the previous week's `220` was left on the end. Read
+    as data it became a 237,220 kg 3RM that sat at the top of the PR screen and
+    every chart forever, which is worse than no data at all.
+
+    Fix: parse_load flags anything past IMPLAUSIBLE_KG/LB, clears the
+    weight, and the parser records it in ParseReport.skipped so the user is told
+    which cell to correct rather than silently losing the set.
+    """
+    load = parse_load(237220.0)
+    assert load.weight is None
+    assert load.implausible is True
+    assert load.raw == "237220.0"
+
+
+def test_heaviest_real_lifts_still_parse():
+    # The bound must sit above any human lift: the all-time deadlift record is
+    # about 501 kg. If this fails, the threshold is discarding real training.
+    assert parse_load(501.0).weight == 501.0
+    assert parse_load("1102 lb").weight == 1102.0
+    assert parse_load("1102 lb").implausible is False
+
+
+def test_implausible_provided_1rm_is_absent():
+    assert parse_provided_1rm(237220) is None
+    assert parse_provided_1rm(700) == 700.0

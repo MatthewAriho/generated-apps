@@ -1,0 +1,10 @@
+{
+  "name": "LiftLog",
+  "short_name": "LiftLog",
+  "start_url": "/liftlog/",
+  "scope": "/liftlog/",
+  "display": "standalone",
+  "background_color": "#12141a",
+  "theme_color": "#12141a",
+  "icons": []
+}

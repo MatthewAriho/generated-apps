@@ -1,0 +1,250 @@
+// LiftLog frontend. Vanilla JS + inline handlers, matching the house style of
+// the other apps in this repo.
+//
+// Note: the Tailscale Funnel strips the /liftlog prefix before requests reach
+// the backend, but the browser needs it — hence the prefixed API base.
+const API = "/liftlog/api";
+
+let state = {
+  tab: "library",
+  summary: null,
+  exercises: [],
+  exercise: null,
+  formula: "epley",
+  metric: "e1rm",
+};
+
+async function api(path, opts) {
+  const r = await fetch(`${API}/${path}`, opts);
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({ detail: r.statusText }));
+    throw new Error(err.detail || r.statusText);
+  }
+  return r.json();
+}
+
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 3200);
+}
+
+document.getElementById("tabs").addEventListener("click", (e) => {
+  const btn = e.target.closest(".tab");
+  if (!btn) return;
+  state.tab = btn.dataset.tab;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b === btn));
+  render();
+});
+
+async function boot() {
+  try {
+    state.summary = await api("summary");
+    const ex = await api("exercises");
+    state.exercises = ex.exercises;
+    if (!state.exercise && state.exercises.length) state.exercise = state.exercises[0].exercise;
+    document.getElementById("subtitle").textContent =
+      state.summary.sets ? `${state.summary.sets} sets · ${state.summary.exercises} exercises` : "no data yet";
+  } catch (e) { toast(e.message); }
+  render();
+}
+
+function render() {
+  const p = document.getElementById("panel");
+  if (state.tab === "import") return renderImport(p);
+  if (!state.summary || !state.summary.sets) {
+    p.innerHTML = `<div class="empty">No training data yet.<br><br>
+      Go to <b>Import</b> and upload an .xlsx export of your workbook.</div>`;
+    return;
+  }
+  if (state.tab === "library") return renderLibrary(p);
+  if (state.tab === "prs") return renderPRs(p);
+  if (state.tab === "blocks") return renderBlocks(p);
+}
+
+function renderLibrary(p) {
+  const s = state.summary;
+  let html = `<div class="card">
+    <div class="row"><span class="muted">Sets</span><span class="big">${s.sets}</span></div>
+    <div class="row"><span class="muted">Exercises</span><span>${s.exercises}</span></div>
+    <div class="row"><span class="muted">Mesocycles</span><span>${s.mesocycles.length}</span></div>
+    ${s.date_range ? `<div class="row"><span class="muted">Range</span><span>${s.date_range[0]} → ${s.date_range[1]}</span></div>` : ""}
+    ${s.sheet_1rm_formula
+      ? `<div class="row"><span class="muted">Sheet 1RM formula</span><span class="pill good">${s.sheet_1rm_formula}</span></div>`
+      : (s.sheet_1rm_samples
+          ? `<div class="row"><span class="muted">Sheet 1RM</span><span class="pill">RPE-based / custom</span></div>` : "")}
+  </div>`;
+
+  html += `<h3>Most trained</h3>`;
+  for (const e of state.exercises.slice(0, 20)) {
+    html += `<div class="card" style="cursor:pointer" onclick="openExercise('${esc(e.exercise).replace(/'/g,"\\'")}')">
+      <div class="row">
+        <div><div>${esc(e.exercise)}</div><div class="muted">${esc(e.group)} · ${e.mesocycles} block${e.mesocycles===1?"":"s"}</div></div>
+        <span class="pill">${e.sets} sets</span>
+      </div></div>`;
+  }
+  p.innerHTML = html;
+}
+
+window.openExercise = function (name) {
+  state.exercise = name;
+  state.tab = "prs";
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === "prs"));
+  render();
+};
+
+async function renderPRs(p) {
+  const opts = state.exercises.map(e =>
+    `<option value="${esc(e.exercise)}"${e.exercise === state.exercise ? " selected" : ""}>${esc(e.exercise)}</option>`).join("");
+  const formulae = (state.summary.formulae || []).filter(f => f !== "rpe").map(f =>
+    `<option value="${f}"${f === state.formula ? " selected" : ""}>${f}</option>`).join("");
+
+  p.innerHTML = `
+    <div class="field"><label>Exercise</label>
+      <select onchange="setExercise(this.value)">${opts}</select></div>
+    <div class="field"><label>1RM formula</label>
+      <select onchange="setFormula(this.value)">${formulae}</select></div>
+    <div id="pr-body"><div class="empty">Loading…</div></div>`;
+
+  try {
+    const [prs, prog] = await Promise.all([
+      api(`prs?exercise=${encodeURIComponent(state.exercise)}&formula=${state.formula}`),
+      api(`progression?exercise=${encodeURIComponent(state.exercise)}&formula=${state.formula}&metric=${state.metric}`),
+    ]);
+    let html = "";
+    if (prs.best_estimated_1rm) {
+      const b = prs.best_estimated_1rm;
+      html += `<div class="card">
+        <div class="muted">Best estimated 1RM</div>
+        <div class="big accent">${b.estimated_1rm} <span class="muted" style="font-size:.8rem">from ${b.weight}×${b.reps}</span></div>
+        <div class="muted">${b.achieved_on}${b.mesocycle ? " · " + esc(b.mesocycle) : ""}</div>
+      </div>`;
+    }
+    html += `<h3>Personal records</h3>`;
+    const keys = Object.keys(prs.records);
+    if (!keys.length) html += `<div class="empty">No sets at 1–6 reps for this lift.</div>`;
+    for (const k of keys) {
+      const r = prs.records[k];
+      html += `<div class="card"><div class="row">
+        <div><div><b>${k}RM</b> — ${r.weight}${r.unit}</div>
+             <div class="muted">${r.achieved_on}${r.mesocycle ? " · " + esc(r.mesocycle) : ""}</div></div>
+        <div style="text-align:right">
+          <div class="accent">${r.estimated_1rm}</div>
+          ${r.improvement ? `<div class="pill good">+${r.improvement}</div>` : ""}
+        </div></div></div>`;
+    }
+
+    const pts = prog.points;
+    if (pts.length) {
+      const vals = pts.map(x => x.value || 0);
+      const max = Math.max(...vals) || 1;
+      html += `<h3>Weekly progression</h3><div class="card">
+        <div class="chart">${pts.map(x =>
+          `<div class="col${x.carried ? " carried" : ""}" style="height:${Math.max(2,(x.value||0)/max*100)}%"
+            title="${x.week_start}: ${x.value ?? "no data"}${x.carried ? " (carried forward)" : ""}"></div>`).join("")}</div>
+        <div class="chart-meta"><span>${pts[0].week_start}</span><span>${pts[pts.length-1].week_start}</span></div>
+        <div class="muted" style="margin-top:.4rem">Faded bars are weeks with no logged sets — the last value is carried forward.</div>
+      </div>`;
+    }
+    document.getElementById("pr-body").innerHTML = html;
+  } catch (e) {
+    document.getElementById("pr-body").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+
+window.setExercise = function (v) { state.exercise = v; render(); };
+window.setFormula = function (v) { state.formula = v; render(); };
+
+async function renderBlocks(p) {
+  p.innerHTML = `<div class="empty">Loading…</div>`;
+  try {
+    const data = await api("mesocycles");
+    let html = `<h3>Mesocycles</h3>`;
+    for (const m of data.mesocycles) {
+      const groups = Object.entries(m.by_group);
+      const total = groups.reduce((n, [, v]) => n + v, 0) || 1;
+      html += `<div class="card">
+        <div class="row"><div><b>${esc(m.mesocycle)}</b>
+          <div class="muted">${m.start || "?"} → ${m.end || "?"}</div></div>
+          <span class="pill">${m.working_sets} sets</span></div>
+        <div style="margin-top:.5rem">
+          ${groups.slice(0, 6).map(([g, n]) => `
+            <div style="margin-bottom:.3rem">
+              <div class="row" style="border:0;padding:0;margin:0">
+                <span class="muted">${esc(g)}</span><span class="muted">${n}</span></div>
+              <div class="bar"><span style="width:${n / total * 100}%"></span></div>
+            </div>`).join("")}
+        </div></div>`;
+    }
+    p.innerHTML = html || `<div class="empty">No mesocycles found.</div>`;
+  } catch (e) { p.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+function renderImport(p) {
+  const s = state.summary || {};
+  p.innerHTML = `
+    <div class="card">
+      <h2>Import a workbook</h2>
+      <p class="muted" style="margin-bottom:.7rem">
+        Upload an <b>.xlsx</b> export of your training sheet. LiftLog works out each
+        tab's layout on its own and reports what it understood.
+        Nothing is written back to your sheets.</p>
+      <div class="field"><input type="file" id="file" accept=".xlsx,.xlsm"></div>
+      <button class="action primary" onclick="doImport()">Import</button>
+    </div>
+    ${s.sources && s.sources.length ? `<div class="card">
+      <div class="muted">Imported</div>
+      ${s.sources.map(x => `<div>${esc(x)}</div>`).join("")}
+      <div class="muted" style="margin-top:.4rem">${s.imported_at || ""}</div>
+      <button class="action" style="margin-top:.6rem" onclick="clearData()">Clear all data</button>
+    </div>` : ""}
+    <div id="import-result"></div>`;
+}
+
+window.doImport = async function () {
+  const input = document.getElementById("file");
+  if (!input.files.length) return toast("Choose a file first");
+  const form = new FormData();
+  form.append("file", input.files[0]);
+  document.getElementById("import-result").innerHTML = `<div class="empty">Reading workbook…</div>`;
+  try {
+    const res = await api("import", { method: "POST", body: form });
+    let html = `<div class="card"><div class="row">
+      <span>Imported</span><span class="big accent">${res.imported}</span></div>
+      <div class="muted">${res.total_sets} sets in library</div></div>
+      <h3>Per tab</h3><div class="scroll">`;
+    for (const t of res.tabs) {
+      const badge = t.status === "imported" ? `<span class="pill good">${t.sets} sets</span>`
+                  : `<span class="pill">${t.status}</span>`;
+      html += `<div class="card"><div class="row">
+        <div><div>${esc(t.tab)}</div>
+        <div class="muted">${t.status === "imported"
+          ? `${t.weeks} weeks · stride ${t.stride}${t.unperformed ? ` · ${t.unperformed} planned but not done` : ""}`
+          : esc(t.reason || (t.notes || []).join("; "))}</div></div>${badge}</div>`;
+      // Name the cell so the sheet can be corrected. A silently-dropped set
+      // looks identical to one that was never recorded.
+      for (const c of t.suspect_cells || []) {
+        html += `<div class="muted warn">row ${c.row} · ${esc(c.exercise || "")} — ${esc(c.reason)}</div>`;
+      }
+      html += `</div>`;
+    }
+    html += `</div>`;
+    // boot() re-renders the whole panel, which rebuilds #import-result empty —
+    // so refresh state FIRST, then write the report, or it flashes and vanishes
+    // and the user never sees which cells were refused.
+    await boot();
+    document.getElementById("import-result").innerHTML = html;
+  } catch (e) {
+    document.getElementById("import-result").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+};
+
+window.clearData = async function () {
+  if (!confirm("Remove all imported sets? Your sheets are untouched.")) return;
+  await api("data", { method: "DELETE" });
+  toast("Cleared");
+  await boot();
+};
+
+boot();
