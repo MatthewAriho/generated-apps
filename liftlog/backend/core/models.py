@@ -33,6 +33,35 @@ MOVEMENT_GROUPS = [
 
 
 @dataclass
+class Attachment:
+    """A video (or image) stored on the NAS.
+
+    v1 only defines the shape — nothing uploads yet. It's here because
+    retrofitting an attachment relation later means migrating every stored set,
+    whereas a nullable list costs nothing now.
+
+    Files live under {DATA_PATH}/media/ and are referenced by a generated id,
+    never by original filename: phone exports collide constantly (IMG_0042.mov)
+    and a user-supplied name in a path is a traversal risk.
+
+    Deliberately attachable to EITHER a set or a session, per how recording
+    actually happens — a top single gets filmed individually, but a whole
+    session often gets one batch upload.
+    """
+    id: str
+    filename: str          # original name, for display only
+    stored_path: str       # relative to the media root
+    content_type: str
+    size_bytes: int
+    created_at: Optional[date] = None
+    # Exactly one of these should be set.
+    set_id: Optional[str] = None
+    session_date: Optional[date] = None
+    exercise: Optional[str] = None
+    notes: Optional[str] = None
+
+
+@dataclass
 class WorkSet:
     """One performed set."""
     exercise: str
@@ -49,7 +78,13 @@ class WorkSet:
     is_warmup: bool = False
     notes: Optional[str] = None
     source_sheet: Optional[str] = None
+    source_tab: Optional[str] = None
     source_row: Optional[int] = None
+    # Stable identity for this set, independent of its row position — sheet rows
+    # renumber when anything is inserted above them. Also what an attachment
+    # points at. See SYNC.md.
+    set_id: Optional[str] = None
+    attachments: List[str] = field(default_factory=list)
 
     @property
     def volume(self) -> float:
