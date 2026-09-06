@@ -1,0 +1,2 @@
+# The rule engine is pure stdlib (zoneinfo). Only tests need anything.
+pytest>=7.4

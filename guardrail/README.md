@@ -11,27 +11,36 @@ Google Calendar stays the source of truth. This is a decision layer on top of it
 
 | milestone | state |
 |---|---|
-| **0 — rule engine** | ✅ `packages/domain`, 45 tests, no UI/Google/DB |
+| **0 — rule engine** | ✅ `backend/core`, 48 tests, no UI/Google/DB |
+| **0b — Python port** | ✅ output verified byte-identical to the TS original |
 | 1 — Google OAuth + calendar sync | not started |
 | 2 — rule engine wired to real data | not started |
 | 3 — Plan Check UI | not started |
 | 4 — push sync (events.watch + webhook) | not started |
 | 5 — notifications | not started |
 
-## packages/domain
+## backend/core
 
 Framework-independent. Takes normalized events + preferences, returns
-deterministic warnings.
+deterministic warnings. Pure stdlib — `zoneinfo` does the local-time work that
+`Intl.DateTimeFormat` did in the TypeScript original.
 
-```ts
-import { analyzeSchedule, checkPlan } from "@guardrail/domain";
+```python
+from core import analyze_schedule, check_plan
 
-const analysis = analyzeSchedule(events, { timezone: "Europe/London" });
-// -> { warnings, days, totals, status }
+analysis = analyze_schedule(events, {"timezone": "Europe/London"})
+# -> ScheduleAnalysis(warnings, days, totals, status)
 
-const { newWarnings, verdict } = checkPlan(events, hypotheticalEvent, prefs);
-// -> only what the NEW plan causes, so the answer isn't buried
+result = check_plan(events, hypothetical_event, prefs)
+# -> only what the NEW plan causes, so the answer isn't buried
 ```
+
+### Why Python
+
+The MVP plan was written outside this repo and assumed TypeScript. Everything
+else here is Python/FastAPI, and one language across the repo is worth more
+than the type system. `packages/domain` is kept for now as the reference the
+port was verified against; it is no longer the source of truth.
 
 Six rules: consecutive social days, weekly social load, free evenings, late
 start, short gap, early next day.
