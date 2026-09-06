@@ -152,3 +152,83 @@ def detect_formula(samples: Iterable[Tuple[float, int, float]]) -> Optional[str]
         return None
     best = fits[0]
     return best.formula if best.is_match else None
+
+
+# ── RPE / RIR-based estimation ──────────────────────────────────────────────
+# Discovered from the user's own "ES" workbook: its `Daily E1RM` column cannot
+# be reproduced by ANY rep-count formula (best fit ~6% mean error, which is far
+# too loose to be a match). Grouping its rows by (reps, actual RPE) shows a
+# clean monotonic relationship instead — higher RPE at the same reps implies a
+# higher %1RM, with very little spread. That's an RPE chart, the standard tool
+# in modern powerlifting programming.
+#
+# This matters because RPE-based estimation uses information the rep formulae
+# throw away: how hard the set actually felt. 100kg x 5 @7 and 100kg x 5 @10
+# imply very different maxes, and Epley calls them identical.
+#
+# Values are the widely-used Reps-In-Reserve chart (RPE 10 = 0 RIR). Indexed
+# [rpe_key][reps] -> fraction of 1RM.
+RPE_CHART = {
+    10.0: {1: 1.000, 2: 0.955, 3: 0.922, 4: 0.892, 5: 0.863, 6: 0.837,
+           7: 0.811, 8: 0.786, 9: 0.762, 10: 0.739, 11: 0.707, 12: 0.680},
+    9.5:  {1: 0.978, 2: 0.939, 3: 0.907, 4: 0.878, 5: 0.850, 6: 0.824,
+           7: 0.799, 8: 0.774, 9: 0.751, 10: 0.723, 11: 0.694, 12: 0.667},
+    9.0:  {1: 0.955, 2: 0.922, 3: 0.892, 4: 0.863, 5: 0.837, 6: 0.811,
+           7: 0.786, 8: 0.762, 9: 0.739, 10: 0.707, 11: 0.680, 12: 0.653},
+    8.5:  {1: 0.939, 2: 0.907, 3: 0.878, 4: 0.850, 5: 0.824, 6: 0.799,
+           7: 0.774, 8: 0.751, 9: 0.723, 10: 0.694, 11: 0.667, 12: 0.640},
+    8.0:  {1: 0.922, 2: 0.892, 3: 0.863, 4: 0.837, 5: 0.811, 6: 0.786,
+           7: 0.762, 8: 0.739, 9: 0.707, 10: 0.680, 11: 0.653, 12: 0.626},
+    7.5:  {1: 0.907, 2: 0.878, 3: 0.850, 4: 0.824, 5: 0.799, 6: 0.774,
+           7: 0.751, 8: 0.723, 9: 0.694, 10: 0.667, 11: 0.640, 12: 0.613},
+    7.0:  {1: 0.892, 2: 0.863, 3: 0.837, 4: 0.811, 5: 0.786, 6: 0.762,
+           7: 0.739, 8: 0.707, 9: 0.680, 10: 0.653, 11: 0.626, 12: 0.599},
+    6.5:  {1: 0.878, 2: 0.850, 3: 0.824, 4: 0.799, 5: 0.774, 6: 0.751,
+           7: 0.723, 8: 0.694, 9: 0.667, 10: 0.640, 11: 0.613, 12: 0.586},
+    6.0:  {1: 0.863, 2: 0.837, 3: 0.811, 4: 0.786, 5: 0.762, 6: 0.739,
+           7: 0.707, 8: 0.680, 9: 0.653, 10: 0.626, 11: 0.599, 12: 0.572},
+}
+
+RPE_FORMULA = "rpe"
+
+
+def estimate_from_rpe(weight: float, reps: int, rpe: float) -> Optional[float]:
+    """Estimated 1RM from load, reps and RPE.
+
+    Returns None rather than guessing when the set falls outside the chart —
+    an unrecorded RPE or a 20-rep set has no defensible entry, and inventing
+    one would put a fabricated number on a progress chart.
+    """
+    if weight <= 0 or reps <= 0 or rpe is None:
+        return None
+    # RPE is charted in half-point steps; anything lower than 6 is too easy to
+    # say anything useful about a maximum.
+    key = round(float(rpe) * 2) / 2
+    if key < 6.0 or key > 10.0:
+        return None
+    row = RPE_CHART.get(key)
+    if not row:
+        return None
+    pct = row.get(int(reps))
+    if not pct:
+        return None
+    return round(weight / pct, 2)
+
+
+def estimate_best(
+    weight: float,
+    reps: int,
+    rpe: Optional[float] = None,
+    formula: str = DEFAULT_FORMULA,
+) -> Tuple[float, str]:
+    """Best available estimate, preferring RPE when it's recorded.
+
+    Returns (value, method) so the UI can say which was used. RPE wins because
+    it knows how hard the set was; a rep formula has to assume every set was
+    taken to failure, which inflates estimates from back-off work.
+    """
+    if rpe is not None:
+        from_rpe = estimate_from_rpe(weight, reps, rpe)
+        if from_rpe is not None:
+            return from_rpe, RPE_FORMULA
+    return estimate(weight, reps, formula), formula

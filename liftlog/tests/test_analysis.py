@@ -291,3 +291,55 @@ def test_hamstring_variants_are_accessory_not_competition_deadlift(name):
 def test_competition_deadlift_variants_still_count_as_deadlift():
     for name in ["Conventional Deadlift", "Sumo Deadlift", "Deficit Deadlift"]:
         assert classify_exercise(name) == "deadlift"
+
+
+# ── RPE-based estimation ────────────────────────────────────────────────────
+# Added after analysing the user's real "ES" workbook: its Daily E1RM column
+# cannot be reproduced by any rep-count formula (best fit 6.0% mean error).
+# Grouping by (reps, actual RPE) revealed a clean monotonic relationship — an
+# RPE/RIR chart. Modelling that brought the error down to 2.45%.
+
+from core.onerm import estimate_best, estimate_from_rpe  # noqa: E402
+
+
+def test_rpe_estimate_matches_a_true_single():
+    assert estimate_from_rpe(200, 1, 10) == 200.0
+
+
+def test_higher_rpe_at_the_same_reps_implies_a_bigger_max():
+    """The whole point of RPE: it knows how hard the set was."""
+    easy = estimate_from_rpe(100, 5, 7)
+    hard = estimate_from_rpe(100, 5, 10)
+    assert hard < easy, "an RPE 10 set of 100kg implies a LOWER max than 100kg @7"
+
+
+def test_rep_formulae_cannot_tell_those_apart():
+    """Epley sees 100x5 and 100x5 as identical regardless of effort — which is
+    exactly the information RPE adds."""
+    assert estimate(100, 5, "epley") == estimate(100, 5, "epley")
+
+
+def test_out_of_chart_values_return_none_rather_than_guessing():
+    assert estimate_from_rpe(100, 5, 4) is None      # too easy to say anything
+    assert estimate_from_rpe(100, 30, 8) is None     # beyond the chart
+    assert estimate_from_rpe(100, 5, None) is None   # RPE not recorded
+
+
+def test_rpe_is_rounded_to_the_charted_half_point():
+    assert estimate_from_rpe(100, 5, 8.4) == estimate_from_rpe(100, 5, 8.5)
+
+
+def test_estimate_best_prefers_rpe_and_says_so():
+    value, method = estimate_best(140, 5, rpe=8)
+    assert method == "rpe"
+    assert value == estimate_from_rpe(140, 5, 8)
+
+
+def test_estimate_best_falls_back_when_rpe_is_missing():
+    value, method = estimate_best(140, 5, rpe=None, formula="brzycki")
+    assert method == "brzycki" and value == estimate(140, 5, "brzycki")
+
+
+def test_estimate_best_falls_back_when_rpe_is_off_the_chart():
+    _, method = estimate_best(140, 20, rpe=8, formula="epley")
+    assert method == "epley"

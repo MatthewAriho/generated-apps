@@ -1,13 +1,31 @@
 # Sheet ingestion — what the real files look like
 
-Based on the two PDF exports supplied 2026-09-06. **These are exports, not the
-sheets themselves** — the parser will be built against the live Sheets API, but
-the structure below is real and the two layouts differ enough to settle the
-design.
+Based on the real XLSX workbooks supplied 2026-09-06 (superseding an earlier
+PDF-based reading, which was lossy).
 
-## Format A — "Macrocycle 1" (block-per-week, wide)
+**Scale: 47 tabs across two files** — 13 mesocycles in "Macrocycle", 34 tabs in
+"ES" of which ~14 are training blocks and the rest are pivots, metrics,
+reference lists and meet planning. Tab filtering is therefore part of ingestion,
+not an afterthought.
 
-Six pages. Weeks run **across** the page as parallel column groups:
+## Both formats are WIDE
+
+Confirmed from the workbooks: weeks repeat horizontally in both files.
+- **Macrocycle**: week groups every 9 columns, `Week N` labels on row 2.
+- **ES**: week groups every 11 columns, `Week N` labels on row 6.
+
+So orientation detection isn't "long vs wide" — it's finding the column stride
+and unpivoting. The give-away is a repeating header cell (`Main Movements`,
+`Type`) at a fixed interval along a row.
+
+## Format A — "Macrocycle" (13 meso tabs)
+
+Tab names carry the date and block: `2025.08.11 Meso I Intro Block`,
+`2026.03.29 Meso I Back From Jap[an]`. That's the mesocycle AND its start date —
+parse both. Note the numbering restarts per macrocycle (Meso I..VI then Meso I
+again), so tab order matters more than the numeral.
+
+Real structure (rows 2-21 of the first tab):
 
 ```
         Week 1            Week 2            Week 3            Week 4
@@ -80,6 +98,16 @@ Characteristics:
 - Below the sets: subjective wellness fields (`Leg Soreness`,
   `Motivation to Train`, `Percieved Training Load`). Not sets; potentially
   valuable later, ignore for v1.
+
+### Confirmed details the PDF hid
+
+- `Sets` and `Reps` are floats (`1.0`, `5.0`) — Sheets numeric formatting.
+- A blank exercise cell means **"same exercise as the row above"** (rows 9,
+  11-12, 17-18). Carry-down is mandatory, not optional.
+- `Load` holds the *prescription* (`RPE 6`, `-18% Off Top Set`, `Repeat Load`);
+  `Actual Load` holds what was lifted. Only the latter is data.
+- `Reps` sometimes holds a duration (`45-60 Seconds`) — a timed set, not reps.
+- `-0.15` appears in RPE columns; it's a formula artefact, not an RPE.
 
 ## What this means for the parser
 
