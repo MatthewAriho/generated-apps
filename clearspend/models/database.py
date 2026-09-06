@@ -4,6 +4,8 @@ import os
 import sqlite3
 from datetime import datetime, date
 
+from utils.plaid_env import describe_mismatch, token_environment
+
 
 def _get_db_path() -> str:
     from kivy.utils import platform
@@ -106,6 +108,12 @@ class Database:
             self.conn.execute("ALTER TABLE bank_accounts ADD COLUMN environment TEXT DEFAULT 'sandbox'")
         if not _has_column("transactions", "plaid_transaction_id"):
             self.conn.execute("ALTER TABLE transactions ADD COLUMN plaid_transaction_id TEXT DEFAULT ''")
+
+        # Existing rows recorded environment="plaid" — a provider name, not an
+        # environment — so nothing could tell a Sandbox link from a Production
+        # one, and a stale token failed at sync time with an opaque Plaid error.
+        # The access token itself names its environment, so backfill from it.
+        self._backfill_environments()
 
         self.conn.executescript("""
             CREATE TABLE IF NOT EXISTS plaid_sync_cursors (
@@ -450,8 +458,16 @@ class Database:
         account_number_masked: str,
         access_token: str = "",
         item_id: str = "",
-        environment: str = "sandbox",
+        environment: str = "",
     ) -> int:
+        # The token names its own environment; trust that over whatever the
+        # caller passed. Callers used to pass the literal "plaid", which made
+        # the column useless for detecting a Sandbox/Production mismatch.
+        detected = token_environment(access_token)
+        if detected:
+            environment = detected
+        elif environment in ("", "plaid"):
+            environment = "unknown"
         cur = self.conn.execute(
             """INSERT INTO bank_accounts
                (bank_name, account_name, account_number_masked, access_token,
@@ -463,9 +479,46 @@ class Database:
         self.conn.commit()
         return cur.lastrowid
 
+    def _backfill_environments(self) -> None:
+        """Re-derive `environment` for rows that never recorded a real one."""
+        try:
+            cur = self.conn.execute(
+                "SELECT id, access_token, environment FROM bank_accounts")
+            rows = cur.fetchall()
+        except sqlite3.Error:
+            return
+        for row in rows:
+            current = (row["environment"] or "").strip()
+            detected = token_environment(row["access_token"])
+            if detected and detected != current:
+                self.conn.execute(
+                    "UPDATE bank_accounts SET environment = ? WHERE id = ?",
+                    (detected, row["id"]),
+                )
+            elif not detected and current in ("", "plaid"):
+                self.conn.execute(
+                    "UPDATE bank_accounts SET environment = 'unknown' WHERE id = ?",
+                    (row["id"],),
+                )
+        self.conn.commit()
+
     def get_bank_accounts(self) -> list[dict]:
         cur = self.conn.execute("SELECT * FROM bank_accounts ORDER BY id DESC")
         return [dict(r) for r in cur]
+
+    def stale_bank_accounts(self, server_env: str) -> list[dict]:
+        """Accounts whose token cannot work against the configured environment.
+
+        Surfacing this is the whole point: a token minted in another environment
+        fails at sync time with an opaque Plaid error, when the actionable
+        message is simply "reconnect this bank".
+        """
+        out = []
+        for acc in self.get_bank_accounts():
+            reason = describe_mismatch(acc.get("access_token"), server_env)
+            if reason:
+                out.append({**acc, "reason": reason})
+        return out
 
     def update_bank_sync_time(self, account_id: int):
         self.conn.execute(

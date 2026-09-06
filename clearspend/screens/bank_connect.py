@@ -92,6 +92,9 @@ class BankConnectTab(MDBoxLayout):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._dialog: MDDialog | None = None
+        # None until the server tells us. Never guessed: assuming an environment
+        # is what produced environment="plaid" on every row in the first place.
+        self._plaid_env: str | None = None
         Clock.schedule_once(self.refresh, 0.4)
 
     # ---------------------------------------------------------------- refresh
@@ -99,6 +102,8 @@ class BankConnectTab(MDBoxLayout):
         from models.database import Database
         accounts = Database.get().get_bank_accounts()
         self.ids.accounts_list.clear_widgets()
+        if self._plaid_env is None:
+            self._fetch_plaid_env()
 
         if accounts:
             self.ids.empty_box.opacity = 0
@@ -149,7 +154,52 @@ class BankConnectTab(MDBoxLayout):
             text=f"Last synced: {last or 'never'}",
             font_style="Caption", theme_text_color="Hint", adaptive_height=True,
         ))
+
+        # A token minted under different Plaid credentials can never be revived
+        # — say so here rather than letting SYNC fail with an opaque 502. Plaid
+        # scopes tokens to (client_id, environment) with no migration path, so
+        # re-linking is the only remedy and the user should hear it up front.
+        from utils.plaid_env import describe_mismatch
+        stale = describe_mismatch(acc.get("access_token"), self._plaid_env or "")
+        if stale:
+            card.height = dp(148)
+            card.add_widget(MDLabel(
+                text="Reconnect needed — " + stale,
+                font_style="Caption",
+                theme_text_color="Custom",
+                text_color=(0.95, 0.55, 0.25, 1),
+                adaptive_height=True,
+            ))
         return card
+
+    def _fetch_plaid_env(self):
+        """Learn the server's Plaid environment, once, in the background.
+
+        The app knows only its server URL, so it cannot tell locally whether a
+        stored token is stale. On failure `_plaid_env` stays None and no warning
+        is shown — guessing the environment is exactly the mistake that produced
+        environment="plaid" in the first place.
+        """
+        cfg = self._get_plaid_config()
+        if not cfg or not cfg.get("server_url"):
+            return
+
+        def work():
+            import json as _json
+            from urllib.request import Request, urlopen
+            try:
+                req = Request(cfg["server_url"].rstrip("/") + "/api/config")
+                if cfg.get("api_key"):
+                    req.add_header("X-API-Key", cfg["api_key"])
+                with urlopen(req, timeout=10) as resp:
+                    env = _json.loads(resp.read()).get("environment", "")
+            except Exception:
+                return
+            if env and env != self._plaid_env:
+                self._plaid_env = env
+                Clock.schedule_once(lambda *_: self.refresh(), 0)
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- bank selector
     def show_bank_selector(self):
@@ -400,7 +450,12 @@ class BankConnectTab(MDBoxLayout):
                             account_number_masked=acc.get("number", "****"),
                             access_token=access_token,
                             item_id=item_id,
-                            environment="plaid",
+                            # Blank on purpose: add_bank_account derives the real
+                            # environment from the token itself. This used to
+                            # pass "plaid" — a provider name, not an environment
+                            # — which made the column useless for spotting a
+                            # connection made against different credentials.
+                            environment="",
                         )
                     Clock.schedule_once(lambda *_: (
                         Snackbar(text="Bank connected via Plaid!").open(),

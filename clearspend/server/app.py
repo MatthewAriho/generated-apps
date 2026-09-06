@@ -279,6 +279,102 @@ def exchange_token():
     )
 
 
+@app.get("/api/config")
+@require_api_key
+def config():
+    """What this server is configured for.
+
+    The app knows its server URL but nothing about which Plaid environment sits
+    behind it, so it cannot tell on its own whether a stored token is stale.
+    Deliberately exposes no credentials — only the environment name.
+    """
+    return jsonify(environment=_cfg()["env"], public_url=PUBLIC_URL)
+
+
+def _token_environment(access_token):
+    """Environment a Plaid access token was minted in ("access-sandbox-...")."""
+    parts = str(access_token or "").split("-")
+    if len(parts) < 3 or parts[0] != "access":
+        return None
+    return parts[1] if parts[1] in ("sandbox", "development", "production") else None
+
+
+@app.post("/api/item-status")
+@require_api_key
+def item_status():
+    """Report whether an access_token still works, and why not if it doesn't.
+
+    A dead Plaid connection otherwise surfaces as an opaque 502 during
+    transaction sync, with no indication of the one thing that matters: whether
+    reconnecting will help.
+
+    Plaid tokens are scoped to (client_id, environment) and are not portable
+    across either — there is no migration endpoint and no support path for
+    moving an Item between them. An environment mismatch is therefore terminal,
+    and is detectable from the token string alone with no network call.
+    """
+    data = request.get_json(force=True) or {}
+    access_token = data.get("access_token", "")
+    if not access_token:
+        abort(400, description="access_token required")
+
+    server_env = _cfg()["env"]
+    token_env = _token_environment(access_token)
+
+    if token_env and token_env != server_env:
+        return jsonify(
+            ok=False,
+            reconnect_required=True,
+            token_environment=token_env,
+            server_environment=server_env,
+            reason=(f"This connection was created in Plaid's {token_env} "
+                    f"environment but the server is running against "
+                    f"{server_env}. Access tokens cannot be moved between "
+                    f"environments — the bank has to be linked again."),
+        )
+
+    # Environment looks right, so ask Plaid whether the Item is still alive.
+    # /item/get is the cheapest call that surfaces auth and consent errors.
+    base = PLAID_ENVS.get(server_env, PLAID_ENVS["sandbox"])
+    body = json.dumps({**_auth(), "access_token": access_token}).encode()
+    req = Request(f"{base}/item/get", data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urlopen(req, timeout=20) as resp:
+            item = json.loads(resp.read()).get("item", {})
+    except HTTPError as e:
+        try:
+            err = json.loads(e.read())
+        except Exception:
+            err = {}
+        code = err.get("error_code", "")
+        # These mean the token will never work again. Anything else may be
+        # transient, so don't tell the user to re-link over a blip.
+        terminal = code in ("INVALID_ACCESS_TOKEN", "ITEM_NOT_FOUND",
+                            "ITEM_NOT_SUPPORTED", "INVALID_API_KEYS")
+        app.logger.info("item-status token_env=%s server_env=%s code=%s",
+                        token_env, server_env, code)
+        return jsonify(
+            ok=False,
+            reconnect_required=terminal,
+            error_code=code,
+            token_environment=token_env,
+            server_environment=server_env,
+            reason=err.get("error_message", str(e)),
+        )
+
+    return jsonify(
+        ok=True,
+        reconnect_required=False,
+        item_id=item.get("item_id", ""),
+        institution_id=item.get("institution_id", ""),
+        consent_expiration_time=item.get("consent_expiration_time"),
+        token_environment=token_env,
+        server_environment=server_env,
+        item_error=item.get("error"),
+    )
+
+
 @app.post("/api/transactions-sync")
 @require_api_key
 def transactions_sync():
