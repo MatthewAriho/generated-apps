@@ -11,7 +11,7 @@ Write-back is designed for but deliberately not built (see `SYNC.md`).
 |---|---|
 | 0 — analysis core (PRs, e1RM, formula fitting) | in progress |
 | 1 — sheet discovery + ingestion | not started |
-| 2 — Google Sheets connection | not started |
+| 2 — Google Sheets connection | designed (`AUTH.md`), not built |
 | 3 — progression + mesocycle views | not started |
 | 4 — video attachment harness | schema only (`Attachment`) |
 
@@ -24,6 +24,8 @@ tab.
 
 ## Decisions taken
 
+- **OAuth user consent**, scope `spreadsheets.readonly` (see `AUTH.md`).
+  Chosen over a service account so new mesocycle files don't each need sharing.
 - **Read-only v1.** Sheets stay the source of truth. Write-back is designed in
   `SYNC.md` but not built: sheet rows have no stable identity, so anything keyed
   on position breaks the moment a row is inserted by hand.
