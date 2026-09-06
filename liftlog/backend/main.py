@@ -10,7 +10,11 @@ here are unprefixed while the browser sees /liftlog/... (see CLAUDE.md).
 """
 import io
 import json
+import logging
 import os
+import threading
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
@@ -18,6 +22,12 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)-7s %(message)s",
+)
+log = logging.getLogger("liftlog")
 
 from core.analysis import (
     TRACKED_REPS, best_estimated_1rm, classify_exercise, compare_mesocycles,
@@ -84,69 +94,174 @@ app = FastAPI(title="LiftLog", version="0.1.0", lifespan=lifespan)
 
 
 # ── ingestion ───────────────────────────────────────────────────────────────
+#
+# Parsing a real workbook takes tens of seconds (the ES file: ~20s to open in
+# openpyxl, ~40s to walk 34 tabs — and several times that on the NAS's Celeron).
+# This used to run inside `async def` directly in the event loop, which blocked
+# EVERY other request for the whole duration: the upload appeared to hang, and
+# /api/summary couldn't answer, so the header said "no data yet" while an import
+# was in fact grinding away. Both symptoms, one cause.
+#
+# So an import is now a job: the request returns as soon as the bytes are in,
+# the work happens on a worker thread, and the browser polls for progress. That
+# also survives a dropped mobile connection — the parse finishes regardless and
+# the client can re-attach to the job.
 
-@app.post("/api/import")
+_jobs: Dict[str, Dict[str, Any]] = {}
+_jobs_lock = threading.Lock()
+_import_lock = threading.Lock()   # one parse at a time; they share _sets
+JOB_RETENTION_SECS = 3600
+
+
+def _job_update(job_id: str, **fields: Any) -> None:
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is not None:
+            job.update(fields)
+
+
+def _prune_jobs() -> None:
+    cutoff = time.time() - JOB_RETENTION_SECS
+    with _jobs_lock:
+        for jid in [j for j, v in _jobs.items()
+                    if v.get("finished_at", v["created_at"]) < cutoff]:
+            del _jobs[jid]
+
+
+def _run_import(job_id: str, filename: str, payload: bytes, replace: bool) -> None:
+    """Parse a workbook on a worker thread, reporting progress into the job."""
+    global _sets
+    started = time.time()
+    if not _import_lock.acquire(blocking=False):
+        _job_update(job_id, state="error",
+                    error="Another import is already running. Try again shortly.",
+                    finished_at=time.time())
+        log.warning("import %s rejected: another import in progress", job_id)
+        return
+    try:
+        import openpyxl
+
+        log.info("import %s: opening %s (%.1f MB)",
+                 job_id, filename, len(payload) / 1e6)
+        _job_update(job_id, state="opening",
+                    message="Opening workbook (this is the slow part for big files)…")
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
+        except Exception as e:  # noqa: BLE001 — surfaced to the user
+            log.exception("import %s: could not open workbook", job_id)
+            _job_update(job_id, state="error",
+                        error=f"Could not read that workbook: {e}",
+                        finished_at=time.time())
+            return
+
+        names = wb.sheetnames
+        log.info("import %s: opened in %.1fs, %d tabs", job_id,
+                 time.time() - started, len(names))
+        _job_update(job_id, state="parsing", tabs_total=len(names), tabs_done=0,
+                    message=f"Reading {len(names)} tabs…")
+
+        if replace:
+            _sets = [s for s in _sets if s.source_sheet != filename]
+
+        tabs: List[Dict[str, Any]] = []
+        imported = 0
+        for index, tab in enumerate(names):
+            _job_update(job_id, current_tab=tab, tabs_done=index,
+                        message=f"Tab {index + 1} of {len(names)}: {tab}")
+            if not is_training_tab(tab):
+                tabs.append({"tab": tab, "status": "skipped",
+                             "reason": "reference or summary tab"})
+                continue
+            ws = wb[tab]
+            grid = [
+                [ws.cell(r, c).value for c in range(1, min(ws.max_column, 80) + 1)]
+                for r in range(1, min(ws.max_row, 600) + 1)
+            ]
+            layout = discover(grid, tab)
+            if not layout.usable:
+                log.info("import %s: tab %r unreadable — %s", job_id, tab,
+                         "; ".join(layout.notes))
+                tabs.append({"tab": tab, "status": "unreadable",
+                             "notes": layout.notes})
+                continue
+            report = parse_sheet(grid, layout, tab, filename, block_index=index)
+            _sets.extend(report.sets)
+            imported += len(report.sets)
+            summary = report.summary()
+            log.info("import %s: tab %r -> %d sets (%d weeks, stride %s)",
+                     job_id, tab, summary["sets"], len(layout.weeks), layout.stride)
+            tabs.append({
+                "tab": tab, "status": "imported",
+                "weeks": len(layout.weeks), "stride": layout.stride,
+                "confidence": layout.confidence, **summary, "notes": layout.notes,
+            })
+            _job_update(job_id, sets_so_far=imported)
+        wb.close()
+
+        if filename not in _meta["sources"]:
+            _meta["sources"].append(filename)
+        _meta["imported_at"] = datetime.now().isoformat(timespec="seconds")
+        save()
+
+        elapsed = time.time() - started
+        log.info("import %s: DONE %s — %d sets from %d tabs in %.1fs",
+                 job_id, filename, imported, len(names), elapsed)
+        _job_update(
+            job_id, state="done", tabs_done=len(names), current_tab=None,
+            message=f"Imported {imported} sets in {elapsed:.0f}s",
+            finished_at=time.time(),
+            result={"imported": imported, "total_sets": len(_sets), "tabs": tabs},
+        )
+    except Exception as e:  # noqa: BLE001 — a crashed thread must not hang the UI
+        log.exception("import %s: unexpected failure", job_id)
+        _job_update(job_id, state="error", error=f"{type(e).__name__}: {e}",
+                    finished_at=time.time())
+    finally:
+        _import_lock.release()
+
+
+@app.post("/api/import", status_code=202)
 async def import_workbook(file: UploadFile = File(...), replace: bool = True):
-    """Ingest an .xlsx training workbook.
+    """Accept a workbook and start parsing it in the background.
 
-    Returns per-tab detail as well as totals: with layouts this irregular the
-    user needs to see what was understood and what was skipped, not just a
-    count.
+    Returns a job id immediately; poll /api/import/{job_id} for progress.
     """
     if not file.filename.lower().endswith((".xlsx", ".xlsm")):
         raise HTTPException(400, "Please upload an .xlsx export of your workbook")
 
-    try:
-        import openpyxl
-    except ImportError:
-        raise HTTPException(500, "openpyxl is not installed on the server")
-
     payload = await file.read()
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(payload), data_only=True)
-    except Exception as e:  # noqa: BLE001 — surfaced to the user
-        raise HTTPException(400, f"Could not read that workbook: {e}")
+    if not payload:
+        raise HTTPException(400, "That file was empty")
 
-    global _sets
-    if replace:
-        _sets = [s for s in _sets if s.source_sheet != file.filename]
+    _prune_jobs()
+    job_id = uuid.uuid4().hex[:12]
+    with _jobs_lock:
+        _jobs[job_id] = {
+            "job_id": job_id, "filename": file.filename,
+            "bytes": len(payload), "state": "queued",
+            "message": "Queued…", "tabs_total": 0, "tabs_done": 0,
+            "sets_so_far": 0, "current_tab": None, "result": None,
+            "error": None, "created_at": time.time(),
+        }
+    log.info("import %s: received %s (%.1f MB)", job_id, file.filename,
+             len(payload) / 1e6)
 
-    tabs: List[Dict[str, Any]] = []
-    imported = 0
-    for index, tab in enumerate(wb.sheetnames):
-        if not is_training_tab(tab):
-            tabs.append({"tab": tab, "status": "skipped",
-                         "reason": "reference or summary tab"})
-            continue
-        ws = wb[tab]
-        grid = [
-            [ws.cell(r, c).value for c in range(1, min(ws.max_column, 80) + 1)]
-            for r in range(1, min(ws.max_row, 600) + 1)
-        ]
-        layout = discover(grid, tab)
-        if not layout.usable:
-            tabs.append({"tab": tab, "status": "unreadable", "notes": layout.notes})
-            continue
-        report = parse_sheet(grid, layout, tab, file.filename, block_index=index)
-        _sets.extend(report.sets)
-        imported += len(report.sets)
-        tabs.append({
-            "tab": tab,
-            "status": "imported",
-            "weeks": len(layout.weeks),
-            "stride": layout.stride,
-            "confidence": layout.confidence,
-            **report.summary(),
-            "notes": layout.notes,
-        })
-    wb.close()
+    # A plain thread, not BackgroundTasks: BackgroundTasks would still run the
+    # parse before the connection is released on some servers, and we want the
+    # 202 on the wire immediately so a phone on LTE stops waiting.
+    threading.Thread(target=_run_import, name=f"import-{job_id}",
+                     args=(job_id, file.filename, payload, replace),
+                     daemon=True).start()
+    return {"job_id": job_id, "state": "queued"}
 
-    if file.filename not in _meta["sources"]:
-        _meta["sources"].append(file.filename)
-    _meta["imported_at"] = datetime.now().isoformat(timespec="seconds")
-    save()
 
-    return {"imported": imported, "total_sets": len(_sets), "tabs": tabs}
+@app.get("/api/import/{job_id}")
+def import_status(job_id: str):
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if job is None:
+            raise HTTPException(404, "Unknown or expired import job")
+        return dict(job)
 
 
 @app.delete("/api/data")

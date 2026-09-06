@@ -61,3 +61,8 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
 
 /* A cell the parser refused and the user can fix in their sheet. */
 .warn { color: #f0a868; margin-top: .35rem; font-size: .78rem; line-height: 1.35; }
+
+/* Import progress. A bar that actually moves is the difference between
+   "working" and "hung" on a slow mobile connection. */
+.bar-track { height: 6px; border-radius: 3px; background: #2a2f3a; overflow: hidden; margin-top: .5rem; }
+.bar-fill { height: 100%; background: #ff5c38; border-radius: 3px; transition: width .25s ease; }

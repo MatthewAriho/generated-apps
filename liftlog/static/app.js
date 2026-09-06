@@ -202,14 +202,73 @@ function renderImport(p) {
     <div id="import-result"></div>`;
 }
 
+// Upload with real progress. fetch() cannot report upload progress at all, so
+// this is XHR on purpose — on mobile data the upload is a big slice of the wait
+// and a spinner that never moves is indistinguishable from a hang.
+function uploadWithProgress(file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append("file", file);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API}/import`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+      else reject(new Error(body.detail || `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error("Network error during upload"));
+    xhr.ontimeout = () => reject(new Error("Upload timed out"));
+    xhr.send(form);
+  });
+}
+
+function importProgressHtml(pct, headline, detail) {
+  return `<div class="card">
+    <div class="row"><span>${esc(headline)}</span><span class="muted">${pct}</span></div>
+    <div class="bar-track"><div class="bar-fill" style="width:${pct}"></div></div>
+    ${detail ? `<div class="muted" style="margin-top:.45rem">${esc(detail)}</div>` : ""}
+  </div>`;
+}
+
 window.doImport = async function () {
   const input = document.getElementById("file");
   if (!input.files.length) return toast("Choose a file first");
-  const form = new FormData();
-  form.append("file", input.files[0]);
-  document.getElementById("import-result").innerHTML = `<div class="empty">Reading workbook…</div>`;
+  const box = document.getElementById("import-result");
+  const file = input.files[0];
+  const mb = (file.size / 1e6).toFixed(1);
+
   try {
-    const res = await api("import", { method: "POST", body: form });
+    box.innerHTML = importProgressHtml("0%", "Uploading…", `${file.name} · ${mb} MB`);
+    const started = await uploadWithProgress(file, (frac) => {
+      const pct = `${Math.round(frac * 100)}%`;
+      box.innerHTML = importProgressHtml(
+        pct, frac < 1 ? "Uploading…" : "Upload complete", `${file.name} · ${mb} MB`);
+    });
+
+    // Parsing happens on the server; poll the job. A big workbook takes minutes
+    // on the NAS, so the phase and tab name matter more than any percentage.
+    const res = await new Promise((resolve, reject) => {
+      const tick = async () => {
+        let job;
+        try { job = await api(`import/${started.job_id}`); }
+        catch (e) { return reject(e); }
+        if (job.state === "error") return reject(new Error(job.error || "Import failed"));
+        if (job.state === "done") return resolve(job.result);
+        const pct = job.tabs_total
+          ? `${Math.round((job.tabs_done / job.tabs_total) * 100)}%` : "";
+        box.innerHTML = importProgressHtml(
+          pct || "…",
+          job.state === "opening" ? "Opening workbook…" : "Reading tabs…",
+          [job.message, job.sets_so_far ? `${job.sets_so_far} sets so far` : ""]
+            .filter(Boolean).join(" · "));
+        setTimeout(tick, 900);
+      };
+      tick();
+    });
     let html = `<div class="card"><div class="row">
       <span>Imported</span><span class="big accent">${res.imported}</span></div>
       <div class="muted">${res.total_sets} sets in library</div></div>
