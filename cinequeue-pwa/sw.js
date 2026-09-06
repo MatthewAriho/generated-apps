@@ -1,4 +1,4 @@
-const CACHE_VERSION = "cinequeue-v8"; // bump each deploy
+const CACHE_VERSION = "cinequeue-v9"; // bump each deploy
 const PRECACHE = [
   "/cinequeue/",
   "/cinequeue/static/app.js",

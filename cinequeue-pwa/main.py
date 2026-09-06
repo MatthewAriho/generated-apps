@@ -280,6 +280,40 @@ DEFAULT_SORT_DESC = {
 }
 
 
+def _is_owned(m):
+    """Is this film already sitting in the Plex library?"""
+    return m.get('source') == 'plex' or m.get('on_plex') is True
+
+
+def _balance_sources(ranked, count, shuffle=False):
+    """Interleave watchlist picks with Plex picks, watchlist first.
+
+    The library outnumbers the un-owned watchlist heavily (222 vs 15 at the time
+    of writing), so drawing from the combined pool by rank or at random makes
+    the Recommended row ~94% Plex — which is why it kept showing the same films
+    as the "On Plex" row directly above it. Alternating by source gives the
+    watchlist real estate proportional to its usefulness rather than its size:
+    a film you already own is one tap away in the row above, so the thing you
+    DON'T have is the more valuable suggestion.
+
+    Falls back to whichever side has stock when the other runs out, so the row
+    is never short.
+    """
+    wishlist = [m for m in ranked if not _is_owned(m)]
+    owned = [m for m in ranked if _is_owned(m)]
+    if shuffle:
+        random.shuffle(wishlist)
+        random.shuffle(owned)
+
+    out = []
+    while len(out) < count and (wishlist or owned):
+        if wishlist:
+            out.append(wishlist.pop(0))
+        if len(out) < count and owned:
+            out.append(owned.pop(0))
+    return out[:count]
+
+
 @_app.get("/api/movies/watch")
 def get_watch_movies(
     count: int = 3,
@@ -304,7 +338,7 @@ def get_watch_movies(
         "foreign": lambda m: 0 if m.get('country', 'US') not in ('US', 'UK') else 1,
         "runtime": lambda m: m.get('runtime', 0),
     }
-    if source == "all":
+    if source in ("all", "recommend"):
         # Deduplicate by title+year
         seen = set()
         pool = []
@@ -315,7 +349,11 @@ def get_watch_movies(
                 pool.append(m)
     else:
         pool = [m for m in _plex_movies if not is_bad_movie(m)]
-    if hide_watched:
+    if hide_watched or source == "recommend":
+        # A recommendation is ALWAYS unseen. Suggesting a film the user has
+        # already watched is the one thing this row must never do, so it does
+        # not wait for the "Hide seen" toggle: 35% of the combined pool is
+        # watched, which is how three already-seen films filled the strip.
         pool = [m for m in pool if not _is_watched(m)]
 
     sort_fn = SORT_MAP.get(sort, SORT_MAP["random"])
@@ -328,7 +366,15 @@ def get_watch_movies(
         else:
             descending = DEFAULT_SORT_DESC.get(sort, False)
         resolved_order = "desc" if descending else "asc"
-        selected = sorted(pool, key=sort_fn, reverse=descending)[:count]
+        ranked = sorted(pool, key=sort_fn, reverse=descending)
+        selected = ranked[:count]
+
+    if source == "recommend":
+        selected = _balance_sources(
+            pool if sort == "random" else sorted(pool, key=sort_fn,
+                                                 reverse=resolved_order == "desc"),
+            count, shuffle=sort == "random",
+        )
     return {
         "movies": selected,
         "sort": sort,

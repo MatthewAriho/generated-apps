@@ -88,18 +88,29 @@ html, body {
   color: var(--subtext);
 }
 
-/* ── Watch header (chips + count in one row) ── */
+/* ── Watch header ──
+   Two stacked rows, not one crowded line. Sorts take the full width on top;
+   the order/hide toggles and the count stepper share the line below. All four
+   groups used to be flex siblings, so each got roughly a third of the screen
+   and — because .filter-row scrolls horizontally — silently clipped its own
+   labels ("Newest" as "Newes", "LB Date" as "LB Da"). */
 .watch-header {
+  padding: 4px 0 2px;
+}
+.watch-header .sort-row {
+  padding: 0 0 6px;
+}
+.watch-controls {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0 2px;
 }
-.watch-header .filter-row {
+.watch-controls .filter-row {
   flex: 1;
+  min-width: 0;
   padding: 0;
 }
-.watch-header .count-row {
+.watch-controls .count-row {
   padding: 0;
   flex-shrink: 0;
 }
@@ -175,12 +186,16 @@ html, body {
 .filter-row::-webkit-scrollbar { display: none; }
 .chip {
   flex-shrink: 0;
-  padding: 4px 10px;
+  /* 11px/4px was cramped on a Pixel 8 Pro and below the ~44px comfortable tap
+     target; white-space stops a two-word label wrapping mid-chip. */
+  padding: 7px 13px;
   border-radius: 16px;
   border: 1px solid #3a3a4a;
   background: none;
   color: var(--subtext);
-  font-size: 11px;
+  font-size: 12.5px;
+  line-height: 1.15;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.2s;
 }

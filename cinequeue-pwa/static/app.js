@@ -151,6 +151,10 @@ let _searchTimer = null;
 let _watchPlexCache = [];
 let _watchRecommendCache = [];
 
+// Same identity the backend dedupes on (title+year), so the two agree about
+// what counts as "the same film".
+const movieKey = (m) => `${(m.title || "").toLowerCase()}|${m.year || ""}`;
+
 async function loadWatch() {
   const panel = document.getElementById("panel-watch");
   panel.innerHTML = `<div class="empty-state">Loading...</div>`;
@@ -170,12 +174,19 @@ async function loadWatch() {
   }
 
   try {
+    // Over-fetch recommendations so that after dropping anything already in the
+    // Plex row there are still `watchCount` left. The two rows previously ran
+    // identical queries, so on any non-random sort they showed the same films
+    // twice over.
     const [plexData, recData] = await Promise.all([
       api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=plex&hide_watched=${hideWatched}`),
-      api(`movies/watch?count=${watchCount}&sort=${watchSort}&order=${watchOrder}&source=all&hide_watched=${hideWatched}`),
+      api(`movies/watch?count=${watchCount * 3 + 6}&sort=${watchSort}&order=${watchOrder}&source=recommend`),
     ]);
     _watchPlexCache = plexData.movies;
-    _watchRecommendCache = recData.movies;
+    const shown = new Set(_watchPlexCache.map(movieKey));
+    _watchRecommendCache = recData.movies
+      .filter((m) => !shown.has(movieKey(m)))
+      .slice(0, watchCount);
     renderWatch();
     tabLoaded.watch = true;
   } catch (e) {
@@ -213,14 +224,17 @@ function renderWatch() {
     return;
   }
 
-  // Sort chips + count in a compact header
+  // Sort chips get a full-width row of their own. They used to share one flex
+  // line with the order toggle, the hide-seen chip AND the count stepper, so
+  // each got about a third of the screen and its own overflow — which is why
+  // "Newest" rendered as "Newes" and "LB Date" as "LB Da".
   html += `<div class="watch-header">
-    <div class="filter-row">`;
+    <div class="filter-row sort-row">`;
   for (const s of sorts) {
     const cls = s === watchSort ? "chip active" : "chip";
     html += `<button class="${cls}" onclick="setSort('${s}')">${sortLabels[s]}</button>`;
   }
-  html += `</div>`;
+  html += `</div><div class="watch-controls"><div class="filter-row">`;
 
   // Direction toggle. Meaningless for a shuffle, so it's hidden there.
   if (watchSort !== "random") {
@@ -230,24 +244,21 @@ function renderWatch() {
                     lb_date:   dir === "desc" ? "Newest first" : "Oldest first",
                     runtime:   dir === "desc" ? "Longest first" : "Shortest first",
                     foreign:   dir === "asc"  ? "Foreign first" : "Domestic first" }[watchSort] || dir;
-    html += `<div class="filter-row">
-      <button class="chip order-chip" onclick="toggleOrder()" title="Reverse order">${arrow} ${label}</button>
-    </div>`;
+    html += `<button class="chip order-chip" onclick="toggleOrder()" title="Reverse order">${arrow} ${label}</button>`;
   }
 
-  html += `<div class="filter-row">
-    <button class="chip${hideWatched ? " active" : ""}" onclick="toggleHideWatched()"
+  html += `<button class="chip${hideWatched ? " active" : ""}" onclick="toggleHideWatched()"
             title="Hide films Plex says you've already seen">
       ${hideWatched ? "\u2713 Hiding seen" : "Hide seen"}
-    </button>
-  </div>`;
+    </button>`;
 
-  html += `<div class="count-row">
+  html += `</div>
+    <div class="count-row">
       <button class="count-btn" onclick="changeCount(-1)">&minus;</button>
       <span class="count-val" id="count-val">${watchCount}</span>
       <button class="count-btn" onclick="changeCount(1)">+</button>
     </div>
-  </div>`;
+  </div></div>`;
 
   // Plex section
   if (_watchPlexCache.length) {
