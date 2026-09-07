@@ -57,7 +57,20 @@
   <script src="/cinequeue/static/app.js"></script>
   <script>
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/cinequeue/sw.js");
+      navigator.serviceWorker.register("/cinequeue/sw.js").then((reg) => {
+        // Check for a new worker on every load, not just when the browser
+        // feels like it. Without this a deploy can sit unnoticed for a day.
+        reg.update().catch(() => {});
+      });
+      // A new worker taking over means the code on this page is now stale.
+      // Reload once — guarded, because clients.claim() can fire this on the
+      // very first install too, and an unguarded reload would loop.
+      let reloading = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (reloading) return;
+        reloading = true;
+        window.location.reload();
+      });
     }
   </script>
 </body>

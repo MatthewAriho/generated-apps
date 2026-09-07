@@ -1,8 +1,22 @@
-const CACHE_VERSION = "cinequeue-v9"; // bump each deploy
+// Service worker.
+//
+// Cache strategy is per-resource-type, NOT cache-first for everything. The old
+// version cached the HTML shell, app.js and style.css cache-first, which meant a
+// deploy was invisible until CACHE_VERSION happened to be bumped — and even then
+// it often stayed stale, because `cache.addAll()` reads through the browser's
+// normal HTTP cache and would happily re-populate the new SW cache with the OLD
+// files it already had. Bumping the version looked like it should work and
+// didn't. Hence `cache: "reload"` below, which forces those fetches to the
+// network.
+//
+// Now: code and markup are network-first (fresh whenever online, cached copy
+// when not), and only static assets that change name when they change content
+// are cache-first.
+const CACHE_VERSION = "cinequeue-v10";
+
+// Only genuinely static assets are pre-cached. The shell and code are fetched
+// fresh, so they can't be served stale after a deploy.
 const PRECACHE = [
-  "/cinequeue/",
-  "/cinequeue/static/app.js",
-  "/cinequeue/static/style.css",
   "/cinequeue/static/icon-192.png",
   "/cinequeue/static/icon-512.png",
   "/cinequeue/static/icon-192-maskable.png",
@@ -12,35 +26,76 @@ const PRECACHE = [
 
 self.addEventListener("install", (e) => {
   e.waitUntil(
-    caches.open(CACHE_VERSION).then((cache) => cache.addAll(PRECACHE))
+    caches.open(CACHE_VERSION).then((cache) =>
+      // `cache: "reload"` bypasses the HTTP cache. Without it a "new" version
+      // can be populated entirely from stale bytes.
+      cache.addAll(PRECACHE.map((u) => new Request(u, { cache: "reload" })))
+    )
   );
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (e) => {
   e.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((k) => k !== CACHE_VERSION)
-          .map((k) => caches.delete(k))
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k)))
       )
-    )
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
-// Never cache API traffic so bugs stay visible in the Network tab
+function isCodeOrShell(request, url) {
+  return (
+    request.mode === "navigate" ||
+    url.pathname.endsWith(".js") ||
+    url.pathname.endsWith(".css") ||
+    url.pathname === "/cinequeue/" ||
+    url.pathname === "/cinequeue"
+  );
+}
+
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
+  if (e.request.method !== "GET") return;
 
-  // API calls always go to network
-  if (url.pathname.startsWith("/cinequeue/api/")) {
-    return; // fall through to default browser fetch (network)
+  // API traffic never touches the cache, so bugs stay visible in the Network tab.
+  if (url.pathname.startsWith("/cinequeue/api/")) return;
+
+  if (isCodeOrShell(e.request, url)) {
+    // Network-first: always current when online, still works offline.
+    e.respondWith(
+      fetch(e.request)
+        .then((response) => {
+          const copy = response.clone();
+          caches.open(CACHE_VERSION).then((c) => c.put(e.request, copy));
+          return response;
+        })
+        .catch(() =>
+          caches.match(e.request).then(
+            (cached) =>
+              cached ||
+              caches.match("/cinequeue/") ||
+              new Response("Offline", { status: 503, statusText: "Offline" })
+          )
+        )
+    );
+    return;
   }
 
-  // Everything else: cache-first
+  // Icons, manifest and posters: cache-first is fine, they rarely change.
   e.respondWith(
-    caches.match(e.request).then((cached) => cached || fetch(e.request))
+    caches.match(e.request).then(
+      (cached) =>
+        cached ||
+        fetch(e.request).then((response) => {
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_VERSION).then((c) => c.put(e.request, copy));
+          }
+          return response;
+        })
+    )
   );
 });
