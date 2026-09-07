@@ -19,8 +19,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from .discovery import DAY_LABEL, Layout, WeekBlock, _norm
 from .models import WorkSet
 from .values import (
-    is_blank, is_non_data_row, looks_performed, parse_load, parse_provided_1rm,
-    parse_reps, parse_rpe,
+    DEFAULT_UNIT, is_blank, is_non_data_row, looks_performed, parse_load,
+    parse_provided_1rm, parse_reps, parse_rpe,
 )
 
 # Sub-headers that start a new section rather than a set.
@@ -86,6 +86,58 @@ def tab_start_date(tab_name: str) -> Optional[date]:
     return None
 
 
+def resolve_tab_dates(tab_names: Sequence[str]) -> Dict[str, Any]:
+    """Tab dates with mistyped years corrected against the tab order.
+
+    Tabs are laid out chronologically, so a date that jumps BACKWARDS is a typo
+    rather than history. The real Macrocycle has `2025.01.26 Meso IV` sitting
+    between `2025.12.29` and `2026.03.01`: the year should be 2026, and that one
+    character pulled the workbook's start date eight months earlier than the
+    training actually began, stretching every chart to match.
+
+    Only a +1 year bump is considered, and only when it restores order. Anything
+    else is left exactly as written — silently rewriting a date the user meant
+    would be worse than showing an odd one.
+
+    Returns {tab_name: (date, note_or_None)} for tabs that carry a date.
+    """
+    resolved: Dict[str, Any] = {}
+    previous: Optional[date] = None
+    for name in tab_names:
+        parsed = tab_start_date(name)
+        if parsed is None:
+            continue
+        note = None
+        if previous is not None and parsed < previous:
+            try:
+                bumped = parsed.replace(year=parsed.year + 1)
+            except ValueError:            # 29 Feb in a non-leap year
+                bumped = None
+            if bumped is not None and bumped >= previous:
+                note = (f"Tab {name!r} reads {parsed.isoformat()} but sits after "
+                        f"{previous.isoformat()} in the workbook; treating the "
+                        f"year as {bumped.year}.")
+                parsed = bumped
+        resolved[name] = (parsed, note)
+        previous = parsed
+    return resolved
+
+
+BLOCK_NUMBER = re.compile(r"\bblock\s*(\d+)", re.I)
+
+
+def block_number(tab_name: str) -> Optional[int]:
+    """The block's own number from its tab name ("Block 3" -> 3).
+
+    Used for spacing undated blocks on the calendar. The sheet INDEX can't be
+    used for this: the ES workbook interleaves Pivot/metrics tabs between the
+    training blocks, so Blocks 1, 2 and 3 sit at sheet indices 2, 7 and 9 and
+    spacing by index would stretch the gaps arbitrarily.
+    """
+    m = BLOCK_NUMBER.search(tab_name or "")
+    return int(m.group(1)) if m else None
+
+
 def mesocycle_name(tab_name: str) -> str:
     """Human-facing block name. The tab name IS the mesocycle (user's choice)."""
     return (tab_name or "").strip()
@@ -142,16 +194,45 @@ def _stable_id(*parts: Any) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
-# Anchor for tabs with no date of their own. Arbitrary but consistent: what
-# matters for progression is ORDER, and blocks are numbered.
-ORDINAL_EPOCH = date(2000, 1, 3)   # a Monday
+# Fallback anchor for tabs with no date of their own. Only used when the caller
+# supplies no real start date; ORDER is what progression needs, and blocks are
+# numbered. Deliberately NOT year 2000 any more: the ES workbook has no dates at
+# all, so every one of its blocks landed a quarter-century before the dated
+# Macrocycle data, which stretched every chart across 26 years and buried the
+# recent history in a corner. See `anchor` below — the real fix is to ask.
+ORDINAL_EPOCH = date(2024, 1, 1)   # a Monday
+
+# Weeks reserved per undated block. Real blocks in these sheets run 4-5 weeks;
+# 6 leaves room without overlapping the next one.
+ORDINAL_BLOCK_WEEKS = 6
 
 
-def _ordinal_date(block_index: int, week: int, weekday_name: Optional[str]) -> date:
-    """Ordering-only date for a block that carries no real one."""
+def _ordinal_date(
+    block_index: int,
+    week: int,
+    weekday_name: Optional[str],
+    anchor: Optional[date] = None,
+    block_ordinal: Optional[int] = None,
+) -> date:
+    """Best-effort calendar date for a block that carries no date of its own.
+
+    `anchor` is the real start date of the FIRST block in the workbook, supplied
+    by the user (the ES file records nothing — not in a cell, not in a tab name,
+    not in the block overview). Given it, blocks are laid out consecutively from
+    there, which puts undated history on the same timeline as dated history
+    instead of decades away.
+
+    These dates remain estimates and every set built from one is flagged
+    `date_is_estimated`, because block lengths and gaps between blocks are not
+    recorded anywhere either.
+    """
     offset = WEEKDAYS.get((weekday_name or "").strip().lower(), 0)
-    return ORDINAL_EPOCH + timedelta(
-        weeks=max(0, block_index) * 12 + max(0, week - 1), days=offset
+    start = anchor or ORDINAL_EPOCH
+    # Align to the anchor's own Monday so week 1 day 1 lands on the right day.
+    start = start - timedelta(days=start.weekday())
+    index = block_index if block_ordinal is None else block_ordinal
+    return start + timedelta(
+        weeks=max(0, index) * ORDINAL_BLOCK_WEEKS + max(0, week - 1), days=offset
     )
 
 
@@ -161,14 +242,44 @@ def parse_week(
     week: WeekBlock,
     tab_name: str,
     sheet_name: str = "",
-    default_unit: str = "kg",
+    default_unit: str = DEFAULT_UNIT,
     block_index: int = 0,
+    anchor: Optional[date] = None,
+    block_ordinal: Optional[int] = None,
+    tab_date: Optional[date] = None,
 ) -> ParseReport:
     """Parse one week block into sets."""
     report = ParseReport()
     cols = week.columns
-    start = tab_start_date(tab_name)
+    # An explicit date beats the tab name: the caller has seen every tab and can
+    # correct a mistyped year that the name alone can't reveal.
+    start = tab_date or tab_start_date(tab_name)
     meso = mesocycle_name(tab_name)
+    # What the sheet itself demonstrates beats any caller-supplied default.
+    unit = layout.unit or default_unit
+
+    # Some layouts write the exercise names ONCE, in the first week's column,
+    # and let them apply across every week to the right (the ES workbook does
+    # this). Without a fallback to that column, weeks 2+ find no name, every row
+    # is skipped, and three quarters of the workbook silently disappears — the
+    # loads are all there, just orphaned.
+    # Only used when THIS week's name column is genuinely empty. The Macrocycle
+    # repeats the names in every week block, and borrowing there would drag its
+    # section headers ("Accessories") into rows that legitimately carry the name
+    # down from above — which silently dropped six real sets when this fallback
+    # was unconditional.
+    name_col = cols.get("exercise")
+    shared_name_col = (
+        layout.weeks[0].columns.get("exercise") if layout.weeks else None
+    )
+    if shared_name_col is not None and shared_name_col != name_col:
+        has_own_names = any(
+            _cell(grid[r], name_col) is not None
+            and str(_cell(grid[r], name_col)).strip()
+            for r in range(layout.header_row + 1, len(grid))
+        )
+        if has_own_names:
+            shared_name_col = None
 
     current_exercise: Optional[str] = None
     current_day: Optional[str] = None
@@ -176,7 +287,10 @@ def parse_week(
 
     for r in range(layout.header_row + 1, len(grid)):
         row = grid[r]
-        first = _cell(row, cols.get("exercise"))
+        first = _cell(row, name_col)
+        if (first is None or not str(first).strip()) and shared_name_col is not None \
+                and shared_name_col != name_col:
+            first = _cell(row, shared_name_col)
         text = "" if first is None else str(first).strip()
 
         # A day sub-header resets the exercise context.
@@ -216,7 +330,7 @@ def parse_week(
         if not current_exercise:
             continue
 
-        load = parse_load(_cell(row, cols.get("actual_weight")), default_unit)
+        load = parse_load(_cell(row, cols.get("actual_weight")), unit)
         reps = parse_reps(_cell(row, cols.get("reps")))
         rpe = parse_rpe(_cell(row, cols.get("rpe")))
         provided = parse_provided_1rm(_cell(row, cols.get("provided_1rm")))
@@ -261,7 +375,9 @@ def parse_week(
                     # fall back to an ordering-only date derived from the block
                     # index, so progression charts still sequence correctly and
                     # `date_is_estimated` tells the UI not to present it as fact.
-                    date=when or _ordinal_date(block_index, week.index, current_day),
+                    date=when or _ordinal_date(
+                        block_index, week.index, current_day,
+                        anchor=anchor, block_ordinal=block_ordinal),
                     date_is_estimated=when is None,
                     weight=load.weight or 0.0,
                     reps=reps.count or 0,
@@ -288,8 +404,10 @@ def parse_sheet(
     layout: Layout,
     tab_name: str,
     sheet_name: str = "",
-    default_unit: str = "kg",
+    default_unit: str = DEFAULT_UNIT,
     block_index: int = 0,
+    anchor: Optional[date] = None,
+    tab_date: Optional[date] = None,
 ) -> ParseReport:
     """Parse every week block in a discovered tab."""
     combined = ParseReport()
@@ -299,9 +417,14 @@ def parse_sheet(
         )
         return combined
 
+    # Undated blocks are spaced by their own number, not their sheet position.
+    ordinal = block_number(tab_name)
+    ordinal = (ordinal - 1) if ordinal else None
+
     for week in layout.weeks:
         part = parse_week(grid, layout, week, tab_name, sheet_name, default_unit,
-                          block_index)
+                          block_index, anchor=anchor, block_ordinal=ordinal,
+                          tab_date=tab_date)
         combined.sets.extend(part.sets)
         combined.skipped.extend(part.skipped)
         combined.unperformed += part.unperformed

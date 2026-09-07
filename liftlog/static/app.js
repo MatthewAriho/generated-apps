@@ -12,7 +12,12 @@ let state = {
   exercise: null,
   formula: "epley",
   metric: "e1rm",
+  // Persisted: a chart style is a standing preference, not a per-visit choice.
+  chartType: localStorage.getItem("ll_chart") || "bar",
+  unit: "lb",
 };
+
+let _chart = null;
 
 async function api(path, opts) {
   const r = await fetch(`${API}/${path}`, opts);
@@ -61,6 +66,7 @@ function render() {
   if (state.tab === "library") return renderLibrary(p);
   if (state.tab === "prs") return renderPRs(p);
   if (state.tab === "blocks") return renderBlocks(p);
+  if (state.tab === "volume") return renderVolume(p);
 }
 
 function renderLibrary(p) {
@@ -76,14 +82,26 @@ function renderLibrary(p) {
           ? `<div class="row"><span class="muted">Sheet 1RM</span><span class="pill">RPE-based / custom</span></div>` : "")}
   </div>`;
 
-  html += `<h3>Most trained</h3>`;
-  for (const e of state.exercises.slice(0, 20)) {
-    html += `<div class="card" style="cursor:pointer" onclick="openExercise('${esc(e.exercise).replace(/'/g,"\\'")}')">
+  const card = (e, primary) => `
+    <div class="card${primary ? " primary" : ""}" style="cursor:pointer"
+         onclick="openExercise('${esc(e.exercise).replace(/'/g,"\\'")}')">
       <div class="row">
-        <div><div>${esc(e.exercise)}</div><div class="muted">${esc(e.group)} · ${e.mesocycles} block${e.mesocycles===1?"":"s"}</div></div>
-        <span class="pill">${e.sets} sets</span>
+        <div><div>${primary ? '<span class="star">\u2605</span> ' : ""}${esc(e.exercise)}</div>
+             <div class="muted">${esc(e.group)} · ${e.mesocycles} block${e.mesocycles===1?"":"s"}</div></div>
+        <span class="pill${primary ? " good" : ""}">${e.sets} sets</span>
       </div></div>`;
+
+  // The competition lifts lead, always. They're what the programme is built
+  // around, and ranking purely by set count buries them under accessories that
+  // are trained for higher volume by design.
+  const primaries = state.exercises.filter(e => e.is_primary);
+  const rest = state.exercises.filter(e => !e.is_primary);
+  if (primaries.length) {
+    html += `<h3>Competition lifts</h3>`;
+    html += primaries.map(e => card(e, true)).join("");
   }
+  html += `<h3>Most trained</h3>`;
+  html += rest.slice(0, 20).map(e => card(e, false)).join("");
   p.innerHTML = html;
 }
 
@@ -113,11 +131,14 @@ async function renderPRs(p) {
       api(`progression?exercise=${encodeURIComponent(state.exercise)}&formula=${state.formula}&metric=${state.metric}`),
     ]);
     let html = "";
+    if (prs.is_primary) {
+      html += `<div class="primary-banner">Competition lift</div>`;
+    }
     if (prs.best_estimated_1rm) {
       const b = prs.best_estimated_1rm;
       html += `<div class="card">
         <div class="muted">Best estimated 1RM</div>
-        <div class="big accent">${b.estimated_1rm} <span class="muted" style="font-size:.8rem">from ${b.weight}×${b.reps}</span></div>
+        <div class="big accent">${b.estimated_1rm}<span class="unit">${esc(b.unit)}</span> <span class="muted" style="font-size:.8rem">from ${b.weight}${esc(b.unit)}×${b.reps}</span></div>
         <div class="muted">${b.achieved_on}${b.mesocycle ? " · " + esc(b.mesocycle) : ""}</div>
       </div>`;
     }
@@ -137,21 +158,41 @@ async function renderPRs(p) {
 
     const pts = prog.points;
     if (pts.length) {
-      const vals = pts.map(x => x.value || 0);
-      const max = Math.max(...vals) || 1;
       html += `<h3>Weekly progression</h3><div class="card">
-        <div class="chart">${pts.map(x =>
-          `<div class="col${x.carried ? " carried" : ""}" style="height:${Math.max(2,(x.value||0)/max*100)}%"
-            title="${x.week_start}: ${x.value ?? "no data"}${x.carried ? " (carried forward)" : ""}"></div>`).join("")}</div>
-        <div class="chart-meta"><span>${pts[0].week_start}</span><span>${pts[pts.length-1].week_start}</span></div>
-        <div class="muted" style="margin-top:.4rem">Faded bars are weeks with no logged sets — the last value is carried forward.</div>
+        <div class="chart-types">
+          ${["bar", "line", "area"].map(ty =>
+            `<button class="chip${state.chartType === ty ? " active" : ""}"
+                     onclick="setChartType('${ty}')">${ty}</button>`).join("")}
+          <button class="chip" onclick="_chart && _chart.reset()">reset</button>
+        </div>
+        <div id="chart-host" class="lc"></div>
+        <div class="muted" style="margin-top:.4rem">
+          Drag to pan · pinch or scroll to zoom · double-tap to reset.
+          Faded points are weeks with no logged sets, carried forward.
+        </div>
       </div>`;
     }
     document.getElementById("pr-body").innerHTML = html;
+    const host = document.getElementById("chart-host");
+    if (host && pts.length) {
+      _chart = new LiftChart(host, {
+        type: state.chartType, unit: prog.unit || state.unit,
+        label: `${state.exercise} weekly estimated 1RM`,
+      });
+      _chart.setData(pts);
+    }
   } catch (e) {
     document.getElementById("pr-body").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
 }
+
+window.setChartType = function (v) {
+  state.chartType = v;
+  localStorage.setItem("ll_chart", v);
+  document.querySelectorAll(".chart-types .chip").forEach(b =>
+    b.classList.toggle("active", b.textContent.trim() === v));
+  if (_chart) _chart.setType(v);
+};
 
 window.setExercise = function (v) { state.exercise = v; render(); };
 window.setFormula = function (v) { state.formula = v; render(); };
@@ -192,6 +233,24 @@ function renderImport(p) {
         Nothing is written back to your sheets.</p>
       <div class="field"><input type="file" id="file" accept=".xlsx,.xlsm"></div>
       <button class="action primary" onclick="doImport()">Import</button>
+    </div>
+    <div class="card">
+      <h2>Settings</h2>
+      <div class="field"><label>Weight unit</label>
+        <select onchange="setUnit(this.value)">
+          ${["lb", "kg"].map(u =>
+            `<option value="${u}"${(s.unit || "lb") === u ? " selected" : ""}>${u === "lb" ? "pounds (lb)" : "kilograms (kg)"}</option>`).join("")}
+        </select></div>
+      ${(s.sources || []).map(src => `
+        <div class="field">
+          <label>Start date — ${esc(src)}</label>
+          <input type="date" value="${esc((s.anchors || {})[src] || "")}"
+                 onchange="setAnchor('${esc(src).replace(/'/g, "\\'")}', this.value)">
+        </div>`).join("")}
+      <div class="muted">Some workbooks record no dates at all — the ES file has
+        none in any cell, tab name or overview. Setting the real start date lays
+        its blocks on the same timeline as your dated history instead of an
+        arbitrary one. Changing it needs a re-import to take effect.</div>
     </div>
     ${s.sources && s.sources.length ? `<div class="card">
       <div class="muted">Imported</div>
@@ -299,6 +358,30 @@ window.doImport = async function () {
   }
 };
 
+window.setUnit = async function (v) {
+  try {
+    await api("settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ unit: v }) });
+    toast(`Showing weights in ${v}`);
+    await boot();
+  } catch (e) { toast(e.message); }
+};
+
+window.setAnchor = async function (source, value) {
+  try {
+    const res = await api("settings", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ anchors: { [source]: value || null } }),
+    });
+    // Dates are baked into each set at parse time, so saying "saved" without
+    // saying "re-import" would leave the screen contradicting the setting.
+    toast(res.reimport_required
+      ? "Saved — re-import that workbook to apply the new dates"
+      : "Saved");
+    await boot();
+  } catch (e) { toast(e.message); }
+};
+
 window.clearData = async function () {
   if (!confirm("Remove all imported sets? Your sheets are untouched.")) return;
   await api("data", { method: "DELETE" });
@@ -307,3 +390,83 @@ window.clearData = async function () {
 };
 
 boot();
+
+// ── Volume vs strength, per muscle group ───────────────────────────────────
+
+const GROUP_LABELS = {
+  squat: "Squat", bench: "Bench", deadlift: "Deadlift", back: "Back",
+  shoulders: "Shoulders", triceps: "Triceps", biceps: "Biceps",
+  legs_accessory: "Legs (accessory)", core: "Core", other: "Other",
+};
+const label = g => GROUP_LABELS[g] || g;
+
+const TREND_ICON = { up: "↑", down: "↓", regressed: "↓",
+                     stagnant: "→", baseline: "·" };
+
+async function renderVolume(p) {
+  p.innerHTML = `<div class="empty">Loading…</div>`;
+  let data;
+  try {
+    data = await api(`volume?formula=${state.formula}`);
+  } catch (e) {
+    p.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    return;
+  }
+  if (!data.blocks.length) {
+    p.innerHTML = `<div class="empty">No blocks yet. Import a workbook first.</div>`;
+    return;
+  }
+
+  let html = "";
+
+  // Lead with what needs attention. A wall of green teaches you to stop
+  // reading the screen.
+  if (data.flags.length) {
+    html += `<h3>Needs attention</h3>`;
+    for (const f of data.flags) {
+      const setsDelta = f.hard_sets - f.previous_hard_sets;
+      html += `<div class="card flag ${f.strength_trend}">
+        <div class="row">
+          <div><b>${esc(label(f.group))}</b>
+            <div class="muted">${f.strength_trend === "regressed"
+              ? "Peak fell" : "Peak held flat"} — ${f.previous_peak_e1rm} → ${f.peak_e1rm}${esc(data.unit)}</div></div>
+          <span class="pill${f.unproductive ? " bad" : ""}">${setsDelta >= 0 ? "+" : ""}${setsDelta} sets</span>
+        </div>
+        ${f.unproductive ? `<div class="muted warn">Same or more work than the block
+          before, without the strength to show for it.</div>` : ""}
+      </div>`;
+    }
+  }
+
+  // Newest block first: the recent past is what a decision is made from.
+  html += `<h3>Hard sets by block</h3>`;
+  for (const b of [...data.blocks].reverse()) {
+    const peakMax = Math.max(...b.groups.map(g => g.peak_e1rm || 0)) || 1;
+    const setMax = Math.max(...b.groups.map(g => g.hard_sets || 0)) || 1;
+    html += `<div class="card">
+      <div class="row"><b>${esc(b.mesocycle)}</b>
+        <span class="pill">${b.total_sets} sets</span></div>
+      <div class="muted" style="margin-bottom:.5rem">from ${esc(b.start)}</div>
+      ${b.groups.map(g => `
+        <div class="vrow">
+          <div class="vname">${esc(label(g.group))}</div>
+          <div class="vbars">
+            <div class="vbar sets" style="width:${(g.hard_sets / setMax) * 100}%"
+                 title="${g.hard_sets} hard sets across ${g.exercises} exercise(s)"></div>
+            <div class="vbar peak" style="width:${(g.peak_e1rm / peakMax) * 100}%"
+                 title="peak estimated 1RM ${g.peak_e1rm}${esc(data.unit)}"></div>
+          </div>
+          <div class="vnums">
+            <span title="hard sets">${g.hard_sets}</span>
+            <span class="muted t-${g.sets_trend}">${TREND_ICON[g.sets_trend] || ""}</span>
+            <span class="accent" title="peak e1RM">${g.peak_e1rm}</span>
+            <span class="muted t-${g.strength_trend}">${TREND_ICON[g.strength_trend] || ""}</span>
+          </div>
+        </div>`).join("")}
+    </div>`;
+  }
+  html += `<div class="muted" style="padding:0 4px 12px">
+    Upper bar is hard sets, lower bar is peak estimated 1RM (${esc(data.unit)}).
+    Arrows compare with the previous block; changes within 3% count as flat.</div>`;
+  p.innerHTML = html;
+}

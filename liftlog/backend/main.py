@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
@@ -31,12 +31,14 @@ log = logging.getLogger("liftlog")
 
 from core.analysis import (
     TRACKED_REPS, best_estimated_1rm, classify_exercise, compare_mesocycles,
-    mesocycle_breakdown, personal_records, weekly_progression,
+    flag_group_regressions, group_volume_by_block, mesocycle_breakdown,
+    personal_records, weekly_progression,
 )
+from core.exercises import PRIMARY_GROUP, PRIMARY_LIFTS, merge_aliases, primary_lift
 from core.discovery import discover, is_training_tab
-from core.models import WorkSet
+from core.models import WorkSet, convert
 from core.onerm import DEFAULT_FORMULA, FORMULAE, RPE_FORMULA, detect_formula, estimate_best
-from core.parser import parse_sheet
+from core.parser import block_number, parse_sheet, resolve_tab_dates
 
 DATA_PATH = os.getenv("DATA_PATH", os.path.dirname(os.path.abspath(__file__)))
 STORE = os.path.join(DATA_PATH, "liftlog_sets.json")
@@ -45,7 +47,15 @@ STORE = os.path.join(DATA_PATH, "liftlog_sets.json")
 
 # In-memory working set, persisted to disk so an upload survives a restart.
 _sets: List[WorkSet] = []
-_meta: Dict[str, Any] = {"sources": [], "imported_at": None}
+_meta: Dict[str, Any] = {
+    "sources": [], "imported_at": None,
+    # Display unit. Pounds by default: both supplied workbooks are written in
+    # pounds and that is what the user reads plates in.
+    "unit": "lb",
+    # Real start date for workbooks whose tabs carry no date (the ES file has
+    # none anywhere). Keyed by source filename.
+    "anchors": {},
+}
 
 
 # ── persistence ─────────────────────────────────────────────────────────────
@@ -77,7 +87,87 @@ def load() -> None:
     except (OSError, ValueError, TypeError):
         # A corrupt store must not stop the app booting — an empty library is
         # recoverable by re-uploading; a crash loop isn't.
-        _sets, _meta = [], {"sources": [], "imported_at": None}
+        _sets, _meta = [], {"sources": [], "imported_at": None,
+                            "unit": "lb", "anchors": {}}
+
+
+def _unit() -> str:
+    return _meta.get("unit") or "lb"
+
+
+def _anchor_for(filename: str) -> Optional[date]:
+    """User-supplied real start date for a workbook whose tabs carry no dates.
+
+    The ES workbook records no date anywhere — not in a cell, a tab name or the
+    block overview — so without this its blocks were laid out from an arbitrary
+    epoch, decades away from the dated Macrocycle data.
+    """
+    raw = (_meta.get("anchors") or {}).get(filename)
+    try:
+        return date.fromisoformat(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _relayout_estimated_dates(filename: str, anchor: date) -> None:
+    """Re-space a workbook's undated blocks using their real week counts.
+
+    Parsing can only guess a fixed stride per block, because it sees one tab at
+    a time. Once the whole file is in we know how many weeks each block actually
+    ran (3 to 5 here, not a uniform 6), so blocks can be laid back-to-back from
+    the anchor. Without this the accumulated drift pushed the last ES blocks a
+    year past where they belong, straight through the dated Macrocycle history.
+
+    Dates stay flagged estimated: gaps between blocks — deloads, meets, time
+    off — are recorded nowhere.
+    """
+    mine = [s for s in _sets if s.source_sheet == filename and s.date_is_estimated]
+    if not mine or not anchor:
+        return
+
+    blocks: Dict[str, List[WorkSet]] = {}
+    for s in mine:
+        blocks.setdefault(s.mesocycle or "", []).append(s)
+
+    def order_key(name: str) -> tuple:
+        n = block_number(name)
+        # Blocks without a number keep their first-seen position, after the
+        # numbered ones, rather than being dropped or sorted alphabetically.
+        return (0, n) if n else (1, 0)
+
+    cursor = anchor - timedelta(days=anchor.weekday())   # align to Monday
+    for name in sorted(blocks, key=order_key):
+        entries = blocks[name]
+        weeks = [s.week or 1 for s in entries]
+        first_week = min(weeks)
+        for s in entries:
+            offset_weeks = (s.week or 1) - first_week
+            s.date = cursor + timedelta(weeks=offset_weeks, days=s.date.weekday())
+        cursor += timedelta(weeks=(max(weeks) - first_week + 1))
+    log.info("dates: re-laid %d undated sets across %d blocks from %s",
+             len(mine), len(blocks), anchor.isoformat())
+
+
+def _apply_aliases() -> None:
+    """Fold alias spellings of the same lift into one name.
+
+    Run after every import because the mapping depends on the whole library:
+    "Comp. Bench" and "Competition Bench" only merge once both are present.
+    """
+    names = [s.exercise for s in _sets]
+    mapping = merge_aliases(names)
+    merged = sum(1 for raw, canon in mapping.items() if raw != canon)
+    if merged:
+        log.info("aliases: %d spellings folded into canonical names", merged)
+    for s in _sets:
+        s.exercise = mapping.get(s.exercise, s.exercise)
+
+
+def _w(value: Optional[float], unit: Optional[str] = None) -> Optional[float]:
+    """Convert an analysis value (always kg) into the user's display unit."""
+    if value is None:
+        return None
+    return round(convert(value, "kg", unit or _unit()), 1)
 
 
 @asynccontextmanager
@@ -155,6 +245,11 @@ def _run_import(job_id: str, filename: str, payload: bytes, replace: bool) -> No
             return
 
         names = wb.sheetnames
+        # Correct mistyped years before parsing: dates are baked into each set.
+        tab_dates = resolve_tab_dates(names)
+        for _name, (_d, _note) in tab_dates.items():
+            if _note:
+                log.warning("import %s: %s", job_id, _note)
         log.info("import %s: opened in %.1fs, %d tabs", job_id,
                  time.time() - started, len(names))
         _job_update(job_id, state="parsing", tabs_total=len(names), tabs_done=0,
@@ -184,7 +279,10 @@ def _run_import(job_id: str, filename: str, payload: bytes, replace: bool) -> No
                 tabs.append({"tab": tab, "status": "unreadable",
                              "notes": layout.notes})
                 continue
-            report = parse_sheet(grid, layout, tab, filename, block_index=index)
+            anchor = _anchor_for(filename)
+            tab_date, tab_note = tab_dates.get(tab, (None, None))
+            report = parse_sheet(grid, layout, tab, filename, block_index=index,
+                                 anchor=anchor, tab_date=tab_date)
             _sets.extend(report.sets)
             imported += len(report.sets)
             summary = report.summary()
@@ -193,10 +291,15 @@ def _run_import(job_id: str, filename: str, payload: bytes, replace: bool) -> No
             tabs.append({
                 "tab": tab, "status": "imported",
                 "weeks": len(layout.weeks), "stride": layout.stride,
-                "confidence": layout.confidence, **summary, "notes": layout.notes,
+                "confidence": layout.confidence, **summary,
+                "notes": layout.notes + ([tab_note] if tab_note else []),
+                "date_corrected": bool(tab_note),
             })
             _job_update(job_id, sets_so_far=imported)
         wb.close()
+
+        _relayout_estimated_dates(filename, _anchor_for(filename))
+        _apply_aliases()
 
         if filename not in _meta["sources"]:
             _meta["sources"].append(filename)
@@ -303,6 +406,10 @@ def summary():
         "sheet_1rm_formula": detect_formula(samples) if samples else None,
         "sheet_1rm_samples": len(samples),
         "formulae": sorted(FORMULAE) + [RPE_FORMULA],
+        "unit": _unit(),
+        "anchors": _meta.get("anchors", {}),
+        "primary_lifts": [n for n in PRIMARY_LIFTS if n in exercises],
+        "estimated_dates": sum(1 for s in _sets if s.date_is_estimated),
     }
 
 
@@ -323,8 +430,16 @@ def list_exercises():
         result.append({**row,
                        "mesocycles": len(row["mesocycles"]),
                        "last": row["last"].isoformat()})
-    result.sort(key=lambda r: -r["sets"])
-    return {"exercises": result}
+    for row in result:
+        lift = primary_lift(row["exercise"])
+        row["is_primary"] = lift is not None
+    # Competition lifts lead the list regardless of set count: they're what the
+    # programme is built around, and an accessory outnumbering them on volume
+    # shouldn't push them below the fold.
+    primary_order = {name: i for i, name in enumerate(PRIMARY_LIFTS)}
+    result.sort(key=lambda r: (
+        primary_order.get(r["exercise"], len(primary_order)), -r["sets"]))
+    return {"exercises": result, "primary": list(PRIMARY_LIFTS)}
 
 
 @app.get("/api/prs")
@@ -334,19 +449,26 @@ def prs(exercise: str = Query(...), formula: str = DEFAULT_FORMULA):
     records = personal_records(_sets, exercise, formula)
     best = best_estimated_1rm(_sets, exercise, formula)
 
+    unit = _unit()
+
     def pack(pr):
+        # The analysis layer works in kilos; convert once, here, so every
+        # number the client sees is already in the unit it will label.
+        improvement = pr.improvement
         return {
-            "reps": pr.reps, "weight": pr.weight, "unit": pr.unit,
+            "reps": pr.reps, "weight": _w(pr.weight, unit), "unit": unit,
             "achieved_on": pr.achieved_on.isoformat(),
-            "estimated_1rm": pr.estimated_1rm,
+            "estimated_1rm": _w(pr.estimated_1rm, unit),
             "mesocycle": pr.mesocycle,
-            "previous_weight": pr.previous_weight,
-            "improvement": pr.improvement,
+            "previous_weight": _w(pr.previous_weight, unit),
+            "improvement": _w(improvement, unit) if improvement is not None else None,
         }
 
     return {
         "exercise": exercise,
         "formula": formula,
+        "unit": unit,
+        "is_primary": primary_lift(exercise) is not None,
         "records": {str(k): pack(v) for k, v in records.items()},
         "best_estimated_1rm": pack(best) if best else None,
         "tracked_reps": list(TRACKED_REPS),
@@ -363,10 +485,12 @@ def progression(
     if formula not in FORMULAE:
         raise HTTPException(400, f"Unknown formula {formula!r}")
     points = weekly_progression(_sets, exercise, formula, metric, carry_forward)
+    unit = _unit()
     return {
-        "exercise": exercise, "metric": metric, "formula": formula,
+        "exercise": exercise, "metric": metric, "formula": formula, "unit": unit,
         "points": [
-            {"week_start": p.week_start.isoformat(), "value": p.value,
+            {"week_start": p.week_start.isoformat(),
+             "value": _w(p.value, unit) if metric != "volume" else _w(p.value, unit),
              "carried": p.carried, "sets": p.set_count, "mesocycle": p.mesocycle}
             for p in points
         ],
@@ -404,6 +528,85 @@ def mesocycle_detail(name: str):
         "by_group": b.by_group,
         "exercises": [e.__dict__ for e in b.exercises],
     }
+
+
+@app.get("/api/settings")
+def get_settings():
+    return {
+        "unit": _unit(),
+        "anchors": _meta.get("anchors", {}),
+        "sources": _meta.get("sources", []),
+        "units_available": ["lb", "kg"],
+    }
+
+
+@app.put("/api/settings")
+def put_settings(payload: Dict[str, Any]):
+    """Update display unit and per-workbook start dates.
+
+    Changing an anchor only takes effect on re-import: the dates are baked into
+    each set at parse time, and silently leaving stale dates in place while the
+    setting claimed otherwise would be worse than asking for the re-upload.
+    """
+    changed = []
+    if "unit" in payload:
+        unit = str(payload["unit"]).lower()
+        if unit not in ("lb", "kg"):
+            raise HTTPException(400, "unit must be 'lb' or 'kg'")
+        _meta["unit"] = unit
+        changed.append("unit")
+
+    if "anchors" in payload:
+        anchors = payload["anchors"] or {}
+        if not isinstance(anchors, dict):
+            raise HTTPException(400, "anchors must be an object of filename -> date")
+        for name, value in anchors.items():
+            if value in (None, ""):
+                _meta.setdefault("anchors", {}).pop(name, None)
+                continue
+            try:
+                date.fromisoformat(str(value))
+            except ValueError:
+                raise HTTPException(400, f"anchors[{name}] is not a YYYY-MM-DD date")
+            _meta.setdefault("anchors", {})[name] = str(value)
+        changed.append("anchors")
+
+    save()
+    needs_reimport = "anchors" in changed and bool(_sets)
+    return {"status": "ok", "changed": changed, "unit": _unit(),
+            "anchors": _meta.get("anchors", {}),
+            "reimport_required": needs_reimport}
+
+
+@app.get("/api/volume")
+def volume(formula: str = DEFAULT_FORMULA):
+    """Hard sets per muscle group per block, paired with peak strength.
+
+    Pairing is the point: rising set counts against a flat or falling peak is
+    the accessory-stagnation signal, and neither series shows it alone.
+    """
+    if formula not in FORMULAE:
+        raise HTTPException(400, f"Unknown formula {formula!r}")
+    unit = _unit()
+    blocks = group_volume_by_block(_sets, formula)
+    out = []
+    for b in blocks:
+        out.append({
+            "mesocycle": b["mesocycle"],
+            "start": b["start"].isoformat(),
+            "total_sets": b["total_sets"],
+            "groups": [
+                {**g, "peak_e1rm": _w(g["peak_e1rm"], unit)}
+                for g in b["groups"]      # type: ignore[union-attr]
+            ],
+        })
+    flags = [
+        {**f,
+         "peak_e1rm": _w(f["peak_e1rm"], unit),
+         "previous_peak_e1rm": _w(f["previous_peak_e1rm"], unit)}
+        for f in flag_group_regressions(_sets, formula)
+    ]
+    return {"unit": unit, "formula": formula, "blocks": out, "flags": flags}
 
 
 @app.get("/api/compare")

@@ -31,18 +31,27 @@ def test_a_real_value_is_not_blank():
 
 # ── load ────────────────────────────────────────────────────────────────────
 
-def test_bare_number():
+def test_bare_number_defaults_to_pounds():
+    """A unitless load is pounds unless the sheet proves otherwise.
+
+    Root cause: this defaulted to kg, and both real workbooks are written in
+    pounds — so a 264 lb bench was stored and displayed as 264 kg, a world
+    record, presented to the user as their own PR. discovery.detect_unit
+    overrides this per sheet when the sheet shows kg/lb pairs.
+    """
     load = parse_load("160")
-    assert load.weight == 160 and load.unit == "kg"
+    assert load.weight == 160 and load.unit == "lb"
+    assert parse_load("160", "kg").unit == "kg"
 
 
 def test_decimal_and_thousands_separator():
     assert parse_load("102.5").weight == 102.5
-    # A thousands separator only ever appears on a pounds load: no kg lift needs
-    # four digits, so "1,020" with no unit is a typo and is rejected (see
-    # test_typo_load_is_rejected_not_lifted).
     assert parse_load("1,020 lbs").weight == 1020
-    assert parse_load("1,020").weight is None
+    # 1,020 lb is a hair under the all-time deadlift record, so it parses. Four
+    # digits are only rejected once they pass IMPLAUSIBLE_LB — see
+    # test_typo_load_is_rejected_not_lifted.
+    assert parse_load("1,020").weight == 1020
+    assert parse_load("1,020", "kg").weight is None
 
 
 def test_explicit_units():

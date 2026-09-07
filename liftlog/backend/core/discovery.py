@@ -89,6 +89,11 @@ class Layout:
     """What discovery concluded, and the evidence for it."""
     header_row: Optional[int] = None
     stride: Optional[int] = None
+    # Unit the load column is written in. Detected from evidence in the sheet
+    # (see detect_unit); None means "no evidence", and the caller's default
+    # applies. Getting this wrong silently is the worst failure this app has —
+    # it mislabels every number on every screen.
+    unit: Optional[str] = None
     weeks: List[WeekBlock] = field(default_factory=list)
     columns: Dict[str, int] = field(default_factory=dict)   # first week's map
     confidence: float = 0.0
@@ -190,6 +195,55 @@ def map_columns(grid: Grid, header_row: int, first_col: int, stride: Optional[in
     return mapping
 
 
+_PAIR = re.compile(r"^\s*([\d.]+)\s*/\s*([\d.]+)\s*$")
+
+
+def detect_unit(grid: Grid, weeks, prescription_col_offset: int = 0) -> Optional[str]:
+    """Which unit the performed-load column is written in.
+
+    Evidence: the sheets prescribe loads as a "95 / 208" kg/lb pair, and the
+    lifter then writes what they actually used in the Actual Load column. If
+    those numbers track the LARGER half of the pair, the column is pounds.
+
+    This is not a nicety. Both supplied workbooks record pounds, and reading
+    them as kilos turned a 264 lb bench into a claimed 264 kg — a world record —
+    presented as the user's own PR. Assuming a unit is exactly how that happens,
+    so this only concludes when the sheet actually shows its working; otherwise
+    it returns None and the caller's default applies.
+    """
+    lb_votes = kg_votes = 0
+    for week in weeks:
+        pres_col = week.columns.get("prescription")
+        load_col = week.columns.get("actual_weight")
+        if pres_col is None or load_col is None:
+            continue
+        for row in grid:
+            if pres_col >= len(row) or load_col >= len(row):
+                continue
+            m = _PAIR.match(str(row[pres_col] or ""))
+            actual = row[load_col]
+            if not m or not isinstance(actual, (int, float)) or isinstance(actual, bool):
+                continue
+            a, b = float(m.group(1)), float(m.group(2))
+            lo, hi = min(a, b), max(a, b)
+            # Only a genuine kg/lb pair tells us anything (1 kg ~ 2.2 lb).
+            if lo <= 0 or not (2.0 <= hi / lo <= 2.4):
+                continue
+            actual = float(actual)
+            if abs(actual - hi) <= max(6.0, hi * 0.06):
+                lb_votes += 1
+            elif abs(actual - lo) <= max(4.0, lo * 0.06):
+                kg_votes += 1
+
+    if lb_votes + kg_votes < 3:
+        return None          # too little evidence to overrule the default
+    if lb_votes >= 3 * kg_votes:
+        return "lb"
+    if kg_votes >= 3 * lb_votes:
+        return "kg"
+    return None              # contradictory: say nothing rather than guess
+
+
 def discover(grid: Grid, tab_name: str = "") -> Layout:
     """Work out how to read this sheet."""
     layout = Layout()
@@ -272,6 +326,13 @@ def discover(grid: Grid, tab_name: str = "") -> Layout:
         core_fields = {"exercise", "sets", "reps", "actual_weight"}
         layout.confidence = round(
             len(core_fields & set(layout.columns)) / len(core_fields), 2
+        )
+
+    layout.unit = detect_unit(grid, layout.weeks)
+    if layout.unit:
+        layout.notes.append(
+            f"Load column reads as {layout.unit}, matched against the sheet's own "
+            f"kg/lb prescription pairs."
         )
 
     if "actual_weight" not in layout.columns and "provided_1rm" not in layout.columns:

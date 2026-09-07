@@ -26,6 +26,12 @@ ERROR_VALUES = {
 # Cells that mark a set as bodyweight rather than loaded.
 BODYWEIGHT_TOKENS = {"bw", "bodyweight", "body weight", "body-weight"}
 
+# Both supplied workbooks record pounds, and a bare number in a load column is
+# far more often lb than kg in this data. Discovery overrides this per sheet
+# when the sheet shows its own kg/lb pairs (see discovery.detect_unit); this is
+# only the fallback when a sheet offers no evidence either way.
+DEFAULT_UNIT = "lb"
+
 # Reps entries that aren't counts.
 AMRAP_TOKENS = {"amrap", "max", "max reps", "to failure", "failure"}
 
@@ -68,7 +74,7 @@ class Load:
     implausible: bool = False
 
 
-def parse_load(raw, default_unit: str = "kg") -> Load:
+def parse_load(raw, default_unit: str = DEFAULT_UNIT) -> Load:
     """Parse a load cell, rejecting values no human could lift.
 
     The plausibility check is applied once here rather than at each return
@@ -82,7 +88,7 @@ def parse_load(raw, default_unit: str = "kg") -> Load:
     return load
 
 
-def _parse_load(raw, default_unit: str = "kg") -> Load:
+def _parse_load(raw, default_unit: str = DEFAULT_UNIT) -> Load:
     """Parse a load cell.
 
     Handles the forms found in the real sheets: a bare number, a "95 / 206"

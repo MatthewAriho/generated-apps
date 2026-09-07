@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from typing import Dict, Iterable, List, Optional, Sequence
 
 from .models import (
+    MOVEMENT_GROUPS,
     ExerciseBreakdown,
     Mesocycle,
     MesocycleBreakdown,
@@ -52,6 +53,9 @@ def personal_records(
     if exercise:
         pool = [s for s in pool if s.exercise.lower() == exercise.lower()]
 
+    # Everything below compares in kilos. The sheets are written in pounds and
+    # a future one may not be; ranking a pound number against a kilo number
+    # would silently invent records. Display conversion happens at the API.
     by_reps: Dict[int, List[WorkSet]] = defaultdict(list)
     for s in pool:
         if s.reps in tracked_reps:
@@ -59,23 +63,23 @@ def personal_records(
 
     records: Dict[int, PersonalRecord] = {}
     for reps, candidates in by_reps.items():
-        candidates.sort(key=lambda s: (s.date, s.weight))
+        candidates.sort(key=lambda s: (s.date, s.weight_kg))
         best: Optional[WorkSet] = None
         previous: Optional[WorkSet] = None
         for s in candidates:
-            if best is None or s.weight > best.weight:
+            if best is None or s.weight_kg > best.weight_kg:
                 previous, best = best, s
         if best is None:
             continue
         records[reps] = PersonalRecord(
             exercise=best.exercise,
             reps=reps,
-            weight=best.weight,
-            unit=best.unit,
+            weight=best.weight_kg,
+            unit="kg",
             achieved_on=best.date,
-            estimated_1rm=estimate(best.weight, reps, formula),
+            estimated_1rm=estimate(best.weight_kg, reps, formula),
             mesocycle=best.mesocycle,
-            previous_weight=previous.weight if previous else None,
+            previous_weight=previous.weight_kg if previous else None,
             previous_on=previous.date if previous else None,
         )
     return dict(sorted(records.items()))
@@ -98,15 +102,15 @@ def best_estimated_1rm(
     if not pool:
         return None
 
-    scored = [(estimate(s.weight, s.reps, formula), s) for s in pool]
+    scored = [(estimate(s.weight_kg, s.reps, formula), s) for s in pool]
     # Earliest date wins ties, same reasoning as personal_records.
     scored.sort(key=lambda pair: (-pair[0], pair[1].date))
     top, best = scored[0]
     return PersonalRecord(
         exercise=best.exercise,
         reps=best.reps,
-        weight=best.weight,
-        unit=best.unit,
+        weight=best.weight_kg,
+        unit="kg",
         achieved_on=best.date,
         estimated_1rm=top,
         mesocycle=best.mesocycle,
@@ -135,11 +139,13 @@ def weekly_progression(
         return []
 
     def value_of(s: WorkSet) -> float:
+        # Kilos throughout, same reason as personal_records — a series mixing
+        # units would show a step change where no real one happened.
         if metric == "weight":
-            return s.weight
+            return s.weight_kg
         if metric == "volume":
-            return s.volume
-        return estimate(s.weight, s.reps, formula)
+            return s.weight_kg * s.reps
+        return estimate(s.weight_kg, s.reps, formula)
 
     weekly: Dict[date, List[WorkSet]] = defaultdict(list)
     for s in pool:
@@ -302,7 +308,7 @@ def compare_mesocycles(
     out: List[Dict[str, object]] = []
     for meso, entries in by_meso.items():
         entries.sort(key=lambda s: s.date)
-        scores = [(s.date, estimate(s.weight, s.reps, formula)) for s in entries]
+        scores = [(s.date, estimate(s.weight_kg, s.reps, formula)) for s in entries]
         # Best on the first and last training day, so a single bad set at the
         # edges doesn't define the block.
         first_day = scores[0][0]
@@ -321,8 +327,145 @@ def compare_mesocycles(
                 "end_e1rm": round(end_best, 2),
                 "peak_e1rm": round(peak, 2),
                 "gain": round(end_best - start_best, 2),
-                "total_volume": round(sum(s.volume for s in entries), 2),
+                "total_volume": round(sum(s.weight_kg * s.reps for s in entries), 2),
             }
         )
     out.sort(key=lambda row: row["gain"], reverse=True)  # type: ignore[arg-type,return-value]
     return out
+
+
+# ── volume vs strength, per muscle group ────────────────────────────────────
+
+# How much change counts as real. Below this a block-to-block difference is
+# noise: set counts wobble when a session is missed, and e1RM wobbles with
+# daily readiness. Flagging that noise as "regression" would train the user to
+# ignore the warnings, which is worse than not showing them.
+STAGNATION_BAND = 0.03      # ±3% — treated as "held"
+REGRESSION_BAND = -0.05     # worse than -5% — called out
+
+
+def _trend(current: float, previous: Optional[float]) -> str:
+    """Label a block-on-block change, with a dead band around zero."""
+    if previous is None or previous <= 0:
+        return "baseline"
+    change = (current - previous) / previous
+    if change <= REGRESSION_BAND:
+        return "regressed"
+    if abs(change) <= STAGNATION_BAND:
+        return "stagnant"
+    return "up" if change > 0 else "down"
+
+
+def group_volume_by_block(
+    sets: Sequence[WorkSet],
+    formula: str = DEFAULT_FORMULA,
+    overrides: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, object]]:
+    """Hard sets per muscle group per block, alongside peak strength in it.
+
+    The pairing is the point. A rising set count with a flat or falling peak is
+    the signal that matters for accessories — more work buying nothing — and
+    neither number shows it alone. Reported per group rather than per exercise
+    because accessory selection rotates between blocks (this sheet has 149
+    distinct exercise names), so exercise-level series are too sparse to read.
+
+    Only working sets count, so warm-ups don't inflate the volume.
+    """
+    pool = _working(sets)
+    if not pool:
+        return []
+
+    # Block order is chronological, not alphabetical: "Block 10" must not sort
+    # between "Block 1" and "Block 2".
+    starts: Dict[str, date] = {}
+    for s in pool:
+        name = s.mesocycle or "(unassigned)"
+        if name not in starts or s.date < starts[name]:
+            starts[name] = s.date
+    order = sorted(starts, key=lambda n: starts[n])
+
+    by_block_group: Dict[str, Dict[str, List[WorkSet]]] = defaultdict(
+        lambda: defaultdict(list))
+    for s in pool:
+        group = classify_exercise(s.exercise, overrides)
+        by_block_group[s.mesocycle or "(unassigned)"][group].append(s)
+
+    previous: Dict[str, Dict[str, float]] = {}
+    out: List[Dict[str, object]] = []
+    for name in order:
+        groups = by_block_group.get(name, {})
+        rows = []
+        for group, entries in groups.items():
+            hard_sets = len(entries)
+            peak = max(estimate(s.weight_kg, s.reps, formula) for s in entries)
+            prior = previous.get(group, {})
+            rows.append({
+                "group": group,
+                "hard_sets": hard_sets,
+                "peak_e1rm": round(peak, 2),
+                "exercises": len({s.exercise for s in entries}),
+                "sessions": len({s.date for s in entries}),
+                "sets_trend": _trend(hard_sets, prior.get("hard_sets")),
+                "strength_trend": _trend(peak, prior.get("peak_e1rm")),
+                # The headline: work went up (or held) and strength didn't
+                # follow. Only meaningful once there's a previous block.
+                "unproductive": bool(
+                    prior
+                    and hard_sets >= prior.get("hard_sets", 0) * (1 - STAGNATION_BAND)
+                    and _trend(peak, prior.get("peak_e1rm")) in ("regressed", "stagnant")
+                ),
+            })
+            previous.setdefault(group, {})
+            previous[group] = {"hard_sets": hard_sets, "peak_e1rm": peak}
+        rows.sort(key=lambda r: MOVEMENT_GROUPS.index(r["group"])
+                  if r["group"] in MOVEMENT_GROUPS else 99)
+        out.append({
+            "mesocycle": name,
+            "start": starts[name],
+            "groups": rows,
+            "total_sets": sum(r["hard_sets"] for r in rows),
+        })
+    return out
+
+
+def flag_group_regressions(
+    sets: Sequence[WorkSet],
+    formula: str = DEFAULT_FORMULA,
+    overrides: Optional[Dict[str, str]] = None,
+) -> List[Dict[str, object]]:
+    """Muscle groups whose latest block went backwards or stalled.
+
+    Ordered worst-first so the screen leads with what actually needs attention
+    rather than a wall of green.
+    """
+    blocks = group_volume_by_block(sets, formula, overrides)
+    if len(blocks) < 2:
+        return []
+
+    latest = blocks[-1]
+    prior = blocks[-2]
+    prior_by_group = {r["group"]: r for r in prior["groups"]}   # type: ignore[index]
+
+    flags: List[Dict[str, object]] = []
+    for row in latest["groups"]:                                # type: ignore[index]
+        before = prior_by_group.get(row["group"])
+        if not before:
+            continue
+        if row["strength_trend"] not in ("regressed", "stagnant"):
+            continue
+        flags.append({
+            "group": row["group"],
+            "mesocycle": latest["mesocycle"],
+            "hard_sets": row["hard_sets"],
+            "previous_hard_sets": before["hard_sets"],
+            "peak_e1rm": row["peak_e1rm"],
+            "previous_peak_e1rm": before["peak_e1rm"],
+            "strength_trend": row["strength_trend"],
+            "sets_trend": row["sets_trend"],
+            "unproductive": row["unproductive"],
+        })
+    flags.sort(key=lambda f: (
+        0 if f["strength_trend"] == "regressed" else 1,
+        -(f["previous_peak_e1rm"] - f["peak_e1rm"]),   # type: ignore[operator]
+    ))
+    return flags

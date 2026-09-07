@@ -343,3 +343,73 @@ def test_estimate_best_falls_back_when_rpe_is_missing():
 def test_estimate_best_falls_back_when_rpe_is_off_the_chart():
     _, method = estimate_best(140, 20, rpe=8, formula="epley")
     assert method == "epley"
+
+
+# ── volume vs strength ──────────────────────────────────────────────────────
+
+def _s(exercise, when, weight, reps, meso, unit="lb"):
+    return WorkSet(exercise=exercise, date=when, weight=weight, reps=reps,
+                   unit=unit, mesocycle=meso)
+
+
+def test_more_sets_without_more_strength_is_flagged_unproductive():
+    """The signal the volume screen exists for: work went up, nothing came back.
+
+    Neither series shows it alone — set counts rising looks like progress, and a
+    flat peak looks like maintenance. Only the pair says "this isn't working".
+    """
+    from core.analysis import group_volume_by_block
+    sets = (
+        [_s("Barbell Row", date(2025, 1, 6), 200, 8, "Block 1") for _ in range(10)] +
+        [_s("Barbell Row", date(2025, 3, 3), 202, 8, "Block 2") for _ in range(16)]
+    )
+    blocks = group_volume_by_block(sets)
+    back = [g for g in blocks[-1]["groups"] if g["group"] == "back"][0]
+    assert back["hard_sets"] == 16
+    assert back["sets_trend"] == "up"
+    assert back["strength_trend"] == "stagnant"
+    assert back["unproductive"] is True
+
+
+def test_small_wobbles_are_not_called_regressions():
+    """A dead band, so the warnings stay worth reading."""
+    from core.analysis import group_volume_by_block
+    sets = (
+        [_s("Barbell Row", date(2025, 1, 6), 200, 8, "Block 1") for _ in range(10)] +
+        [_s("Barbell Row", date(2025, 3, 3), 198, 8, "Block 2") for _ in range(10)]
+    )
+    back = [g for g in group_volume_by_block(sets)[-1]["groups"]
+            if g["group"] == "back"][0]
+    assert back["strength_trend"] == "stagnant"
+
+
+def test_a_real_drop_is_reported_as_a_regression():
+    from core.analysis import flag_group_regressions, group_volume_by_block
+    sets = (
+        [_s("Barbell Row", date(2025, 1, 6), 200, 8, "Block 1") for _ in range(10)] +
+        [_s("Barbell Row", date(2025, 3, 3), 170, 8, "Block 2") for _ in range(10)]
+    )
+    back = [g for g in group_volume_by_block(sets)[-1]["groups"]
+            if g["group"] == "back"][0]
+    assert back["strength_trend"] == "regressed"
+    flags = flag_group_regressions(sets)
+    assert flags and flags[0]["group"] == "back"
+
+
+def test_blocks_are_ordered_chronologically_not_alphabetically():
+    """"Block 10" must not sort between "Block 1" and "Block 2"."""
+    from core.analysis import group_volume_by_block
+    sets = [
+        _s("Barbell Row", date(2025, 1, 6), 200, 8, "Block 1"),
+        _s("Barbell Row", date(2025, 2, 3), 205, 8, "Block 2"),
+        _s("Barbell Row", date(2025, 9, 1), 210, 8, "Block 10"),
+    ]
+    assert [b["mesocycle"] for b in group_volume_by_block(sets)] == [
+        "Block 1", "Block 2", "Block 10"]
+
+
+def test_a_single_block_produces_no_flags():
+    """Nothing to compare against — a baseline is not a regression."""
+    from core.analysis import flag_group_regressions
+    sets = [_s("Barbell Row", date(2025, 1, 6), 200, 8, "Block 1")]
+    assert flag_group_regressions(sets) == []

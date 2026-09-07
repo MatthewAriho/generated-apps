@@ -66,3 +66,51 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
    "working" and "hung" on a slow mobile connection. */
 .bar-track { height: 6px; border-radius: 3px; background: #2a2f3a; overflow: hidden; margin-top: .5rem; }
 .bar-fill { height: 100%; background: #ff5c38; border-radius: 3px; transition: width .25s ease; }
+
+/* ── Chart (bar / line / area, pan + zoom) ── */
+.chart-types { display: flex; gap: 6px; margin-bottom: .6rem; flex-wrap: wrap; }
+.chart-types .chip {
+  padding: 6px 12px; border-radius: 14px; border: 1px solid #3a3f4a;
+  background: none; color: #9aa3b2; font-size: 12.5px; cursor: pointer;
+}
+.chart-types .chip.active { background: #ff5c38; border-color: #ff5c38; color: #fff; }
+.lc { touch-action: pan-y; user-select: none; cursor: grab; }
+.lc.lc-dragging { cursor: grabbing; }
+.lc-plot { width: 100%; height: 220px; }
+.lc-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.lc-grid { stroke: #2a2f3a; stroke-width: 1; }
+.lc-ylabel { fill: #6b7280; font-size: 20px; }
+.lc-bar { fill: #ff5c38; }
+.lc-line { fill: none; stroke: #ff5c38; stroke-width: 3; stroke-linejoin: round; }
+.lc-area { fill: rgba(255, 92, 56, .18); stroke: none; }
+.lc-dot { fill: #ff5c38; }
+.lc-carried { opacity: .35; }
+.lc-meta { display: flex; justify-content: space-between; gap: 8px;
+           font-size: 11px; color: #6b7280; margin-top: .35rem; }
+
+/* ── Competition lifts ── */
+.card.primary { border: 1px solid rgba(255, 92, 56, .45); }
+.star { color: #ff5c38; }
+.primary-banner {
+  background: rgba(255, 92, 56, .12); border: 1px solid rgba(255, 92, 56, .35);
+  color: #ff8a6b; border-radius: 10px; padding: 6px 12px; font-size: 12px;
+  margin-bottom: .6rem; letter-spacing: .04em; text-transform: uppercase;
+}
+.unit { font-size: .55em; color: #6b7280; margin-left: 2px; }
+
+/* ── Volume vs strength ── */
+.vrow { display: grid; grid-template-columns: 84px 1fr auto;
+        gap: 8px; align-items: center; margin: 5px 0; }
+.vname { font-size: 12px; color: #c7cdd8; }
+.vbars { display: flex; flex-direction: column; gap: 3px; }
+.vbar { height: 7px; border-radius: 4px; min-width: 2px; }
+.vbar.sets { background: #4b7bec; }
+.vbar.peak { background: rgba(255, 92, 56, .8); }
+.vnums { display: flex; gap: 5px; align-items: baseline;
+         font-size: 12px; font-variant-numeric: tabular-nums; }
+.t-regressed { color: #ef5350; }
+.t-stagnant  { color: #f0a868; }
+.t-up        { color: #4caf50; }
+.card.flag.regressed { border-left: 3px solid #ef5350; }
+.card.flag.stagnant  { border-left: 3px solid #f0a868; }
+.pill.bad { background: rgba(239, 83, 80, .18); color: #ef5350; }

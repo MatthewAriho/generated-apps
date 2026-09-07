@@ -16,6 +16,20 @@ from typing import Dict, List, Optional
 
 Unit = str  # "kg" | "lb"
 
+LB_PER_KG = 2.2046226218
+
+
+def to_kg(weight: float, unit: Unit) -> float:
+    return weight / LB_PER_KG if unit == "lb" else weight
+
+
+def from_kg(weight_kg: float, unit: Unit) -> float:
+    return weight_kg * LB_PER_KG if unit == "lb" else weight_kg
+
+
+def convert(weight: float, unit: Unit, target: Unit) -> float:
+    return from_kg(to_kg(weight, unit), target)
+
 # Movement groups, powerlifting-centric per the brief. Order matters: the
 # competition lifts come first in every breakdown.
 MOVEMENT_GROUPS = [
@@ -88,6 +102,20 @@ class WorkSet:
     # points at. See SYNC.md.
     set_id: Optional[str] = None
     attachments: List[str] = field(default_factory=list)
+
+    @property
+    def weight_kg(self) -> float:
+        """Canonical weight, for comparing sets across sheets.
+
+        PRs and progression rank sets against each other, so they must not
+        compare a number in pounds with a number in kilos. `weight`/`unit` keep
+        what the sheet actually said, for display; every comparison goes through
+        this.
+        """
+        return to_kg(self.weight, self.unit)
+
+    def display_weight(self, unit: Unit) -> float:
+        return round(convert(self.weight, self.unit, unit), 1)
 
     @property
     def volume(self) -> float:
