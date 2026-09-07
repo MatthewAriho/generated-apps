@@ -689,12 +689,29 @@ def volume(formula: str = DEFAULT_FORMULA):
 
 @app.get("/api/compare")
 def compare(exercise: str = Query(...), formula: str = DEFAULT_FORMULA):
-    """Which block moved this lift most."""
+    """One lift's history block by block.
+
+    Returned in DATE order, not ranked by gain: this drives a chart, and a
+    series sorted by size would draw a meaningless line. The caller can rank a
+    copy if it wants "what worked best".
+    """
+    unit = _unit()
     rows = compare_mesocycles(_sets, exercise, formula)
+    # compare_mesocycles works in kilos like the rest of the analysis layer;
+    # these were being emitted unconverted, so the numbers disagreed with every
+    # other screen.
     for r in rows:
+        for key in ("start_e1rm", "end_e1rm", "peak_e1rm", "gain", "total_volume"):
+            r[key] = _w(r[key], unit)
         r["start"] = r["start"].isoformat()
         r["end"] = r["end"].isoformat()
-    return {"exercise": exercise, "blocks": rows}
+    rows.sort(key=lambda r: r["start"])
+    best = max(rows, key=lambda r: r["gain"]) if rows else None
+    return {
+        "exercise": exercise, "unit": unit, "blocks": rows,
+        "is_primary": primary_lift(exercise) is not None,
+        "best_block": best["mesocycle"] if best else None,
+    }
 
 
 # ── static frontend ─────────────────────────────────────────────────────────

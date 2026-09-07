@@ -15,6 +15,9 @@ let state = {
   // Persisted: a chart style is a standing preference, not a per-visit choice.
   chartType: localStorage.getItem("ll_chart") || "bar",
   unit: "lb",
+  volMode: "group",
+  volGroup: null,
+  volExercise: null,
 };
 
 let _chart = null;
@@ -179,8 +182,9 @@ async function renderPRs(p) {
         </div>
         <div id="chart-host" class="lc"></div>
         <div class="muted" style="margin-top:.4rem">
-          Drag to pan · pinch or scroll to zoom · double-tap to reset.
-          Faded points are weeks with no logged sets, carried forward.
+          Drag across the chart to read any week · pinch or use +/&minus; to zoom ·
+          slider to scroll · double-tap to reset. Faded points are weeks with no
+          logged sets, carried forward.
         </div>
       </div>`;
     }
@@ -378,6 +382,7 @@ window.doImport = async function () {
     // boot() re-renders the whole panel, which rebuilds #import-result empty —
     // so refresh state FIRST, then write the report, or it flashes and vanishes
     // and the user never sees which cells were refused.
+    _volData = null;
     await boot();
     document.getElementById("import-result").innerHTML = html;
   } catch (e) {
@@ -424,82 +429,152 @@ window.clearData = async function () {
 
 boot();
 
-// ── Volume vs strength, per muscle group ───────────────────────────────────
+// ── Volume vs strength ─────────────────────────────────────────────────────
+//
+// The first version was a static wall of bars for every group in every block.
+// It answered "what did block N look like" — which nobody asks — and made the
+// actual question, "is THIS lift going anywhere across blocks", impossible.
+// So: pick one thing, see its history.
 
 const GROUP_LABELS = {
   squat: "Squat", bench: "Bench", deadlift: "Deadlift", back: "Back",
   shoulders: "Shoulders", triceps: "Triceps", biceps: "Biceps",
   legs_accessory: "Legs (accessory)", core: "Core", other: "Other",
 };
-const label = g => GROUP_LABELS[g] || g;
+const groupLabel = g => GROUP_LABELS[g] || g;
 
-const TREND_ICON = { up: "↑", down: "↓", regressed: "↓",
-                     stagnant: "→", baseline: "·" };
+let _volChart = null;
+let _volData = null;
 
 async function renderVolume(p) {
   p.innerHTML = `<div class="empty">Loading…</div>`;
-  let data;
   try {
-    data = await api(`volume?formula=${state.formula}`);
+    if (!_volData) _volData = await api(`volume?formula=${state.formula}`);
   } catch (e) {
     p.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
     return;
   }
-  if (!data.blocks.length) {
+  if (!_volData.blocks.length) {
     p.innerHTML = `<div class="empty">No blocks yet. Import a workbook first.</div>`;
     return;
   }
 
-  let html = "";
+  const groups = [...new Set(_volData.blocks.flatMap(b => b.groups.map(g => g.group)))];
+  if (!state.volGroup || (state.volMode === "group" && !groups.includes(state.volGroup))) {
+    state.volGroup = groups[0];
+  }
+  const exOpts = state.exercises.map(e =>
+    `<option value="${esc(e.exercise)}"${e.exercise === state.volExercise ? " selected" : ""}>${esc(e.exercise)}</option>`).join("");
 
-  // Lead with what needs attention. A wall of green teaches you to stop
-  // reading the screen.
-  if (data.flags.length) {
+  let html = "";
+  if (_volData.flags.length) {
     html += `<h3>Needs attention</h3>`;
-    for (const f of data.flags) {
-      const setsDelta = f.hard_sets - f.previous_hard_sets;
-      html += `<div class="card flag ${f.strength_trend}">
+    for (const f of _volData.flags) {
+      const d = f.hard_sets - f.previous_hard_sets;
+      html += `<div class="card flag ${f.strength_trend}" style="cursor:pointer"
+                    onclick="showGroup('${f.group}')">
         <div class="row">
-          <div><b>${esc(label(f.group))}</b>
-            <div class="muted">${f.strength_trend === "regressed"
-              ? "Peak fell" : "Peak held flat"} — ${f.previous_peak_e1rm} → ${f.peak_e1rm}${esc(data.unit)}</div></div>
-          <span class="pill${f.unproductive ? " bad" : ""}">${setsDelta >= 0 ? "+" : ""}${setsDelta} sets</span>
+          <div><b>${esc(groupLabel(f.group))}</b>
+            <div class="muted">${f.strength_trend === "regressed" ? "Peak fell" : "Peak held flat"}
+              — ${f.previous_peak_e1rm} → ${f.peak_e1rm}${esc(_volData.unit)}</div></div>
+          <span class="pill${f.unproductive ? " bad" : ""}">${d >= 0 ? "+" : ""}${d} sets</span>
         </div>
         ${f.unproductive ? `<div class="muted warn">Same or more work than the block
-          before, without the strength to show for it.</div>` : ""}
+          before, with nothing to show for it.</div>` : ""}
       </div>`;
     }
   }
 
-  // Newest block first: the recent past is what a decision is made from.
-  html += `<h3>Hard sets by block</h3>`;
-  for (const b of [...data.blocks].reverse()) {
-    const peakMax = Math.max(...b.groups.map(g => g.peak_e1rm || 0)) || 1;
-    const setMax = Math.max(...b.groups.map(g => g.hard_sets || 0)) || 1;
-    html += `<div class="card">
-      <div class="row"><b>${esc(b.mesocycle)}</b>
-        <span class="pill">${b.total_sets} sets</span></div>
-      <div class="muted" style="margin-bottom:.5rem">from ${esc(b.start)}</div>
-      ${b.groups.map(g => `
-        <div class="vrow">
-          <div class="vname">${esc(label(g.group))}</div>
-          <div class="vbars">
-            <div class="vbar sets" style="width:${(g.hard_sets / setMax) * 100}%"
-                 title="${g.hard_sets} hard sets across ${g.exercises} exercise(s)"></div>
-            <div class="vbar peak" style="width:${(g.peak_e1rm / peakMax) * 100}%"
-                 title="peak estimated 1RM ${g.peak_e1rm}${esc(data.unit)}"></div>
-          </div>
-          <div class="vnums">
-            <span title="hard sets">${g.hard_sets}</span>
-            <span class="muted t-${g.sets_trend}">${TREND_ICON[g.sets_trend] || ""}</span>
-            <span class="accent" title="peak e1RM">${g.peak_e1rm}</span>
-            <span class="muted t-${g.strength_trend}">${TREND_ICON[g.strength_trend] || ""}</span>
-          </div>
-        </div>`).join("")}
-    </div>`;
-  }
-  html += `<div class="muted" style="padding:0 4px 12px">
-    Upper bar is hard sets, lower bar is peak estimated 1RM (${esc(data.unit)}).
-    Arrows compare with the previous block; changes within 3% count as flat.</div>`;
+  html += `<h3>History across blocks</h3>
+    <div class="card">
+      <div class="chart-types" style="margin-bottom:.7rem">
+        <button class="chip${state.volMode === "group" ? " active" : ""}" onclick="setVolMode('group')">by muscle group</button>
+        <button class="chip${state.volMode === "exercise" ? " active" : ""}" onclick="setVolMode('exercise')">by exercise</button>
+      </div>
+      <div class="field">
+        ${state.volMode === "exercise"
+          ? `<select onchange="setVolExercise(this.value)">${exOpts}</select>`
+          : `<select onchange="showGroup(this.value)">${groups.map(g =>
+              `<option value="${g}"${g === state.volGroup ? " selected" : ""}>${esc(groupLabel(g))}</option>`).join("")}</select>`}
+      </div>
+      <div id="vol-chart"></div>
+      <div class="muted" style="margin-top:.5rem">
+        Bars are hard sets, the line is peak estimated 1RM (${esc(_volData.unit)}).
+        Drag across to read a block; +/&minus; or pinch to zoom.
+      </div>
+    </div>
+    <div id="vol-table"></div>`;
+
   p.innerHTML = html;
+  await drawVolume();
 }
+
+async function drawVolume() {
+  const host = document.getElementById("vol-chart");
+  if (!host) return;
+  let points = [], unit = _volData.unit, title = "";
+
+  if (state.volMode === "exercise") {
+    if (!state.volExercise) state.volExercise = state.exercise || (state.exercises[0] || {}).exercise;
+    if (!state.volExercise) { host.innerHTML = `<div class="empty">No exercises.</div>`; return; }
+    let data;
+    try {
+      data = await api(`compare?exercise=${encodeURIComponent(state.volExercise)}&formula=${state.formula}`);
+    } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    unit = data.unit;
+    title = state.volExercise;
+    points = data.blocks.map(b => ({
+      label: b.start, value: b.peak_e1rm, secondary: b.sets,
+      mesocycle: b.mesocycle,
+    }));
+  } else {
+    title = groupLabel(state.volGroup);
+    points = _volData.blocks.map(b => {
+      const g = b.groups.find(x => x.group === state.volGroup);
+      return g ? { label: b.start, value: g.peak_e1rm, secondary: g.hard_sets,
+                   mesocycle: b.mesocycle }
+               : { label: b.start, value: null, secondary: null, mesocycle: b.mesocycle };
+    }).filter(pt => pt.value != null);
+  }
+
+  if (!points.length) { host.innerHTML = `<div class="empty">No data for that selection.</div>`; return; }
+
+  if (_volChart) _volChart.destroy();
+  host.innerHTML = "";
+  _volChart = new LiftChart(host, {
+    type: "line", unit, label: `${title} peak 1RM by block`,
+    secondaryLabel: "hard sets",
+  });
+  _volChart.setData(points);
+
+  // A table under the chart, because a trend answers "is it moving" and the
+  // numbers answer "by how much" — and the second question always follows.
+  const rows = points.map((pt, i) => {
+    const prev = points[i - 1];
+    const dv = prev && prev.value != null ? pt.value - prev.value : null;
+    const ds = prev && prev.secondary != null ? pt.secondary - prev.secondary : null;
+    const cls = dv == null ? "" : dv > 0 ? "t-up" : dv < 0 ? "t-regressed" : "t-stagnant";
+    return `<div class="row vhist">
+      <div><div>${esc(pt.mesocycle || pt.label)}</div>
+           <div class="muted">${esc(pt.label)}</div></div>
+      <div class="vnums">
+        <span title="hard sets">${pt.secondary ?? "—"}${ds ? `<span class="muted"> (${ds > 0 ? "+" : ""}${ds})</span>` : ""}</span>
+        <span class="accent">${pt.value}</span>
+        <span class="${cls}">${dv == null ? "" : (dv > 0 ? "+" : "") + Math.round(dv)}</span>
+      </div></div>`;
+  }).reverse().join("");
+  document.getElementById("vol-table").innerHTML =
+    `<h3>Block by block</h3><div class="card">${rows}</div>`;
+}
+
+window.setVolMode = function (m) { state.volMode = m; render(); };
+window.setVolExercise = function (v) { state.volExercise = v; drawVolume(); };
+window.showGroup = function (g) {
+  state.volMode = "group"; state.volGroup = g;
+  if (state.tab !== "volume") {
+    state.tab = "volume";
+    document.querySelectorAll(".tab").forEach(b =>
+      b.classList.toggle("active", b.dataset.tab === "volume"));
+  }
+  render();
+};

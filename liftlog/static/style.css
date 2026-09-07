@@ -53,10 +53,16 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
 .chart-meta { display: flex; justify-content: space-between; font-size: .7rem; color: var(--muted); }
 
 .empty { text-align: center; color: var(--muted); padding: 2.5rem 1rem; }
-.toast { position: fixed; left: 50%; bottom: 1.2rem; transform: translateX(-50%) translateY(5rem);
+.toast { position: fixed; left: 50%; bottom: 1.2rem;
+         /* Translate by the toast's OWN height, not a fixed 5rem: a two-line
+            message is taller than that and stayed permanently half on screen.
+            opacity/visibility make it certain regardless of height. */
+         transform: translateX(-50%) translateY(calc(100% + 2rem));
+         opacity: 0; visibility: hidden;
          background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-         padding: .6rem 1rem; font-size: .85rem; transition: transform .25s ease; max-width: 90vw; }
-.toast.show { transform: translateX(-50%) translateY(0); }
+         padding: .6rem 1rem; font-size: .85rem; max-width: 90vw; text-align: center;
+         transition: transform .25s ease, opacity .25s ease, visibility .25s; }
+.toast.show { transform: translateX(-50%) translateY(0); opacity: 1; visibility: visible; }
 .scroll { max-height: 320px; overflow-y: auto; }
 
 /* A cell the parser refused and the user can fix in their sheet. */
@@ -67,26 +73,6 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
 .bar-track { height: 6px; border-radius: 3px; background: #2a2f3a; overflow: hidden; margin-top: .5rem; }
 .bar-fill { height: 100%; background: #ff5c38; border-radius: 3px; transition: width .25s ease; }
 
-/* ── Chart (bar / line / area, pan + zoom) ── */
-.chart-types { display: flex; gap: 6px; margin-bottom: .6rem; flex-wrap: wrap; }
-.chart-types .chip {
-  padding: 6px 12px; border-radius: 14px; border: 1px solid #3a3f4a;
-  background: none; color: #9aa3b2; font-size: 12.5px; cursor: pointer;
-}
-.chart-types .chip.active { background: #ff5c38; border-color: #ff5c38; color: #fff; }
-.lc { touch-action: pan-y; user-select: none; cursor: grab; }
-.lc.lc-dragging { cursor: grabbing; }
-.lc-plot { width: 100%; height: 220px; }
-.lc-svg { width: 100%; height: 100%; display: block; overflow: visible; }
-.lc-grid { stroke: #2a2f3a; stroke-width: 1; }
-.lc-ylabel { fill: #6b7280; font-size: 20px; }
-.lc-bar { fill: #ff5c38; }
-.lc-line { fill: none; stroke: #ff5c38; stroke-width: 3; stroke-linejoin: round; }
-.lc-area { fill: rgba(255, 92, 56, .18); stroke: none; }
-.lc-dot { fill: #ff5c38; }
-.lc-carried { opacity: .35; }
-.lc-meta { display: flex; justify-content: space-between; gap: 8px;
-           font-size: 11px; color: #6b7280; margin-top: .35rem; }
 
 /* ── Competition lifts ── */
 .card.primary { border: 1px solid rgba(255, 92, 56, .45); }
@@ -117,3 +103,47 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
 .date-pair { display: flex; align-items: center; gap: 8px; }
 .date-pair input { flex: 1; min-width: 0; }
 .card.stale { border: 1px solid rgba(239, 83, 80, .5); background: rgba(239, 83, 80, .08); }
+
+/* ── Chart ── */
+.chart-types { display: flex; gap: 6px; margin-bottom: .6rem; flex-wrap: wrap; }
+.chart-types .chip { padding: 6px 12px; border-radius: 14px; border: 1px solid #3a3f4a;
+  background: none; color: #9aa3b2; font-size: 12.5px; cursor: pointer; }
+.chart-types .chip.active { background: #ff5c38; border-color: #ff5c38; color: #fff; }
+
+.lc { user-select: none; }
+/* The plot owns its gestures. With pan-y the browser swallowed the pinch and
+   treated it as page zoom, which is why pinching did nothing. */
+.lc-plot { width: 100%; height: 210px; touch-action: none; cursor: crosshair; }
+.lc-svg { display: block; width: 100%; height: 100%; }
+.lc-grid { stroke: #2a2f3a; stroke-width: 1; }
+.lc-ylabel { fill: #7b8494; font-size: 10px; font-variant-numeric: tabular-nums; }
+.lc-xlabel { fill: #6b7280; font-size: 9.5px; }
+.lc-bar { fill: #ff5c38; }
+.lc-line { fill: none; stroke: #ff5c38; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.lc-area { fill: rgba(255, 92, 56, .16); stroke: none; }
+.lc-dot { fill: #ff5c38; }
+.lc-sec { fill: rgba(75, 123, 236, .5); }
+.lc-carried { opacity: .3; }
+.lc-cursor { stroke: #e6e9ef; stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; }
+.lc-pick { fill: #fff; stroke: #ff5c38; stroke-width: 2.5; }
+
+.lc-readout { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline;
+  min-height: 1.9rem; margin-bottom: .2rem; }
+.lc-r-val { font-size: 1.45rem; font-weight: 700; color: #ff5c38;
+  font-variant-numeric: tabular-nums; }
+.lc-r-u { font-size: .62em; color: #6b7280; margin-left: 2px; }
+.lc-r-date { font-size: .82rem; color: #c7cdd8; }
+.lc-r-sec { font-size: .78rem; color: #4b7bec; }
+.lc-r-meso { font-size: .74rem; color: #6b7280; }
+.lc-r-carried { font-size: .72rem; color: #f0a868; }
+
+.lc-controls { display: flex; align-items: center; gap: 10px; margin-top: .5rem; }
+.lc-btn { width: 34px; height: 34px; flex: none; border-radius: 50%;
+  border: 1px solid #3a3f4a; background: none; color: #e6e9ef; font-size: 17px;
+  line-height: 1; cursor: pointer; }
+.lc-btn:active { background: #ff5c38; border-color: #ff5c38; }
+.lc-range { flex: 1; min-width: 0; accent-color: #ff5c38; }
+.lc-range:disabled { opacity: .3; }
+.lc-meta { font-size: 11px; color: #6b7280; margin-top: .35rem; text-align: center; }
+.vhist { padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,.05); }
+.vhist:last-child { border-bottom: none; }
