@@ -707,6 +707,27 @@ if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
+@app.middleware("http")
+async def revalidate_frontend(request, call_next):
+    """Make the browser check whether the app code changed.
+
+    Without this the browser served a cached app.js against a redeployed
+    backend, and the mismatch surfaced as "res.tabs is not iterable" — the old
+    import handler expecting the response shape the endpoint used to return.
+    A stale frontend talking to a new API fails in ways that look like data
+    bugs, so it must not be possible.
+
+    `no-cache` means revalidate, not "don't cache": the file is still stored and
+    an unchanged one comes back as a 304, so this costs one conditional request
+    per asset rather than a re-download.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.endswith((".js", ".css", ".html")):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 @app.get("/")
 def index():
     path = os.path.join(STATIC_DIR, "index.html")

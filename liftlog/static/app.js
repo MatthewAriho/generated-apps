@@ -348,6 +348,13 @@ window.doImport = async function () {
       };
       tick();
     });
+    // A cached older app.js talking to a newer API produced "res.tabs is not
+    // iterable" — a type error that reads like a data bug. Name the real cause.
+    if (!res || !Array.isArray(res.tabs)) {
+      throw new Error(
+        "The page is running older code than the server. Reload the page " +
+        "(pull down to refresh) and import again.");
+    }
     let html = `<div class="card"><div class="row">
       <span>Imported</span><span class="big accent">${res.imported}</span></div>
       <div class="muted">${res.total_sets} sets in library</div></div>
