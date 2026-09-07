@@ -241,16 +241,24 @@ function renderImport(p) {
           ${["lb", "kg"].map(u =>
             `<option value="${u}"${(s.unit || "lb") === u ? " selected" : ""}>${u === "lb" ? "pounds (lb)" : "kilograms (kg)"}</option>`).join("")}
         </select></div>
-      ${(s.sources || []).map(src => `
-        <div class="field">
-          <label>Start date — ${esc(src)}</label>
-          <input type="date" value="${esc((s.anchors || {})[src] || "")}"
-                 onchange="setAnchor('${esc(src).replace(/'/g, "\\'")}', this.value)">
-        </div>`).join("")}
+      ${(s.sources || []).map(src => {
+        const a = (s.anchors || {})[src] || {};
+        const q = esc(src).replace(/'/g, "\\'");
+        return `<div class="field">
+          <label>${esc(src)}</label>
+          <div class="date-pair">
+            <input type="date" value="${esc(a.start || "")}" aria-label="start"
+                   onchange="setAnchor('${q}', this.value, null)">
+            <span class="muted">to</span>
+            <input type="date" value="${esc(a.end || "")}" aria-label="end"
+                   onchange="setAnchor('${q}', null, this.value)">
+          </div>
+        </div>`; }).join("")}
       <div class="muted">Some workbooks record no dates at all — the ES file has
-        none in any cell, tab name or overview. Setting the real start date lays
-        its blocks on the same timeline as your dated history instead of an
-        arbitrary one. Changing it needs a re-import to take effect.</div>
+        none in any cell, tab name or overview. Give the real start and end and
+        the blocks are laid out across that span: weeks inside a block are
+        known, so the leftover time is spread evenly between blocks as deloads
+        and time off. Changing these needs a re-import to take effect.</div>
     </div>
     ${s.sources && s.sources.length ? `<div class="card">
       <div class="muted">Imported</div>
@@ -367,11 +375,17 @@ window.setUnit = async function (v) {
   } catch (e) { toast(e.message); }
 };
 
-window.setAnchor = async function (source, value) {
+window.setAnchor = async function (source, start, end) {
   try {
+    // Only one field changed; keep the other as it is rather than clearing it.
+    const current = ((state.summary || {}).anchors || {})[source] || {};
+    const next = {
+      start: start === null ? (current.start || "") : start,
+      end: end === null ? (current.end || "") : end,
+    };
     const res = await api("settings", {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ anchors: { [source]: value || null } }),
+      body: JSON.stringify({ anchors: { [source]: next.start ? next : null } }),
     });
     // Dates are baked into each set at parse time, so saying "saved" without
     // saying "re-import" would leave the screen contradicting the setting.

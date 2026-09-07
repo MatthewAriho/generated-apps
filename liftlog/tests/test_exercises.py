@@ -192,3 +192,71 @@ def test_a_backwards_date_a_year_bump_cannot_fix_is_left_as_written():
     fixed, note = resolved["2020.01.01 Block B"]
     assert fixed == date(2020, 1, 1)
     assert note is None
+
+
+# ── shared exercise-name columns ────────────────────────────────────────────
+
+def _es_grid(week2_name_col_values):
+    """Two week blocks; names live only in week 1's column (the ES shape)."""
+    header = ["Type", "Exercise", "Load Used", "Sets", "Reps",
+              "Type2", "Filler", "Load Used", "Sets", "Reps"]
+    rows = [header]
+    for i, w2name in enumerate(week2_name_col_values):
+        rows.append(["Knee", f"Comp. Squats", 200 + i, 1, 5,
+                     None, w2name, 300 + i, 1, 5])
+    return rows
+
+
+def test_week_two_borrows_names_when_its_own_column_is_blank():
+    """The ES workbook writes exercise names once and lets them apply across.
+
+    Root cause: weeks 2+ found no name, so every row was skipped and three
+    quarters of that workbook vanished — silently, with the loads all present
+    but orphaned.
+    """
+    from core.discovery import Layout, WeekBlock
+    from core.parser import parse_week
+    grid = _es_grid([None, None, None, None])
+    layout = Layout(header_row=0, weeks=[
+        WeekBlock(index=1, first_col=0, columns={"exercise": 1, "actual_weight": 2,
+                                                 "sets": 3, "reps": 4}),
+        WeekBlock(index=2, first_col=5, columns={"exercise": 6, "actual_weight": 7,
+                                                 "sets": 8, "reps": 9}),
+    ])
+    report = parse_week(grid, layout, layout.weeks[1], "Block 1")
+    assert len(report.sets) == 4
+    assert {s.exercise for s in report.sets} == {"Comp. Squats"}
+
+
+def test_a_stress_column_full_of_numbers_does_not_count_as_names():
+    """A tab with an extra metrics column shifts week 2's inherited offset onto
+    "Total Stress" — numbers, plus a repeated header echo. One stray text cell
+    used to make that column look real and disable the fallback."""
+    from core.discovery import Layout, WeekBlock
+    from core.parser import parse_week
+    grid = _es_grid([0.4, 0.5, "Total Stress", 0.6])
+    layout = Layout(header_row=0, weeks=[
+        WeekBlock(index=1, first_col=0, columns={"exercise": 1, "actual_weight": 2,
+                                                 "sets": 3, "reps": 4}),
+        WeekBlock(index=2, first_col=5, columns={"exercise": 6, "actual_weight": 7,
+                                                 "sets": 8, "reps": 9}),
+    ])
+    report = parse_week(grid, layout, layout.weeks[1], "Block 10")
+    assert len(report.sets) >= 3
+    assert {s.exercise for s in report.sets} == {"Comp. Squats"}
+
+
+def test_a_week_with_real_names_of_its_own_does_not_borrow():
+    """The Macrocycle repeats names per week; borrowing there dragged its
+    section headers into rows that legitimately carry a name down from above."""
+    from core.discovery import Layout, WeekBlock
+    from core.parser import parse_week
+    grid = _es_grid(["Comp. Bench", "Comp. Bench", "Comp. Bench", "Comp. Bench"])
+    layout = Layout(header_row=0, weeks=[
+        WeekBlock(index=1, first_col=0, columns={"exercise": 1, "actual_weight": 2,
+                                                 "sets": 3, "reps": 4}),
+        WeekBlock(index=2, first_col=5, columns={"exercise": 6, "actual_weight": 7,
+                                                 "sets": 8, "reps": 9}),
+    ])
+    report = parse_week(grid, layout, layout.weeks[1], "Meso I")
+    assert {s.exercise for s in report.sets} == {"Comp. Bench"}

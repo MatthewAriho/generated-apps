@@ -114,3 +114,5 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
 .card.flag.regressed { border-left: 3px solid #ef5350; }
 .card.flag.stagnant  { border-left: 3px solid #f0a868; }
 .pill.bad { background: rgba(239, 83, 80, .18); color: #ef5350; }
+.date-pair { display: flex; align-items: center; gap: 8px; }
+.date-pair input { flex: 1; min-width: 0; }

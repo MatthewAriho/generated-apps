@@ -37,3 +37,7 @@ bookworm/nginx/BUGS.md
 
 # Node
 guardrail/**/node_modules/
+
+# Parsed training data — runtime state, rebuilt by re-importing a workbook.
+liftlog/data/
+liftlog/backend/liftlog_sets.json

@@ -95,6 +95,13 @@ def _unit() -> str:
     return _meta.get("unit") or "lb"
 
 
+def _parse_day(raw: Any) -> Optional[date]:
+    try:
+        return date.fromisoformat(str(raw)) if raw else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _anchor_for(filename: str) -> Optional[date]:
     """User-supplied real start date for a workbook whose tabs carry no dates.
 
@@ -102,14 +109,23 @@ def _anchor_for(filename: str) -> Optional[date]:
     block overview — so without this its blocks were laid out from an arbitrary
     epoch, decades away from the dated Macrocycle data.
     """
+    return _span_for(filename)[0]
+
+
+def _span_for(filename: str) -> tuple:
+    """(start, end) for an undated workbook. Either may be None.
+
+    Stored as either a bare date string (start only, the original shape) or an
+    object with start/end, so existing settings keep working.
+    """
     raw = (_meta.get("anchors") or {}).get(filename)
-    try:
-        return date.fromisoformat(raw) if raw else None
-    except (TypeError, ValueError):
-        return None
+    if isinstance(raw, dict):
+        return _parse_day(raw.get("start")), _parse_day(raw.get("end"))
+    return _parse_day(raw), None
 
 
-def _relayout_estimated_dates(filename: str, anchor: date) -> None:
+def _relayout_estimated_dates(filename: str, anchor: Optional[date],
+                              end: Optional[date] = None) -> None:
     """Re-space a workbook's undated blocks using their real week counts.
 
     Parsing can only guess a fixed stride per block, because it sees one tab at
@@ -135,17 +151,38 @@ def _relayout_estimated_dates(filename: str, anchor: date) -> None:
         # numbered ones, rather than being dropped or sorted alphabetically.
         return (0, n) if n else (1, 0)
 
-    cursor = anchor - timedelta(days=anchor.weekday())   # align to Monday
-    for name in sorted(blocks, key=order_key):
+    order = sorted(blocks, key=order_key)
+    lengths = []
+    for name in order:
+        weeks = [s.week or 1 for s in blocks[name]]
+        lengths.append(max(weeks) - min(weeks) + 1)
+    trained = sum(lengths)
+
+    # Weeks within a block are known exactly (they're numbered). The time
+    # BETWEEN blocks isn't recorded anywhere — deloads, meets, injuries, time
+    # off. Given an end date, spread that unrecorded slack evenly across the
+    # gaps so the workbook covers the span the user says it covers, instead of
+    # bunching every block against the start and finishing months early.
+    gap = 0.0
+    if end and len(order) > 1:
+        span_weeks = round((end - anchor).days / 7)
+        slack = span_weeks - trained
+        if slack > 0:
+            gap = slack / (len(order) - 1)
+
+    cursor_start = anchor - timedelta(days=anchor.weekday())   # align to Monday
+    offset = 0.0
+    for i, name in enumerate(order):
+        block_start = cursor_start + timedelta(weeks=round(offset))
         entries = blocks[name]
-        weeks = [s.week or 1 for s in entries]
-        first_week = min(weeks)
+        first_week = min(s.week or 1 for s in entries)
         for s in entries:
-            offset_weeks = (s.week or 1) - first_week
-            s.date = cursor + timedelta(weeks=offset_weeks, days=s.date.weekday())
-        cursor += timedelta(weeks=(max(weeks) - first_week + 1))
-    log.info("dates: re-laid %d undated sets across %d blocks from %s",
-             len(mine), len(blocks), anchor.isoformat())
+            s.date = block_start + timedelta(
+                weeks=(s.week or 1) - first_week, days=s.date.weekday())
+        offset += lengths[i] + gap
+    log.info("dates: re-laid %d undated sets across %d blocks from %s "
+             "(%d training weeks, %.1f week gap between blocks)",
+             len(mine), len(blocks), anchor.isoformat(), trained, gap)
 
 
 def _apply_aliases() -> None:
@@ -298,7 +335,8 @@ def _run_import(job_id: str, filename: str, payload: bytes, replace: bool) -> No
             _job_update(job_id, sets_so_far=imported)
         wb.close()
 
-        _relayout_estimated_dates(filename, _anchor_for(filename))
+        _start, _end = _span_for(filename)
+        _relayout_estimated_dates(filename, _start, _end)
         _apply_aliases()
 
         if filename not in _meta["sources"]:
@@ -407,7 +445,11 @@ def summary():
         "sheet_1rm_samples": len(samples),
         "formulae": sorted(FORMULAE) + [RPE_FORMULA],
         "unit": _unit(),
-        "anchors": _meta.get("anchors", {}),
+        "anchors": {src: {"start": (_span_for(src)[0].isoformat()
+                                    if _span_for(src)[0] else ""),
+                          "end": (_span_for(src)[1].isoformat()
+                                  if _span_for(src)[1] else "")}
+                    for src in _meta.get("sources", [])},
         "primary_lifts": [n for n in PRIMARY_LIFTS if n in exercises],
         "estimated_dates": sum(1 for s in _sets if s.date_is_estimated),
     }
@@ -532,9 +574,14 @@ def mesocycle_detail(name: str):
 
 @app.get("/api/settings")
 def get_settings():
+    spans = {}
+    for src in _meta.get("sources", []):
+        start, end = _span_for(src)
+        spans[src] = {"start": start.isoformat() if start else "",
+                      "end": end.isoformat() if end else ""}
     return {
         "unit": _unit(),
-        "anchors": _meta.get("anchors", {}),
+        "anchors": spans,
         "sources": _meta.get("sources", []),
         "units_available": ["lb", "kg"],
     }
@@ -561,20 +608,35 @@ def put_settings(payload: Dict[str, Any]):
         if not isinstance(anchors, dict):
             raise HTTPException(400, "anchors must be an object of filename -> date")
         for name, value in anchors.items():
-            if value in (None, ""):
+            if value in (None, "", {}):
                 _meta.setdefault("anchors", {}).pop(name, None)
                 continue
-            try:
-                date.fromisoformat(str(value))
-            except ValueError:
-                raise HTTPException(400, f"anchors[{name}] is not a YYYY-MM-DD date")
-            _meta.setdefault("anchors", {})[name] = str(value)
+            if isinstance(value, dict):
+                start_s, end_s = value.get("start") or "", value.get("end") or ""
+            else:
+                start_s, end_s = str(value), ""
+            for field_name, raw in (("start", start_s), ("end", end_s)):
+                if raw and _parse_day(raw) is None:
+                    raise HTTPException(
+                        400, f"anchors[{name}].{field_name} is not a YYYY-MM-DD date")
+            if not start_s:
+                _meta.setdefault("anchors", {}).pop(name, None)
+                continue
+            start_d, end_d = _parse_day(start_s), _parse_day(end_s)
+            if start_d and end_d and end_d < start_d:
+                raise HTTPException(
+                    400, f"anchors[{name}]: end date is before the start date")
+            _meta.setdefault("anchors", {})[name] = {"start": start_s, "end": end_s}
         changed.append("anchors")
 
     save()
     needs_reimport = "anchors" in changed and bool(_sets)
     return {"status": "ok", "changed": changed, "unit": _unit(),
-            "anchors": _meta.get("anchors", {}),
+            "anchors": {src: {"start": (_span_for(src)[0].isoformat()
+                                    if _span_for(src)[0] else ""),
+                          "end": (_span_for(src)[1].isoformat()
+                                  if _span_for(src)[1] else "")}
+                    for src in _meta.get("sources", [])},
             "reimport_required": needs_reimport}
 
 

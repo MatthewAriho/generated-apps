@@ -273,12 +273,26 @@ def parse_week(
         layout.weeks[0].columns.get("exercise") if layout.weeks else None
     )
     if shared_name_col is not None and shared_name_col != name_col:
-        has_own_names = any(
-            _cell(grid[r], name_col) is not None
-            and str(_cell(grid[r], name_col)).strip()
-            for r in range(layout.header_row + 1, len(grid))
-        )
-        if has_own_names:
+        # Count PLAUSIBLE names, not merely non-blank cells. Later week blocks
+        # inherit the first week's column offsets, so on a tab with an extra
+        # metrics column that offset lands on "Total Stress" — mostly numbers
+        # like 0.4, plus a repeated header echo. Any single text cell used to
+        # make the column look real, which disabled the fallback and silently
+        # dropped weeks 2-5 of four ES blocks.
+        def _plausible_names(col: Optional[int]) -> int:
+            if col is None:
+                return 0
+            n = 0
+            for r in range(layout.header_row + 1, len(grid)):
+                v = _cell(grid[r], col)
+                if v is None:
+                    continue
+                text = str(v).strip()
+                if text and not _looks_numeric(text) and not is_non_data_row(text):
+                    n += 1
+            return n
+
+        if _plausible_names(name_col) >= max(3, _plausible_names(shared_name_col) // 4):
             shared_name_col = None
 
     current_exercise: Optional[str] = None
@@ -288,8 +302,12 @@ def parse_week(
     for r in range(layout.header_row + 1, len(grid)):
         row = grid[r]
         first = _cell(row, name_col)
-        if (first is None or not str(first).strip()) and shared_name_col is not None \
-                and shared_name_col != name_col:
+        # Blank OR numeric both mean "no name here": when a tab carries an extra
+        # metrics column, this week's inherited offset lands on a stress score
+        # (0.4, 0.5) rather than an exercise, and a number is never a lift name.
+        if shared_name_col is not None and shared_name_col != name_col and (
+            first is None or not str(first).strip() or _looks_numeric(first)
+        ):
             first = _cell(row, shared_name_col)
         text = "" if first is None else str(first).strip()
 
