@@ -136,3 +136,42 @@ def test_rejects_non_xlsx_before_starting_a_job(client):
 
 def test_unknown_job_id_is_404(client):
     assert client.get("/api/import/nope").status_code == 404
+
+
+def test_data_from_before_the_unit_fix_is_flagged_not_served_silently(client, tmp_path, monkeypatch):
+    """A store written before loads were read as pounds must announce itself.
+
+    Root cause: the old parser recorded pounds as kilograms. The app now
+    converts for display, so serving that data unchanged shows a 242 lb bench as
+    533 lb — plausible-looking and completely wrong. Wrong-but-believable is
+    worse than visibly absent, so the summary carries a flag the UI shows as a
+    "re-import needed" banner.
+    """
+    import json
+    from datetime import date as _date
+
+    store = tmp_path / "old.json"
+    store.write_text(json.dumps({
+        "meta": {"sources": ["old.xlsx"], "imported_at": "2026-01-01"},   # no schema
+        "sets": [{"exercise": "Competition Bench", "date": "2026-01-01",
+                  "weight": 242.0, "reps": 3, "unit": "kg", "rpe": None,
+                  "provided_1rm": None, "mesocycle": "M", "week": 1,
+                  "date_is_estimated": False, "is_warmup": False, "notes": None,
+                  "source_sheet": "old.xlsx", "source_tab": "t", "source_row": 1,
+                  "set_id": "x", "attachments": []}],
+    }))
+    monkeypatch.setattr(main, "STORE", str(store))
+    main.load()
+    assert main.summary()["stale_import"] is True
+
+    # Re-importing (which calls save) clears it.
+    main.save()
+    main.load()
+    assert main.summary()["stale_import"] is False
+
+
+def test_a_current_store_is_not_flagged(client):
+    r = client.post("/api/import",
+                    files={"file": ("book.xlsx", _workbook(), "application/octet-stream")})
+    _wait(client, r.json()["job_id"])
+    assert client.get("/api/summary").json()["stale_import"] is False

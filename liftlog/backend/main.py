@@ -72,7 +72,16 @@ def _from_dict(d: Dict[str, Any]) -> WorkSet:
     return WorkSet(**d)
 
 
+# Bumped when a change makes previously-parsed sets wrong rather than merely
+# out of date. Schema 2: loads are stored in the unit the sheet actually used.
+# Before it, pounds were recorded as kilos — and since the app now converts for
+# display, serving that data would show 242 lb as 533 lb rather than just
+# looking stale. Silently wrong is worse than visibly absent.
+STORE_SCHEMA = 2
+
+
 def save() -> None:
+    _meta["schema"] = STORE_SCHEMA
     with open(STORE, "w", encoding="utf-8") as fh:
         json.dump({"meta": _meta, "sets": [_to_dict(s) for s in _sets]}, fh)
 
@@ -84,6 +93,12 @@ def load() -> None:
             raw = json.load(fh)
         _sets = [_from_dict(d) for d in raw.get("sets", [])]
         _meta = raw.get("meta", _meta)
+        if _sets and _meta.get("schema", 1) < STORE_SCHEMA:
+            log.warning(
+                "store was written by an older version (schema %s): loads were "
+                "recorded as kg when the sheets are lb, so every weight would "
+                "read ~2.2x too high. Re-import your workbooks.",
+                _meta.get("schema", 1))
     except (OSError, ValueError, TypeError):
         # A corrupt store must not stop the app booting — an empty library is
         # recoverable by re-uploading; a crash loop isn't.
@@ -452,6 +467,7 @@ def summary():
                     for src in _meta.get("sources", [])},
         "primary_lifts": [n for n in PRIMARY_LIFTS if n in exercises],
         "estimated_dates": sum(1 for s in _sets if s.date_is_estimated),
+        "stale_import": bool(_sets and _meta.get("schema", 1) < STORE_SCHEMA),
     }
 
 

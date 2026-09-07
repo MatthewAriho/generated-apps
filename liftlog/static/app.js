@@ -71,7 +71,19 @@ function render() {
 
 function renderLibrary(p) {
   const s = state.summary;
-  let html = `<div class="card">
+  let html = "";
+  // Data parsed before the unit fix records pounds as kilos, so it would now
+  // display ~2.2x too high. Say so on the screen rather than quietly serving
+  // wrong numbers that look plausible.
+  if (s.stale_import) {
+    html += `<div class="card stale">
+      <b>Re-import needed</b>
+      <div class="muted">This library was parsed by an older version that read
+      your pounds as kilograms, so every weight here reads about 2.2× too high.
+      Go to Import and upload your workbooks again.</div>
+    </div>`;
+  }
+  html += `<div class="card">
     <div class="row"><span class="muted">Sets</span><span class="big">${s.sets}</span></div>
     <div class="row"><span class="muted">Exercises</span><span>${s.exercises}</span></div>
     <div class="row"><span class="muted">Mesocycles</span><span>${s.mesocycles.length}</span></div>

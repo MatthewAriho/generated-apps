@@ -116,3 +116,4 @@ button.action.primary { background: var(--accent); border-color: var(--accent); 
 .pill.bad { background: rgba(239, 83, 80, .18); color: #ef5350; }
 .date-pair { display: flex; align-items: center; gap: 8px; }
 .date-pair input { flex: 1; min-width: 0; }
+.card.stale { border: 1px solid rgba(239, 83, 80, .5); background: rgba(239, 83, 80, .08); }
