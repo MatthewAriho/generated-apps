@@ -12,7 +12,7 @@
 // Now: code and markup are network-first (fresh whenever online, cached copy
 // when not), and only static assets that change name when they change content
 // are cache-first.
-const CACHE_VERSION = "cinequeue-v10";
+const CACHE_VERSION = "cinequeue-v11";
 
 // Only genuinely static assets are pre-cached. The shell and code are fetched
 // fresh, so they can't be served stale after a deploy.
@@ -98,4 +98,12 @@ self.addEventListener("fetch", (e) => {
         })
     )
   );
+});
+
+// Escape hatch for a worker that has gone stale. The Settings screen posts this
+// before unregistering, so a wedged cache can be cleared from inside the app
+// rather than by clearing browser data.
+self.addEventListener("message", (e) => {
+  if (e.data !== "clear-cache") return;
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
 });

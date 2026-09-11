@@ -430,6 +430,24 @@ def clear_data():
 
 # ── reading ─────────────────────────────────────────────────────────────────
 
+@app.get("/api/build")
+def build():
+    """Identify the running frontend build.
+
+    Taken from app.js's mtime rather than a hand-maintained constant: a version
+    someone must remember to bump is wrong exactly when it matters. Lets "did my
+    deploy land?" be answered by looking instead of inferred from behaviour.
+    """
+    stamp, mtime = "unknown", None
+    try:
+        path = os.path.join(STATIC_DIR, "app.js")
+        mtime = os.path.getmtime(path)
+        stamp = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        pass
+    return {"build": stamp, "mtime": int(mtime) if mtime else None}
+
+
 @app.get("/api/health")
 def health():
     return {"status": "ok", "sets": len(_sets)}

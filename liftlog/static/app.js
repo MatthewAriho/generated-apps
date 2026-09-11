@@ -270,6 +270,17 @@ function renderImport(p) {
                    onchange="setAnchor('${q}', null, this.value)">
           </div>
         </div>`; }).join("")}
+      <div class="field">
+        <label>App build</label>
+        <div class="row">
+          <span class="muted" id="app-build">…</span>
+          <button class="action" style="width:auto;padding:.45rem .9rem"
+                  id="force-update-btn" onclick="forceUpdate()">Force update</button>
+        </div>
+      </div>
+      <div class="muted" style="margin-bottom:.8rem">If the app looks stale after a
+        deploy, force an update — that clears any cached copy and reloads from the
+        server.</div>
       <div class="muted">Some workbooks record no dates at all — the ES file has
         none in any cell, tab name or overview. Give the real start and end and
         the blocks are laid out across that span: weeks inside a block are
@@ -283,6 +294,7 @@ function renderImport(p) {
       <button class="action" style="margin-top:.6rem" onclick="clearData()">Clear all data</button>
     </div>` : ""}
     <div id="import-result"></div>`;
+  showBuild();
 }
 
 // Upload with real progress. fetch() cannot report upload progress at all, so
@@ -578,3 +590,40 @@ window.showGroup = function (g) {
   }
   render();
 };
+
+
+// ── Force update ───────────────────────────────────────────────────────────
+//
+// Cached frontend code outliving a deploy has caused several "bugs" that were
+// really a stale app.js talking to a newer API. This is the escape hatch.
+window.forceUpdate = async function () {
+  const btn = document.getElementById("force-update-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
+  try {
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+    if (navigator.serviceWorker) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    // A plain reload can still be answered from the HTTP cache; a one-shot
+    // query parameter guarantees the next document comes from the server.
+    const url = new URL(window.location.href);
+    url.searchParams.set("fresh", Date.now().toString());
+    window.location.replace(url.toString());
+  } catch (e) {
+    toast(`Update failed: ${e.message}`);
+    if (btn) { btn.disabled = false; btn.textContent = "Force update"; }
+  }
+};
+
+async function showBuild() {
+  const el = document.getElementById("app-build");
+  if (!el) return;
+  try {
+    const info = await api("build");
+    el.textContent = info.build || "unknown";
+  } catch (_) { el.textContent = "unknown"; }
+}

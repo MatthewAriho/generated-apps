@@ -991,6 +991,17 @@ async function loadSettings() {
   </div>`;
   html += `<button class="btn btn-outline btn-block mt-8" onclick="refreshServices()">Refresh All</button>`;
 
+  // App update. A service worker that has gone cache-first on the shell can
+  // outlive several deploys, and there is no way out of that from the page —
+  // the cached HTML never runs the newer registration code that would fix it.
+  // So: an explicit escape hatch, same as Bookworm's.
+  html += h("div", "section-title", "App");
+  html += `<div class="muted" style="padding:0 2px 6px;font-size:11px">
+    Running version <span id="app-build">…</span>. If the app looks stale after a
+    deploy, force an update — this clears the cached copy and reloads.</div>`;
+  html += `<button class="btn btn-outline btn-block" id="force-update-btn"
+                   onclick="forceUpdate()">Force Update</button>`;
+
   // Server logs toggle
   html += `<button class="btn btn-outline btn-block mt-8" onclick="toggleDebugConsole()">Server Logs</button>`;
   html += `<div id="debug-console" class="debug-console" style="display:none">
@@ -1014,6 +1025,7 @@ async function loadSettings() {
 
   panel.innerHTML = html;
   tabLoaded.settings = true;
+  showBuild();
 
   // Populate from localStorage
   const local = getLocalSettings();
@@ -1181,3 +1193,47 @@ function showInstallBanner() {
 
 // ── Init ────────────────────────────────────────────────────────────────────
 loadTab("watch");
+
+// ── Force update ───────────────────────────────────────────────────────────
+//
+// A service worker caching the shell cache-first survives redeploys: the page
+// that loads is the cached one, so any fix shipped inside it never executes.
+// Clearing CacheStorage AND unregistering the worker is the only reliable way
+// out from inside the app.
+window.forceUpdate = async function () {
+  const btn = document.getElementById("force-update-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
+  try {
+    if (navigator.serviceWorker?.controller) {
+      navigator.serviceWorker.controller.postMessage("clear-cache");
+    }
+    // Clear directly too, in case the worker is wedged and never replies.
+    const keys = await caches.keys();
+    await Promise.all(keys.map((k) => caches.delete(k)));
+
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.map((r) => r.unregister()));
+
+    // A plain reload can still be answered from the HTTP cache. A one-shot
+    // cache-busting query guarantees the next document comes from the server.
+    const url = new URL(window.location.href);
+    url.searchParams.set("fresh", Date.now().toString());
+    window.location.replace(url.toString());
+  } catch (e) {
+    toast(`Update failed: ${e.message}`);
+    if (btn) { btn.disabled = false; btn.textContent = "Force Update"; }
+  }
+};
+
+// Show which build is loaded, so "did my deploy land?" is answerable without
+// guessing from behaviour.
+async function showBuild() {
+  const el = document.getElementById("app-build");
+  if (!el) return;
+  try {
+    const info = await api("build");
+    el.textContent = info.build || "unknown";
+  } catch (_) {
+    el.textContent = "unknown";
+  }
+}

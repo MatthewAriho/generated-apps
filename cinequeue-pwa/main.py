@@ -157,6 +157,42 @@ def healthz():
     return {"status": "ok", "timestamp": datetime.now().isoformat()}
 
 
+@_app.get("/api/build")
+def build():
+    """Identify the running frontend build.
+
+    Derived from the mtime of app.js rather than a hand-maintained constant,
+    because a version someone has to remember to bump is a version that will be
+    wrong exactly when it matters. This makes "did my deploy actually land?"
+    answerable by looking, instead of inferring it from app behaviour.
+    """
+    stamp, detail = "unknown", None
+    try:
+        path = os.path.join(DATA_DIR, "static", "app.js")
+        mtime = os.path.getmtime(path)
+        stamp = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
+        detail = int(mtime)
+    except OSError:
+        pass
+    return {"build": stamp, "mtime": detail}
+
+
+@_app.middleware("http")
+async def revalidate_frontend(request, call_next):
+    """Force the browser to check whether the app code changed.
+
+    `no-cache` means revalidate, not "never store": an unchanged file comes back
+    304, so this costs one conditional request per asset. Without it a cached
+    app.js can outlive a deploy and talk to an API it no longer matches.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    if path.endswith((".js", ".css", ".html")) or path.rstrip("/").endswith("/cinequeue") \
+            or path in ("/", "/cinequeue/"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
+
+
 # ── Logs ─────────────────────────────────────────────────────────────────────
 @_app.get("/api/logs")
 def get_logs(limit: int = 100):
