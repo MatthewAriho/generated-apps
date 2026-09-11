@@ -70,7 +70,44 @@ class RadarrClient:
         records = result.get('records', result) if isinstance(result, dict) else result
         return records if isinstance(records, list) else []
 
+    def full_queue(self, page_size=200):
+        """The whole download queue, with each movie record attached.
+
+        Distinct from queue(): that exists to poll one movie CineQueue itself
+        queued. This is everything Radarr is working on, including downloads
+        started from Radarr directly or by a list import — which is what the
+        Downloads screen monitors.
+        """
+        result = self._req('GET', '/api/v3/queue', {
+            'pageSize': page_size, 'includeMovie': 'true',
+            'includeUnknownMovieItems': 'true',
+        })
+        records = result.get('records', result) if isinstance(result, dict) else result
+        return records if isinstance(records, list) else []
+
+    def history(self, page_size=100, page=1, event_type=None):
+        """Recent history: grabs, imports, failures.
+
+        The queue only holds ACTIVE work — a finished download leaves it within
+        minutes. Completed items therefore have to come from history, or the
+        screen could only ever show things still in flight.
+        """
+        params = {'pageSize': page_size, 'page': page,
+                  'sortKey': 'date', 'sortDirection': 'descending'}
+        if event_type:
+            params['eventType'] = event_type
+        result = self._req('GET', '/api/v3/history', params)
+        records = result.get('records', result) if isinstance(result, dict) else result
+        return records if isinstance(records, list) else []
+
     def command(self, name, **kwargs):
         """Trigger a Radarr command (e.g. MovieSearch, RescanMovie)."""
         body = {'name': name, **kwargs}
         return self._req('POST', '/api/v3/command', body=body)
+
+    def queue_delete(self, queue_id, remove_from_client=True, blocklist=False):
+        """Drop an item from the queue, optionally blocklisting the release."""
+        return self._req('DELETE', f'/api/v3/queue/{queue_id}', {
+            'removeFromClient': str(bool(remove_from_client)).lower(),
+            'blocklist': str(bool(blocklist)).lower(),
+        })

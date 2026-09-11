@@ -28,6 +28,9 @@ from core.friends import (
     DEFAULT_MAX_WATCHLIST_PAGES, DEFAULT_TTL_HOURS,
 )
 from core.synology_client import SynologyClient, nas_ip_from_plex_url
+from core.radarr_activity import (
+    build_activity, filter_activity, sort_activity, summarise,
+)
 from core.radarr_client import RadarrClient
 from core.qbit_client import QBitClient
 from core.download_queue import DownloadQueue, get_queue
@@ -756,6 +759,87 @@ def poll_downloads(background_tasks: BackgroundTasks):
     """Poll Radarr + qBittorrent for progress on active downloads."""
     background_tasks.add_task(DownloadQueue.poll_progress)
     return {"status": "polling"}
+
+
+@_app.get("/api/radarr/activity")
+def radarr_activity(
+    status: str = "all",
+    since_days: float | None = None,
+    protocol: str = "all",
+    quality: str = "all",
+    q: str = "",
+    sort: str = "added",
+    order: str = "desc",
+    history_size: int = 150,
+):
+    """Everything Radarr is downloading or has recently finished.
+
+    Covers downloads started anywhere — Radarr directly, a list import, or
+    CineQueue — not just the ones this app queued. Queue and history are merged
+    because neither alone answers "what's running and what landed": the queue
+    drops an item minutes after it imports, and history has no progress.
+
+    Counts are computed BEFORE filtering so the filter chips can show what
+    selecting them would find, rather than always agreeing with the current
+    filter.
+    """
+    url = Settings.get("radarr_url", "")
+    key = Settings.get("radarr_api_key", "")
+    if not url or not key:
+        return {"configured": False, "items": [], "counts": {}, "qualities": [],
+                "protocols": [], "error": "Radarr URL and API key are not set in Settings."}
+
+    client = RadarrClient(url, key)
+    errors = []
+    try:
+        queue_records = client.full_queue()
+    except Exception as e:  # noqa: BLE001 — surfaced, not raised: history may still work
+        queue_records, _ = [], errors.append(f"queue: {e}")
+    try:
+        history_records = client.history(page_size=history_size)
+    except Exception as e:  # noqa: BLE001
+        history_records, _ = [], errors.append(f"history: {e}")
+
+    if errors and not queue_records and not history_records:
+        return {"configured": True, "items": [], "counts": {}, "qualities": [],
+                "protocols": [], "error": "; ".join(errors)}
+
+    items = build_activity(queue_records, history_records)
+    facets = summarise(items)
+
+    filtered = filter_activity(items, status=status, since_days=since_days,
+                               protocol=protocol, quality=quality, search=q)
+    filtered = sort_activity(filtered, sort=sort, order=order)
+
+    return {
+        "configured": True,
+        "items": filtered,
+        "total": len(items),
+        "shown": len(filtered),
+        "counts": facets["counts"],
+        "qualities": facets["qualities"],
+        "protocols": facets["protocols"],
+        "error": "; ".join(errors) if errors else None,
+    }
+
+
+@_app.delete("/api/radarr/activity/{queue_id}")
+def radarr_remove(queue_id: int, blocklist: bool = False):
+    """Drop a stuck or unwanted item from Radarr's queue.
+
+    blocklist=true also tells Radarr not to grab that release again, which is
+    the useful action when a download is stuck on a bad release rather than a
+    configuration problem.
+    """
+    url = Settings.get("radarr_url", "")
+    key = Settings.get("radarr_api_key", "")
+    if not url or not key:
+        raise HTTPException(status_code=400, detail="Radarr is not configured")
+    try:
+        RadarrClient(url, key).queue_delete(queue_id, blocklist=blocklist)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Radarr refused: {e}")
+    return {"ok": True}
 
 
 # ── Services (Synology NAS) ─────────────────────────────────────────────────

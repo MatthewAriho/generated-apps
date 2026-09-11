@@ -828,13 +828,57 @@ const DL_STATUS_LABEL = {
 
 let dlPollTimer = null;
 
+// ── Downloads tab — Radarr activity ────────────────────────────────────────
+//
+// Monitors everything Radarr is doing, not only what CineQueue queued. Radarr
+// splits this across two endpoints (queue = active, history = finished) and the
+// backend merges them; see core/radarr_activity.py.
+
+const DL_STATUS_META = {
+  downloading: { label: "Downloading", cls: "text-blue" },
+  queued:      { label: "Queued",      cls: "text-sub" },
+  importing:   { label: "Importing",   cls: "text-gold" },
+  stuck:       { label: "Needs attention", cls: "text-red" },
+  completed:   { label: "Completed",   cls: "text-green" },
+  failed:      { label: "Failed",      cls: "text-red" },
+};
+
+const DL_FILTER_TABS = [
+  ["active", "In progress"], ["problem", "Needs attention"],
+  ["completed", "Completed"], ["all", "All"],
+];
+
+const DL_DATE_RANGES = [
+  ["", "Any time"], ["1", "Last 24h"], ["7", "Last 7 days"],
+  ["30", "Last 30 days"], ["90", "Last 3 months"],
+];
+
+const DL_SORTS = [
+  ["added", "Date added"], ["title", "Title"], ["progress", "Progress"],
+  ["size", "Size"], ["status", "Status"],
+];
+
+let dlFilter = { status: "active", since: "", protocol: "all", quality: "all",
+                 q: "", sort: "added", order: "desc" };
+let _dlFacets = { counts: {}, qualities: [], protocols: [] };
+
+function dlQuery() {
+  const p = new URLSearchParams({
+    status: dlFilter.status, protocol: dlFilter.protocol,
+    quality: dlFilter.quality, sort: dlFilter.sort, order: dlFilter.order,
+  });
+  if (dlFilter.since) p.set("since_days", dlFilter.since);
+  if (dlFilter.q.trim()) p.set("q", dlFilter.q.trim());
+  return p.toString();
+}
+
 async function loadDownloads() {
   const panel = document.getElementById("panel-downloads");
   panel.innerHTML = `<div class="empty-state">Loading...</div>`;
-
   try {
-    const data = await api("downloads");
-    renderDownloads(data.queue);
+    const data = await api(`radarr/activity?${dlQuery()}`);
+    _dlFacets = data;
+    renderDownloads(data);
     tabLoaded.downloads = true;
     if (dlPollTimer) clearInterval(dlPollTimer);
     dlPollTimer = setInterval(pollAndRefreshDl, 30000);
@@ -843,46 +887,155 @@ async function loadDownloads() {
   }
 }
 
-function renderDownloads(queue) {
-  const panel = document.getElementById("panel-downloads");
-  let html = "";
+function bytes(n) {
+  if (!n) return "";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = Number(n);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${u[i]}`;
+}
 
-  if (!queue.length) {
-    html += h("div", "empty-state", "No downloads queued.<br>Queue movies from Suggest or tap a movie card.");
+function relDate(iso) {
+  if (!iso) return "";
+  const then = new Date(iso), now = new Date();
+  const mins = Math.round((now - then) / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  if (days < 30) return `${days}d ago`;
+  return then.toISOString().slice(0, 10);
+}
+
+function renderDownloads(data) {
+  const panel = document.getElementById("panel-downloads");
+
+  if (data.configured === false) {
+    panel.innerHTML = h("div", "empty-state",
+      "Radarr isn't configured.<br>Add its URL and API key in Settings.");
+    return;
+  }
+
+  const counts = data.counts || {};
+  let html = `<div class="dl-filters">`;
+
+  // Status tabs carry counts computed BEFORE filtering, so they say what
+  // choosing them would find rather than echoing the current selection.
+  html += `<div class="filter-row">`;
+  for (const [key, label] of DL_FILTER_TABS) {
+    const n = counts[key];
+    html += `<button class="chip${dlFilter.status === key ? " active" : ""}"
+                     onclick="setDlFilter('status','${key}')">${label}${
+                     n != null ? ` <span class="chip-count">${n}</span>` : ""}</button>`;
+  }
+  html += `</div>`;
+
+  html += `<div class="filter-row">
+    <select class="dl-select" onchange="setDlFilter('since',this.value)">
+      ${DL_DATE_RANGES.map(([v, l]) =>
+        `<option value="${v}"${dlFilter.since === v ? " selected" : ""}>${l}</option>`).join("")}
+    </select>
+    <select class="dl-select" onchange="setDlFilter('sort',this.value)">
+      ${DL_SORTS.map(([v, l]) =>
+        `<option value="${v}"${dlFilter.sort === v ? " selected" : ""}>${l}</option>`).join("")}
+    </select>
+    <button class="chip" onclick="toggleDlOrder()" title="Reverse order">
+      ${dlFilter.order === "desc" ? "\u2193" : "\u2191"}</button>
+  </div>`;
+
+  if ((data.qualities || []).length > 1 || (data.protocols || []).length > 1) {
+    html += `<div class="filter-row">`;
+    if ((data.protocols || []).length > 1) {
+      html += `<select class="dl-select" onchange="setDlFilter('protocol',this.value)">
+        <option value="all">Any source</option>
+        ${data.protocols.map(p =>
+          `<option value="${esc(p)}"${dlFilter.protocol === p ? " selected" : ""}>${esc(p)}</option>`).join("")}
+      </select>`;
+    }
+    if ((data.qualities || []).length > 1) {
+      html += `<select class="dl-select" onchange="setDlFilter('quality',this.value)">
+        <option value="all">Any quality</option>
+        ${data.qualities.map(qq =>
+          `<option value="${esc(qq)}"${dlFilter.quality === qq ? " selected" : ""}>${esc(qq)}</option>`).join("")}
+      </select>`;
+    }
+    html += `</div>`;
+  }
+
+  html += `<input class="dl-search" type="search" placeholder="Filter by title…"
+                  value="${esc(dlFilter.q)}" oninput="onDlSearch(this.value)">`;
+  html += `</div>`;
+
+  if (data.error) {
+    html += `<div class="dl-warn">${esc(data.error)}</div>`;
+  }
+
+  const items = data.items || [];
+  if (!items.length) {
+    html += h("div", "empty-state",
+      dlFilter.status === "active"
+        ? "Nothing downloading right now.<br>Try “All” or a wider date range."
+        : "No downloads match those filters.");
     panel.innerHTML = html;
     return;
   }
 
-  html += `<div class="dl-list">`;
-  for (const e of queue) {
-    const src = e.poster_url ? `${API}/poster?url=${encodeURIComponent(e.poster_url)}` : "";
-    const imgTag = src ? `<img class="dl-poster" src="${src}">` : `<div class="dl-poster"></div>`;
-    const statusCls = DL_STATUS_COLOR[e.status] || "text-sub";
-    const statusLbl = DL_STATUS_LABEL[e.status] || e.status;
-    const pct = Math.round((e.progress || 0) * 100);
-    const errMsg = e.error ? `<div style="font-size:11px;color:var(--accent);margin-top:2px">${esc(e.error)}</div>` : "";
-    const progBar = e.status === "downloading"
-      ? `<div class="dl-progress"><div class="dl-progress-fill" style="width:${pct}%"></div></div>`
-      : "";
+  html += `<div class="dl-count muted">${data.shown} of ${data.total}</div><div class="dl-list">`;
+  for (const e of items) {
+    const meta = DL_STATUS_META[e.status] || { label: e.status, cls: "text-sub" };
+    const pct = Math.round(e.progress || 0);
+    const showBar = ["downloading", "importing", "stuck"].includes(e.status);
+    const facts = [
+      e.quality, bytes(e.size), e.protocol,
+      e.time_left && e.status === "downloading" ? `${e.time_left} left` : "",
+      e.indexer,
+    ].filter(Boolean);
 
-    html += `<div class="dl-entry">
-      ${imgTag}
+    html += `<div class="dl-entry dl-${e.status}">
       <div class="dl-info">
-        <div class="dl-title">${esc(e.title)}</div>
-        <div class="dl-status ${statusCls}">&bull; ${statusLbl}${pct > 0 && e.status === "downloading" ? ` (${pct}%)` : ""}</div>
-        ${errMsg}
-        ${progBar}
+        <div class="dl-title">${esc(e.title)}${e.year ? ` <span class="muted">${e.year}</span>` : ""}</div>
+        <div class="dl-status ${meta.cls}">&bull; ${meta.label}${
+          showBar && pct ? ` ${pct}%` : ""}<span class="muted"> · ${relDate(e.added)}</span></div>
+        <div class="dl-facts muted">${facts.map(esc).join(" · ")}</div>
+        ${e.messages && e.messages.length
+          ? `<div class="dl-msg">${e.messages.map(esc).join("<br>")}</div>` : ""}
+        ${showBar ? `<div class="dl-progress"><div class="dl-progress-fill" style="width:${pct}%"></div></div>` : ""}
       </div>
-      <button class="dl-remove" onclick="removeDl('${e.id}')" title="Remove">&times;</button>
+      ${e.queue_id != null
+        ? `<button class="dl-remove" onclick="removeRadarr(${e.queue_id},false)" title="Remove from queue">&times;</button>`
+        : ""}
     </div>`;
   }
   html += `</div>`;
   panel.innerHTML = html;
 }
 
-window.removeDl = async function (id) {
+window.setDlFilter = function (key, value) {
+  dlFilter[key] = value;
+  loadDownloads();
+};
+
+window.toggleDlOrder = function () {
+  dlFilter.order = dlFilter.order === "desc" ? "asc" : "desc";
+  loadDownloads();
+};
+
+let _dlSearchTimer = null;
+window.onDlSearch = function (value) {
+  dlFilter.q = value;
+  // Debounced: this refetches, and one request per keystroke would hammer
+  // Radarr over the funnel.
+  clearTimeout(_dlSearchTimer);
+  _dlSearchTimer = setTimeout(loadDownloads, 350);
+};
+
+window.removeRadarr = async function (queueId, blocklist) {
+  if (!confirm(blocklist
+    ? "Remove and blocklist this release so Radarr won't grab it again?"
+    : "Remove this item from Radarr's queue?")) return;
   try {
-    await api(`downloads/${id}`, { method: "DELETE" });
+    await api(`radarr/activity/${queueId}?blocklist=${blocklist}`, { method: "DELETE" });
     loadDownloads();
   } catch (e) {
     alert(e.message);
@@ -892,9 +1045,8 @@ window.removeDl = async function (id) {
 async function pollAndRefreshDl() {
   if (activeTab !== "downloads") return;
   try {
-    await api("downloads/poll", { method: "POST" });
-    const data = await api("downloads");
-    renderDownloads(data.queue);
+    const data = await api(`radarr/activity?${dlQuery()}`);
+    renderDownloads(data);
   } catch (_) {}
 }
 

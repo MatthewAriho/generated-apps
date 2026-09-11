@@ -802,3 +802,37 @@ html, body {
   opacity: 0.6;
   margin: 0.35rem 0 0.6rem;
 }
+
+/* ── Downloads: Radarr activity ── */
+.dl-filters { padding: 6px 0 4px; }
+.dl-select {
+  flex: 1; min-width: 0; background: var(--surface); color: var(--text);
+  border: 1px solid #3a3a4a; border-radius: 14px; padding: 6px 10px;
+  font-size: 12.5px;
+}
+.dl-search {
+  width: 100%; box-sizing: border-box; margin-top: 6px; background: var(--surface);
+  color: var(--text); border: 1px solid #3a3a4a; border-radius: 14px;
+  padding: 8px 12px; font-size: 13px;
+}
+.chip-count {
+  display: inline-block; min-width: 15px; padding: 0 4px; margin-left: 3px;
+  border-radius: 7px; background: rgba(255,255,255,.12); font-size: 10.5px;
+}
+.chip.active .chip-count { background: rgba(0,0,0,.25); }
+.dl-count { font-size: 11px; padding: 6px 2px 2px; }
+.dl-warn {
+  margin: 6px 0; padding: 8px 10px; border-radius: 8px; font-size: 12px;
+  background: rgba(239,83,80,.12); border: 1px solid rgba(239,83,80,.35);
+  color: #ef5350;
+}
+.dl-entry { display: flex; align-items: flex-start; gap: 10px; }
+.dl-facts { font-size: 11px; margin-top: 2px; }
+.dl-msg {
+  font-size: 11px; color: #f0a868; margin-top: 4px; line-height: 1.35;
+}
+/* A download that finished but never imported is the failure that looks like
+   success — it gets a visible edge so it can't be mistaken for progress. */
+.dl-entry.dl-stuck { border-left: 3px solid #ef5350; padding-left: 7px; }
+.dl-entry.dl-failed { border-left: 3px solid #ef5350; padding-left: 7px; opacity: .8; }
+.dl-entry.dl-completed { opacity: .72; }
