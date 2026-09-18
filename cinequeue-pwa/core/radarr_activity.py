@@ -171,7 +171,59 @@ def from_history(record):
     }
 
 
-def build_activity(queue_records, history_records):
+# CineQueue's own queue statuses -> ours. Everything before the bytes start
+# moving is "queued" from the user's point of view; the distinction between
+# searching and grabbing is an implementation detail of the pipeline.
+LOCAL_STATUS = {
+    "queued": "queued", "searching": "queued", "results_found": "queued",
+    "grabbing": "queued", "downloading": "downloading",
+    "complete": "completed", "failed": "failed", "no_results": "failed",
+}
+
+
+def from_local(entry):
+    """Normalise a CineQueue queue entry.
+
+    These are downloads THIS app started. They must appear even when Radarr is
+    unreachable — making the screen depend entirely on Radarr meant a queued
+    film disappeared the moment the arr stack was down, which looks like the
+    download was lost.
+    """
+    status = LOCAL_STATUS.get(entry.get("status"), "queued")
+    # The local queue stores progress as a 0-1 fraction; ours is a percentage.
+    progress = round(_num(entry.get("progress")) * 100, 1)
+    added = entry.get("added_at") or ""
+    at = parse_time(added.replace(" ", "T")) if added else None
+    error = entry.get("error") or ""
+    if entry.get("status") == "no_results" and not error:
+        error = "No releases found by Radarr."
+
+    return {
+        "id": f"l{entry.get('id')}",
+        "queue_id": None,
+        "local_id": entry.get("id"),
+        "download_id": "",
+        "title": entry.get("title") or "Unknown",
+        "year": entry.get("year"),
+        "movie_id": entry.get("radarr_id"),
+        "status": status,
+        "progress": progress,
+        "size": _num(entry.get("size_bytes")),
+        "size_left": 0.0,
+        "quality": "",
+        "protocol": "",
+        "indexer": "",
+        "download_client": "",
+        "time_left": "",
+        "eta": "",
+        "added": at.isoformat() if at else None,
+        "messages": [error] if error else [],
+        "source": "cinequeue",
+        "release_title": "",
+    }
+
+
+def build_activity(queue_records, history_records, local_entries=None):
     """One list, newest first, with live queue detail winning over history.
 
     Merged on downloadId: the same release shows as a `grabbed` history event
@@ -204,6 +256,18 @@ def build_activity(queue_records, history_records):
             continue
         if item["download_id"]:
             by_download[item["download_id"]] = item
+        items.append(item)
+
+    # CineQueue's own entries last, and only when Radarr isn't already showing
+    # the same film — otherwise a download this app started appears twice, once
+    # with Radarr's live detail and once with our thinner copy.
+    seen_titles = {(i["title"].lower().strip(), str(i["year"] or "")) for i in items}
+    for entry in local_entries or []:
+        item = from_local(entry)
+        key = (item["title"].lower().strip(), str(item["year"] or ""))
+        if key in seen_titles:
+            continue
+        seen_titles.add(key)
         items.append(item)
 
     items.sort(key=lambda i: i["added"] or "", reverse=True)
@@ -285,3 +349,30 @@ def summarise(items):
         "qualities": sorted({i["quality"] for i in items if i["quality"]}),
         "protocols": sorted({i["protocol"] for i in items if i["protocol"]}),
     }
+
+
+def explain_radarr_error(exc, url):
+    """Turn a urllib failure into something a person can act on.
+
+    The raw text is useless on a phone — "<urlopen error [Errno 99] Cannot
+    assign requested address>" tells the user nothing about which of the three
+    likely causes (stack down, wrong URL, bad key) they're looking at.
+    """
+    import urllib.error
+
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (401, 403):
+            return f"Radarr rejected the API key (HTTP {exc.code}). Check it in Settings."
+        if exc.code == 404:
+            return (f"Reached {url} but not Radarr's API (404). "
+                    "Check the URL — it should be the base address, e.g. http://localhost:7878")
+        return f"Radarr returned HTTP {exc.code}."
+    text = str(exc).lower()
+    if "refused" in text or "cannot assign" in text or "unreachable" in text:
+        return (f"Can't reach Radarr at {url}. Is the arr stack running? "
+                "Settings has a start button for it.")
+    if "timed out" in text or "timeout" in text:
+        return f"Radarr at {url} didn't respond in time."
+    if "name or service not known" in text or "nodename nor servname" in text:
+        return f"Can't resolve the host in {url}. Check the URL in Settings."
+    return f"Radarr error: {exc}"

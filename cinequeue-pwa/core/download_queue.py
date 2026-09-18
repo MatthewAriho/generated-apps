@@ -36,20 +36,60 @@ class DownloadQueue:
 
     @staticmethod
     def load():
+        """Read the queue from disk.
+
+        A MISSING file means a fresh install, so an empty queue is correct. An
+        UNREADABLE one does not: it means the file is corrupt or was caught
+        half-written, and resetting to [] there is how the queue gets destroyed.
+        The old code treated both the same, so one bad read followed by any
+        save() — add, update, poll — overwrote real entries with nothing.
+        Keeping the previous in-memory state is always the safer choice; a stale
+        queue is recoverable, an erased one isn't.
+        """
         global _download_queue
-        try:
-            with open(DownloadQueue._path(), 'r') as f:
-                _download_queue = json.load(f)
-        except Exception:
+        path = DownloadQueue._path()
+        if not os.path.exists(path):
             _download_queue = []
+            return
+        try:
+            with open(path, 'r') as f:
+                data = json.load(f)
+            if not isinstance(data, list):
+                raise ValueError(f'expected a list, got {type(data).__name__}')
+            _download_queue = data
+        except Exception as e:
+            # Keep whatever we already had and leave the file alone. Side-step
+            # the corrupt copy so the next save can't be blamed for the damage.
+            print(f'[download_queue] refusing to load {path}: {e}; '
+                  f'keeping {len(_download_queue)} in-memory entries')
+            try:
+                os.replace(path, path + '.corrupt')
+            except OSError:
+                pass
 
     @staticmethod
     def save():
+        """Write the queue atomically.
+
+        A plain open(path, 'w') truncates first, so any reader during the write
+        — a second instance, or a restart landing mid-write — sees invalid JSON.
+        Writing to a temp file and renaming makes the swap atomic, so a reader
+        gets either the old file or the new one, never a partial one.
+        """
+        path = DownloadQueue._path()
+        tmp = f'{path}.tmp'
         try:
-            with open(DownloadQueue._path(), 'w') as f:
+            with open(tmp, 'w') as f:
                 json.dump(_download_queue, f, indent=2)
-        except Exception:
-            pass
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except Exception as e:
+            print(f'[download_queue] save failed: {e}')
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     @staticmethod
     def add(movie):

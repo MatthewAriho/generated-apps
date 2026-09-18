@@ -281,6 +281,7 @@ def test_endpoint_merges_filters_and_counts(monkeypatch):
             return [h(id=9, downloadId="C", eventType="downloadFolderImported")]
 
     monkeypatch.setattr(main, "RadarrClient", FakeRadarr)
+    monkeypatch.setattr(main, "get_queue", lambda: [])
     client = TestClient(main._app)
 
     body = client.get("/api/radarr/activity?status=all").json()
@@ -315,4 +316,111 @@ def test_endpoint_survives_one_radarr_call_failing(monkeypatch):
     monkeypatch.setattr(main, "RadarrClient", HalfBroken)
     body = TestClient(main._app).get("/api/radarr/activity?status=all").json()
     assert body["shown"] == 1
-    assert "connection refused" in body["error"]
+    # Translated, not passed through raw: "connection refused" tells a phone
+    # user nothing about which of the likely causes they're looking at.
+    assert "Can't reach Radarr" in body["error"]
+    assert body["radarr_ok"] is False
+
+
+# ── CineQueue's own queue ───────────────────────────────────────────────────
+
+def _local(**over):
+    base = {"id": "basic_instinct_1992", "title": "Basic Instinct", "year": 1992,
+            "status": "downloading", "progress": 0.35, "added_at": "2026-09-10 23:38",
+            "size_bytes": 5e9, "radarr_id": 45, "error": ""}
+    base.update(over)
+    return base
+
+
+def test_local_downloads_survive_radarr_being_down():
+    """The regression this guards.
+
+    Making the screen read Radarr exclusively meant that when the arr stack was
+    unreachable, films this app had queued vanished from the only place they
+    were shown — indistinguishable from the download being lost.
+    """
+    items = build_activity([], [], [_local()])
+    assert len(items) == 1
+    assert items[0]["title"] == "Basic Instinct"
+    assert items[0]["status"] == "downloading"
+    assert items[0]["progress"] == 35.0      # stored 0-1, displayed as a percent
+
+
+@pytest.mark.parametrize("local_status,expected", [
+    ("queued", "queued"), ("searching", "queued"), ("results_found", "queued"),
+    ("grabbing", "queued"), ("downloading", "downloading"),
+    ("complete", "completed"), ("failed", "failed"), ("no_results", "failed"),
+])
+def test_local_status_mapping(local_status, expected):
+    assert build_activity([], [], [_local(status=local_status)])[0]["status"] == expected
+
+
+def test_no_results_explains_itself():
+    item = build_activity([], [], [_local(status="no_results")])[0]
+    assert item["messages"] == ["No releases found by Radarr."]
+
+
+def test_local_entry_is_not_duplicated_when_radarr_knows_about_it():
+    """Otherwise a film this app queued shows twice — once with Radarr's live
+    detail and once with our thinner copy."""
+    radarr = q(movie={"id": 1, "title": "Basic Instinct", "year": 1992})
+    items = build_activity([radarr], [], [_local()])
+    assert len(items) == 1
+    assert items[0]["source"] == "queue"     # the richer record wins
+
+
+def test_local_entry_for_a_different_film_is_kept():
+    radarr = q(movie={"id": 1, "title": "Dune", "year": 2021})
+    items = build_activity([radarr], [], [_local()])
+    assert {i["title"] for i in items} == {"Dune", "Basic Instinct"}
+
+
+# ── error messages ──────────────────────────────────────────────────────────
+
+def test_connection_errors_name_the_likely_cause():
+    from core.radarr_activity import explain_radarr_error
+    import urllib.error
+
+    msg = explain_radarr_error(OSError("[Errno 99] Cannot assign requested address"),
+                               "http://localhost:7878")
+    assert "Can't reach Radarr" in msg and "arr stack" in msg
+
+    msg = explain_radarr_error(
+        urllib.error.HTTPError("u", 401, "Unauthorized", {}, None), "http://x")
+    assert "API key" in msg
+
+    msg = explain_radarr_error(
+        urllib.error.HTTPError("u", 404, "Not Found", {}, None), "http://x:7878")
+    assert "404" in msg and "URL" in msg
+
+
+def test_endpoint_still_shows_local_downloads_when_radarr_is_unreachable(monkeypatch):
+    """The screen must never go empty while this app has downloads in flight."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+    import main
+
+    monkeypatch.setattr(main.Settings, "get",
+                        staticmethod(lambda k, d="": "http://localhost:7878" if k in
+                                     ("radarr_url", "radarr_api_key") else d))
+
+    class Dead:
+        def __init__(self, *a, **k): pass
+        def full_queue(self, page_size=200):
+            raise OSError("[Errno 111] Connection refused")
+        def history(self, page_size=150, page=1, event_type=None):
+            raise OSError("[Errno 111] Connection refused")
+
+    monkeypatch.setattr(main, "RadarrClient", Dead)
+    monkeypatch.setattr(main, "get_queue",
+                        lambda: [{"id": "x", "title": "Prime", "year": 2026,
+                                  "status": "downloading", "progress": 0.1,
+                                  "added_at": "2026-09-10 23:38"}])
+
+    body = TestClient(main._app).get("/api/radarr/activity?status=all").json()
+    assert body["shown"] == 1
+    assert body["items"][0]["title"] == "Prime"
+    assert body["local_only"] is True
+    assert "Can't reach Radarr" in body["error"]
+    # One message, not the same failure repeated for queue and history.
+    assert body["error"].count("Can't reach Radarr") == 1

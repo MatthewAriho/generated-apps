@@ -968,7 +968,13 @@ function renderDownloads(data) {
   html += `</div>`;
 
   if (data.error) {
-    html += `<div class="dl-warn">${esc(data.error)}</div>`;
+    // Say what still works. "Radarr is unreachable" alongside a list of local
+    // downloads is honest; showing the list with no explanation implies it's
+    // the whole picture.
+    html += `<div class="dl-warn">${esc(data.error)}${
+      data.local_only
+        ? "<br>Showing only downloads queued from CineQueue until it's back."
+        : ""}</div>`;
   }
 
   const items = data.items || [];
@@ -987,6 +993,7 @@ function renderDownloads(data) {
     const pct = Math.round(e.progress || 0);
     const showBar = ["downloading", "importing", "stuck"].includes(e.status);
     const facts = [
+      e.source === "cinequeue" ? "queued here" : "",
       e.quality, bytes(e.size), e.protocol,
       e.time_left && e.status === "downloading" ? `${e.time_left} left` : "",
       e.indexer,

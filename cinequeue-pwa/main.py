@@ -29,7 +29,8 @@ from core.friends import (
 )
 from core.synology_client import SynologyClient, nas_ip_from_plex_url
 from core.radarr_activity import (
-    build_activity, filter_activity, sort_activity, summarise,
+    build_activity, explain_radarr_error, filter_activity, sort_activity,
+    summarise,
 )
 from core.radarr_client import RadarrClient
 from core.qbit_client import QBitClient
@@ -790,21 +791,22 @@ def radarr_activity(
                 "protocols": [], "error": "Radarr URL and API key are not set in Settings."}
 
     client = RadarrClient(url, key)
-    errors = []
+    errors, queue_records, history_records = [], [], []
     try:
         queue_records = client.full_queue()
-    except Exception as e:  # noqa: BLE001 — surfaced, not raised: history may still work
-        queue_records, _ = [], errors.append(f"queue: {e}")
+    except Exception as e:  # noqa: BLE001 — reported, not raised: history may still work
+        errors.append(explain_radarr_error(e, url))
     try:
         history_records = client.history(page_size=history_size)
     except Exception as e:  # noqa: BLE001
-        history_records, _ = [], errors.append(f"history: {e}")
+        msg = explain_radarr_error(e, url)
+        if msg not in errors:            # both calls fail the same way; say it once
+            errors.append(msg)
 
-    if errors and not queue_records and not history_records:
-        return {"configured": True, "items": [], "counts": {}, "qualities": [],
-                "protocols": [], "error": "; ".join(errors)}
-
-    items = build_activity(queue_records, history_records)
+    # CineQueue's own queue is always included. Anything this app started must
+    # stay visible even when Radarr is unreachable — otherwise a queued film
+    # simply disappears, which looks like the download was lost.
+    items = build_activity(queue_records, history_records, get_queue())
     facets = summarise(items)
 
     filtered = filter_activity(items, status=status, since_days=since_days,
@@ -816,6 +818,8 @@ def radarr_activity(
         "items": filtered,
         "total": len(items),
         "shown": len(filtered),
+        "radarr_ok": not errors,
+        "local_only": bool(errors) and any(i["source"] == "cinequeue" for i in items),
         "counts": facets["counts"],
         "qualities": facets["qualities"],
         "protocols": facets["protocols"],
