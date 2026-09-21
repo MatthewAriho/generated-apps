@@ -502,13 +502,55 @@ async def sync_bank(account_id: int):
 
 @app.delete("/api/bank/accounts/{account_id}")
 async def delete_bank_account(account_id: int):
-    """Remove a bank account and its synced transactions."""
+    """Remove a bank account, revoking the Item at Plaid first.
+
+    Deleting only the local rows makes the app forget the connection while the
+    Item keeps existing on Plaid's side with a live access token — and Plaid
+    bills a monthly subscription per Item "as long as a valid access_token
+    exists". Forgetting a connection you are still paying for is the worst of
+    both outcomes, so revocation comes first.
+
+    A failed revocation does NOT block the local delete: the user asked to
+    remove the account, and refusing because Plaid is unreachable would leave
+    them stuck. The outcome is returned instead, so a connection still live at
+    Plaid can be dealt with rather than silently assumed gone.
+    """
     db = _db()
+    row = db.conn.execute(
+        "SELECT access_token FROM bank_accounts WHERE id = ?", (account_id,)
+    ).fetchone()
+    token = (row["access_token"] if row else "") or ""
+
+    revoked, revoke_error = False, None
+    server_url = db.get_setting("plaid_server_url")
+    api_key = db.get_setting("plaid_api_key")
+    if token and not token.startswith("mock_") and server_url:
+        try:
+            import json as _json
+            import ssl as _ssl
+            import urllib.request as _ur
+
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["X-API-Key"] = api_key
+            req = _ur.Request(
+                f"{server_url.rstrip('/')}/api/item-remove",
+                data=_json.dumps({"access_token": token}).encode(),
+                method="POST", headers=headers,
+            )
+            ctx = _ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = _ssl.CERT_NONE
+            with _ur.urlopen(req, timeout=20, context=ctx) as resp:
+                revoked = bool(_json.loads(resp.read()).get("ok"))
+        except Exception as e:  # noqa: BLE001 — reported, never fatal
+            revoke_error = str(e)
+
     db.conn.execute("DELETE FROM plaid_sync_cursors WHERE bank_account_id = ?", (account_id,))
     db.conn.execute("DELETE FROM transactions WHERE bank_account_id = ?", (account_id,))
     db.conn.execute("DELETE FROM bank_accounts WHERE id = ?", (account_id,))
     db.conn.commit()
-    return {"ok": True}
+    return {"ok": True, "revoked_at_plaid": revoked, "revoke_error": revoke_error}
 
 
 # ------------------------------------------------------------------ classification

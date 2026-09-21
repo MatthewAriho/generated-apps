@@ -287,8 +287,67 @@ def config():
     The app knows its server URL but nothing about which Plaid environment sits
     behind it, so it cannot tell on its own whether a stored token is stale.
     Deliberately exposes no credentials — only the environment name.
+
+    Also reports the EXACT redirect URI this server will send to Plaid. That
+    string has to match an entry in the Plaid dashboard character for character,
+    and a mismatch fails silently at the end of the Link flow — after the bank
+    has authenticated and after Plaid has already created (and counted) the
+    Item. Being able to read it off the server beats reconstructing it by hand.
     """
-    return jsonify(environment=_cfg()["env"], public_url=PUBLIC_URL)
+    server_url = PUBLIC_URL or request.host_url.rstrip("/")
+    return jsonify(
+        environment=_cfg()["env"],
+        public_url=PUBLIC_URL,
+        redirect_uri=f"{server_url}/plaid-callback",
+        webhook_uri=f"{server_url}/api/plaid-webhook",
+        public_url_set=bool(PUBLIC_URL),
+    )
+
+
+@app.post("/api/item-remove")
+@require_api_key
+def item_remove():
+    """Revoke an Item at Plaid.
+
+    Deleting the row in the app only makes us forget the connection — the Item
+    keeps existing on Plaid's side with a live access token. On a paid plan that
+    means it KEEPS BILLING: Plaid charges a monthly subscription per Item "as
+    long as a valid access_token exists". This is the only call that stops it.
+
+    (It does not free slots on the Trial plan — that cap is cumulative. This is
+    about billing and hygiene, not the 10-Item limit.)
+
+    Idempotent: an Item that is already gone is a success, so a retry after a
+    half-failed delete doesn't leave the caller stuck.
+    """
+    data = request.get_json(force=True) or {}
+    access_token = data.get("access_token", "")
+    if not access_token:
+        abort(400, description="access_token required")
+
+    cfg = _cfg()
+    base = PLAID_ENVS.get(cfg["env"], PLAID_ENVS["sandbox"])
+    body = json.dumps({**_auth(), "access_token": access_token}).encode()
+    req = Request(f"{base}/item/remove", data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urlopen(req, timeout=20) as resp:
+            json.loads(resp.read())
+    except HTTPError as e:
+        try:
+            err = json.loads(e.read())
+        except Exception:
+            err = {}
+        code = err.get("error_code", "")
+        if code in ("ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"):
+            app.logger.info("item-remove: already gone (%s)", code)
+            return jsonify(ok=True, already_removed=True, error_code=code)
+        app.logger.warning("item-remove failed: %s", code or e)
+        return jsonify(ok=False, error_code=code,
+                       reason=err.get("error_message", str(e))), 502
+
+    app.logger.info("item-remove: revoked an item in %s", cfg["env"])
+    return jsonify(ok=True, already_removed=False)
 
 
 def _token_environment(access_token):

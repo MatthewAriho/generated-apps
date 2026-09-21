@@ -583,9 +583,18 @@ async function syncBank(id) {
 }
 
 async function deleteBankAccount(id) {
-  if (!confirm("Remove this bank account and all its synced transactions?")) return;
+  if (!confirm("Remove this bank account and all its synced transactions?\n\n" +
+               "This also revokes the connection at Plaid so it stops being billed.")) return;
   try {
-    await api(`/bank/accounts/${id}`, { method: "DELETE" });
+    const res = await api(`/bank/accounts/${id}`, { method: "DELETE" });
+    // Say plainly when the Item is still live at Plaid. Silently assuming it was
+    // revoked is how you end up paying a monthly fee for a connection the app
+    // has already forgotten about.
+    if (res && res.revoked_at_plaid === false) {
+      alert("Removed locally, but Plaid did not confirm the connection was revoked" +
+            (res.revoke_error ? `:\n${res.revoke_error}` : ".") +
+            "\n\nIt may still exist — and still bill — on your Plaid account.");
+    }
     loadBankAccounts();
     loadDashboard();
   } catch (e) { alert(e.message); }

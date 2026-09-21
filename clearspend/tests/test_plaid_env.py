@@ -157,3 +157,58 @@ def test_server_detects_environment_mismatch_without_calling_plaid(monkeypatch):
     assert body["ok"] is False
     assert body["reconnect_required"] is True
     assert body["token_environment"] == "sandbox"
+
+
+# ── item removal and callback routing ───────────────────────────────────────
+
+def test_item_remove_is_idempotent(monkeypatch):
+    """An Item that is already gone is a success.
+
+    Otherwise a retry after a half-failed delete leaves the user stuck, unable
+    to clear a connection that no longer exists.
+    """
+    pytest.importorskip("flask")
+    sys.path.insert(0, str(APP / "server"))
+    import app as server_app
+    import urllib.error
+
+    monkeypatch.setenv("CLEARSPEND_API_KEY", "")
+
+    def already_gone(*a, **k):
+        raise urllib.error.HTTPError(
+            "u", 400, "Bad Request", {},
+            __import__("io").BytesIO(b'{"error_code":"ITEM_NOT_FOUND"}'))
+
+    monkeypatch.setattr(server_app, "urlopen", already_gone)
+    body = server_app.app.test_client().post(
+        "/api/item-remove", json={"access_token": "access-production-a-b-c"}).get_json()
+    assert body["ok"] is True
+    assert body["already_removed"] is True
+
+
+def test_item_remove_requires_a_token(monkeypatch):
+    pytest.importorskip("flask")
+    sys.path.insert(0, str(APP / "server"))
+    import app as server_app
+
+    monkeypatch.setenv("CLEARSPEND_API_KEY", "")
+    assert server_app.app.test_client().post("/api/item-remove", json={}).status_code == 400
+
+
+def test_config_reports_the_exact_redirect_uri(monkeypatch):
+    """The redirect URI must match the Plaid dashboard character for character.
+
+    A mismatch fails at the END of the Link flow — after the bank has
+    authenticated and after Plaid has created and counted the Item. Reading the
+    real value off the server beats reconstructing it by hand.
+    """
+    pytest.importorskip("flask")
+    sys.path.insert(0, str(APP / "server"))
+    import app as server_app
+
+    monkeypatch.setenv("CLEARSPEND_API_KEY", "")
+    monkeypatch.setattr(server_app, "PUBLIC_URL", "https://nas.example.ts.net/plaid")
+    body = server_app.app.test_client().get("/api/config").get_json()
+    assert body["redirect_uri"] == "https://nas.example.ts.net/plaid/plaid-callback"
+    assert body["webhook_uri"] == "https://nas.example.ts.net/plaid/api/plaid-webhook"
+    assert body["public_url_set"] is True
