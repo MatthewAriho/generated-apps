@@ -9,7 +9,8 @@ Gym workouts are still to come.
 Your runs, sessions and Strava connection are in `~/.stride`.
 
 **Strava:** Settings, Connect Strava, and follow the three steps. Where you ran is
-never asked for or kept, because the app's address is public.
+never asked for or kept, because the app's address is public. If Strava refuses the
+address, “Connect without the domain” goes through `localhost`, which it always takes.
 
 **The plan** is read from pasted text by `core/plan.py`: a table with a row for each
 week, or lines like "Week 1" and "Tue: 30 min easy". Runs tick themselves off when

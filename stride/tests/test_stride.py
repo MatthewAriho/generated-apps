@@ -204,6 +204,7 @@ def pretend(web, monkeypatch):
         page, size = int(q["page"][0]), int(q["per_page"][0])
         return [a for a in Pretend.activities if a["start_date_local"] > after][(page - 1) * size:page * size]
     monkeypatch.setattr(strava, "_call", call)
+    monkeypatch.setattr(strava, "refused", lambda url: "")
     Pretend.activities, Pretend.asked = [], []
     Pretend.web = web
     return Pretend
@@ -212,6 +213,42 @@ def pretend(web, monkeypatch):
 def act(n, day, kind="Run"):
     return {"id": n, "name": f"Run {n}", "sport_type": kind, "start_date_local": f"{day}T07:00:00Z", "distance": 2000.0,
             "moving_time": 650, "average_heartrate": 150.0, "total_elevation_gain": 5}
+
+
+def test_connecting_when_strava_refuses_the_domain(pretend, monkeypatch):
+    """Strava answered {"field":"redirect_uri","code":"invalid"} as raw code, even with the domain changed."""
+    codes = {"client_id": "123", "client_secret": "ab" * 20, "page": "https://nas.example"}
+    monkeypatch.setattr(strava, "refused", lambda url: "No." if "nas.example" in url else "")
+    assert pretend.web.post("/api/strava/connect", json=codes).json()["detail"] == "No."
+    go = pretend.web.post("/api/strava/connect", json={"client_id": "", "client_secret": "", "page": "https://nas.example", "anywhere": True}).json()["go"]
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(go).query)
+    assert q["client_id"] == ["123"] and q["redirect_uri"] == ["http://localhost/stride"]
+    for bad in ("", "http://localhost/stride", "http://localhost/stride?code=c&state=guess", "http://[x"):
+        assert pretend.web.post("/api/strava/paste", json={"address": bad}).status_code == 400
+    assert pretend.web.post("/api/strava/paste", json={"address": f" http://localhost/stride?state={q['state'][0]}&code=c&scope=read "}).json() == {"ok": True}
+    assert pretend.web.get("/api/settings").json()["strava"] is True
+
+
+@pytest.mark.parametrize("code, said, starts", [(400, '{"errors":[{"field":"redirect_uri","code":"invalid"}]}', "Strava has a different"),
+                                                (400, '{"errors":[{"field":"client_id"}]}', "Strava doesn’t know"), (302, "", ""), (500, "redirect_uri", "")])
+def test_strava_is_asked_before_going_there(monkeypatch, code, said, starts):
+    import http.server
+    import threading
+
+    class Site(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(code)
+            self.send_header("Location", "/login")
+            self.end_headers()
+            self.wfile.write(said.encode())
+
+        def log_message(self, *a):
+            pass
+    site = http.server.HTTPServer(("127.0.0.1", 0), Site)
+    threading.Thread(target=site.serve_forever, daemon=True).start()
+    why = strava.refused(f"http://127.0.0.1:{site.server_port}/oauth/authorize?redirect_uri=https%3A%2F%2Fnas.example")
+    site.shutdown()
+    assert why.startswith(starts) and bool(why) == bool(starts)
 
 
 def connect(p):

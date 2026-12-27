@@ -11,6 +11,9 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 SITE = "https://www.strava.com"
+# Strava takes this whatever callback domain it has. Nothing answers there: the
+# address it ends on has the code in it, and is pasted into Stride.
+ANYWHERE = "http://localhost/stride"
 KINDS = ("Run", "TrailRun", "VirtualRun")
 PAGE = 200
 LOOK_BACK = timedelta(days=21)   # looked at again each time, for runs renamed, fixed or deleted since
@@ -47,6 +50,35 @@ def begin(store, client_id, client_secret, back) -> str:
     return f"{SITE}/oauth/authorize?" + urllib.parse.urlencode({
         "client_id": client_id, "redirect_uri": back, "response_type": "code", "scope": "activity:read_all",
         "approval_prompt": "auto", "state": state})
+
+
+def refused(url) -> str:
+    """Why Strava won't open that page, or "". It answers a wrong address with raw code
+    and no way back, so it's asked first. No answer is no reason to stop."""
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a, **k):
+            return None
+    try:
+        with urllib.request.build_opener(Stay).open(url, timeout=10):
+            return ""
+    except urllib.error.HTTPError as e:
+        try:
+            said = e.read(5000).decode("utf-8", "replace") if e.code == 400 else ""
+        except OSError:
+            return ""
+    except (OSError, ValueError):
+        return ""
+    if "redirect_uri" in said:
+        return "Strava has a different callback domain for this app. Use “Connect without the domain” below."
+    return "Strava doesn’t know that client ID. Copy it again from your Strava API page." if "client_id" in said else ""
+
+
+def pasted(store, address):
+    """Finishes from the address Strava ended on."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(address.strip()).query)
+    if "code" not in q or "state" not in q:
+        raise StravaError("That address doesn’t have Strava’s code in it. Copy all of it, after you tap Authorize.")
+    finish(store, q["code"][0], q["state"][0])
 
 
 def finish(store, code, state):

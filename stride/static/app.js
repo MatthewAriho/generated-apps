@@ -351,11 +351,32 @@ ACT.toggle = async (el) => {
 ACT.strava = () => openSheet("Connect Strava", `<ol class="steps"><li>Open <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">your Strava API page</a> and make an app. Any name will do.</li>
     <li>For “Authorization Callback Domain”, put <b>${esc(location.hostname)}</b></li><li>Copy its two codes here.</li></ol>
   <label class="field">Client ID<input id="s-id" inputmode="numeric" autocomplete="off"></label><label class="field">Client secret<input id="s-secret" type="password" autocomplete="off"></label>
-  <p class="note" id="s-note"></p><div class="btns">${button("Continue to Strava", "strava-go")}</div>`);
+  <p class="note" id="s-note"></p><div class="btns">${button("Continue to Strava", "strava-go")}</div>
+  <p class="note">If Strava answers with “redirect_uri invalid”, use this instead. You can leave the codes empty if you’ve just typed them.</p><button class="do" data-act="strava-anywhere">Connect without the domain</button>`);
+const stravaCodes = (more) => api("strava/connect", "POST", { client_id: $("#s-id").value, client_secret: $("#s-secret").value, page: location.origin, ...more });
+const sheetNote = (text) => { $("#s-note").className = "note bad"; $("#s-note").textContent = text; $("#s-note").scrollIntoView({ block: "nearest" }); };
+ACT["strava-anywhere"] = async (el) => {
+  el.disabled = true;
+  try {
+    const { go } = await stravaCodes({ anywhere: true });
+    openSheet("Connect Strava", `<ol class="steps"><li><a href="${esc(go)}" target="_blank" rel="noopener">Open Strava</a> and tap Authorize.</li>
+        <li>You’ll land on a page that says it can’t be reached. That’s expected.</li><li>Copy that page’s whole address, come back and paste it here.</li></ol>
+      <label class="field">The address<input id="s-address" type="url" autocomplete="off" placeholder="http://localhost/stride?state="></label>
+      <p class="note" id="s-note"></p><div class="btns">${button("Finish connecting", "strava-paste")}</div>`);
+  } catch (e) { el.disabled = false; sheetNote(e.message); }
+};
+ACT["strava-paste"] = async (el) => {
+  el.disabled = true;
+  try { await api("strava/paste", "POST", { address: $("#s-address").value }); } catch (e) { el.disabled = false; return sheetNote(e.message); }
+  await closeLayer();
+  if (page) await closeLayer();
+  show("runs");
+  sync();
+};
 ACT["strava-go"] = async (el) => {
   el.disabled = true;
-  try { location.href = (await api("strava/connect", "POST", { client_id: $("#s-id").value, client_secret: $("#s-secret").value, page: location.origin })).go; }
-  catch (e) { el.disabled = false; $("#s-note").className = "note bad"; $("#s-note").textContent = e.message; }
+  try { location.href = (await stravaCodes()).go; }
+  catch (e) { el.disabled = false; sheetNote(e.message); }
 };
 ACT.disconnect = async () => {
   try { await api("strava", "DELETE"); snack("Disconnected. Your runs are still here."); list = null; SCREENS.settings.load(); } catch (e) { problem(e); }

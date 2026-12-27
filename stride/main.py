@@ -12,6 +12,7 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -305,14 +306,30 @@ async def plan_timer(request: Request):
 async def strava_connect(request: Request):
     body = await _body(request)
     cid, secret, page = (str(body.get(k) or "").strip() for k in ("client_id", "client_secret", "page"))
-    where = urlsplit(page)
+    where, anywhere, before = urlsplit(page), body.get("anywhere") is True, store().get("strava_waiting") or {}
+    if anywhere and not cid and not secret and before:  # the ones typed a moment ago
+        cid, secret = before["id"], before["secret"]
     if not cid.isdigit():
         raise HTTPException(400, "The client ID is a number.")
     if not re.match(r"^[0-9a-fA-F]{20,}$", secret):
         raise HTTPException(400, "The client secret is a long mix of letters and numbers.")
     if where.scheme not in ("http", "https") or not where.netloc:
         raise HTTPException(400, "Open Stride from its own address and try again.")
-    return {"go": strava.begin(store(), cid, secret, f"{where.scheme}://{where.netloc}/stride/api/strava/callback")}
+    go = strava.begin(store(), cid, secret, strava.ANYWHERE if anywhere else f"{where.scheme}://{where.netloc}/stride/api/strava/callback")
+    why = await run_in_threadpool(strava.refused, go)
+    if why:
+        raise HTTPException(400, why)
+    return {"go": go}
+
+
+@_app.post("/api/strava/paste")
+async def strava_paste(request: Request):
+    address = str((await _body(request)).get("address") or "")
+    try:
+        await run_in_threadpool(strava.pasted, store(), address)
+    except (strava.StravaError, ValueError) as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
 
 
 @_app.get("/api/strava/callback")
