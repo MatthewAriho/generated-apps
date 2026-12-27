@@ -162,7 +162,8 @@ JOG = (600, 2.7)
     ([JOG] + [(200, 4), (120, 2.3)] * 6 + [JOG], 6, "6 × 800 m fast, 2:00 easy between"),
     ([JOG, (60, 0)] + [(250, 4), (90, 0)] * 5 + [JOG], 5, "5 × 1 km fast, 1:30 easy between"),
     ([JOG] + [(30, 4.8), (60, 1.8)] * 10 + [JOG], 10, "10 × 0:30 fast, 1:00 easy between"),
-    ([JOG, (1200, 3.6), JOG], 1, "20:0"),
+    ([JOG, (1200, 3.6), JOG], 0, ""),  # a tempo run
+    ([(300, 3.1), (200, 2.6), (300, 3.3), (250, 2.7), (300, 3.2), (300, 3)], 0, ""),
     ([(2400, 3)], 0, ""),
     ([(500, 3), (40, 0), (700, 3), (25, 0), (300, 3), (60, 0), (900, 3)], 0, ""),  # traffic lights
     ([(600, 2.7), (600, 2.9), (600, 3.1), (600, 3.3)], 0, "")])
@@ -172,6 +173,19 @@ def test_finds_the_fast_parts_in_a_real_looking_run(some, fast, words):
         assert sum(p["hard"] for p in found) == fast
         assert not found or parts.in_words(found).startswith(words) or every == 3
         assert abs(sum(p["metres"] for p in found) - (felt(some)["distance"][-1] if found else 0)) < 30
+
+
+def test_only_an_interval_run_shows_intervals_unless_i_say_so(web):
+    main.store().save_runs([run("2026-12-01"), run("2026-12-02"), run("2026-12-03")])
+    for day, some in (("01", [JOG, (300, 3.4), (200, 2.9), (300, 3.4), JOG]), ("02", [JOG] + [(60, 4), (90, 1.5)] * 8 + [JOG]), ("03", [(1500, 3)])):
+        main.store().save_streams(f"strava-2026-12-{day}", {**felt(some, .05), "route": []})
+    see = lambda d, by="": web.get(f"/api/runs/strava-2026-12-{d}?by={by}").json()  # noqa: E731
+    say = lambda d, on: web.post(f"/api/runs/strava-2026-12-{d}/intervals", json={"on": on}).status_code  # noqa: E731
+    plain = see("01", "intervals")
+    assert plain["by"] == "1000" and not plain["intervals"] and not plain["summary"] and "intervals" not in dict(plain["choices"])
+    assert say("01", True) == 200 and see("01")["by"] == "intervals" and see("01")["summary"][0]["name"] == "Fast, 2"
+    assert see("02")["by"] == "intervals" and say("02", False) == 200 and see("02")["by"] == "1000" and not see("02")["intervals"]
+    assert say("03", True) == 400 and say("03", "yes") == 400 and say("09", True) == 400 and not see("03")["intervals"]
 
 
 def test_standing_still_isnt_in_the_splits():

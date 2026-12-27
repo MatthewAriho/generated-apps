@@ -286,7 +286,8 @@ SCREENS.run = {
         ${r.title ? `<h2>${esc(r.title)}</h2>` : ""}
         ${r.summary?.length ? `<div class="rows">${r.summary.map((x) => `<div class="row line"><span class="name">${x.name}<span class="sub">${x.sub}</span></span><strong>${x.pace}<span class="sub">per km</span></strong></div>`).join("")}</div>` : ""}
         ${r.bars.length ? `<div id="splits">${r.bars.map((b, i) => `<button class="split${b.best ? " best" : ""}${b.soft ? " soft" : ""}${r.by === "intervals" ? " named" : ""}" data-act="part" data-i="${i}" aria-expanded="false"><span>${b.name}</span><span class="bar"><i style="width:${b.width}%"></i></span><strong>${b.pace}</strong></button>`).join("")}</div><p class="note">Longer bars are faster. Tap one to see it on the chart.</p>`
-          : `<p class="note${r.note ? " bad" : ""}">${esc(r.note || (r.choices.length ? r.by === "intervals" ? "No clear fast and easy parts in this one." : "It’s too short to split." : "There are no splits for this one."))}</p>`}
+          : `<p class="note${r.note ? " bad" : ""}">${esc(r.note || (r.choices.length ? "It’s too short to split." : "There are no splits for this one."))}</p>`}
+        ${r.choices.length ? `<button class="do" data-act="say-intervals" data-on="${!r.intervals}">${r.intervals ? "This wasn’t an interval run" : "Show intervals for this run"}</button>` : ""}
         ${r.source === "file" ? '<button class="do" data-act="delete-run">Delete this run</button>' : ""}</div>`}</main>`);
     const chosen = $(".picks [aria-pressed=true]");
     if (chosen) chosen.parentNode.scrollLeft = chosen.offsetLeft - 60;
@@ -304,6 +305,12 @@ SCREENS.run = {
 };
 ACT.run = (el) => { one = list.months.flatMap((m) => m.runs).find((r) => r.id === el.dataset.id); by = ""; pushPage("run"); };
 ACT.by = (el) => { by = el.dataset.v; SCREENS.run.load(); };
+ACT["say-intervals"] = async (el) => {
+  const on = el.dataset.on === "true";
+  el.disabled = true;
+  try { await api(`runs/${encodeURIComponent(one.id)}/intervals`, "POST", { on }); by = ""; await SCREENS.run.load(); if (on) $(".picks")?.scrollIntoView({ block: "center" }); }
+  catch (e) { el.disabled = false; problem(e); }
+};
 ACT.show = (el) => { show_ = el.dataset.v; SCREENS.run.load(); };
 ACT.part = (el) => {
   const i = +el.dataset.i, on = part !== i;

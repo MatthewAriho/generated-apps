@@ -84,20 +84,21 @@ def _summary(found) -> list:
     return out
 
 
-def detail(r, by="", show="pace", today=None) -> dict:
-    """`by` is how it's cut up. Left empty: by its fast and easy parts if it has them, or else by kilometre."""
+def detail(r, by="", show="pace", today=None, said=None) -> dict:
+    """`by` is how it's cut up. Left empty: by its fast and easy parts if it has them, or else by kilometre.
+    `said` is True or False when the runner has said if it was an interval session."""
     s = r.get("streams")
     s = s if s and s.get("time") else None
-    found = parts.intervals(s) if s else []
-    by = by if by in SPLITS or by == "intervals" else "intervals" if found else "1000"
+    found = parts.intervals(s, said is True) if s and said is not False else []
+    by = by if by in SPLITS else "intervals" if found else "1000"
     title, shown, cut, summary, drawn = "", [], [], [], None
     if s and by == "intervals":
         cut, names, n = found, [], 0
         for i, p in enumerate(found):
             n += p["hard"]
             names.append(f"Fast {n}" if p["hard"] else "Warm-up" if i == 0 else "Cool-down" if i == len(found) - 1 else "Easy")
-        title = parts.in_words(found) if found else "A steady run"
-        summary = _summary(found) if found else []
+        title = parts.in_words(found)
+        summary = _summary(found)
         shown = [{**b, "soft": not p["hard"]} for b, p in zip(bars(found, names), found)]
     elif s:
         name, every = SPLITS[by]
@@ -119,7 +120,7 @@ def detail(r, by="", show="pace", today=None) -> dict:
              ["heart rate", str(round(r["heart"])) if r["heart"] else ""], ["highest heart", str(round(top)) if top else ""],
              ["m climbed", str(round(climb)) if climb is not None else ""]]
     return {**row(r, today), "source": r["source"], "facts": [f for f in facts if f[1]], "by": by, "title": title, "bars": shown,
-            "summary": summary, "chart": drawn, "choices": [["intervals", "Fast and easy"]] + [[k, n] for k, (n, _) in SPLITS.items()] if s else []}
+            "summary": summary, "chart": drawn, "choices": ([["intervals", "Intervals"]] if found else []) + [[k, n] for k, (n, _) in SPLITS.items()] if s else [], "intervals": bool(found)}
 
 
 # ── progress ──

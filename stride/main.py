@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import csv_import, gym, gymread, gymsheet, liftlog, lifts, plan, runs, sessions, strava, track
+from core import csv_import, gym, gymread, gymsheet, liftlog, lifts, parts, plan, runs, sessions, strava, track
 from core.store import Store
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -217,7 +217,19 @@ def one_run(rid: str, by: str = "", show: str = "pace"):
             store().save_streams(rid, r["streams"])
         except strava.StravaError as e:
             note = "" if r["streams"] else str(e)
-    return {**runs.detail(r, by, show), "note": note}
+    return {**runs.detail(r, by, show, said=store().get("run_kinds", {}).get(rid)), "note": note}
+
+
+@_app.post("/api/runs/{rid}/intervals")
+async def say_intervals(rid: str, request: Request):
+    """{"on": true} looks harder for fast and easy parts, false hides them."""
+    r, on = store().run(rid), (await _body(request)).get("on")
+    if not r or not r["streams"] or not isinstance(on, bool):
+        raise HTTPException(400, "That run can’t be split into intervals.")
+    if on and not parts.intervals(r["streams"], True):
+        raise HTTPException(400, "The pace hardly changes in this run, so there are no intervals to show.")
+    store().put("run_kinds", {**store().get("run_kinds", {}), rid: on})
+    return {"ok": True}
 
 
 @_app.delete("/api/runs/{rid}")

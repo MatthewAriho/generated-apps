@@ -72,7 +72,7 @@ def splits(s, every: float) -> list[dict]:
 
 
 # ── fast and easy parts ──
-def _levels(v, least=3) -> list[list]:
+def _levels(v, least=3, price=5.0, step=0.09) -> list[list]:
     """Cuts a list of speeds where the level really changes: the cuts that leave the least wobble
     inside each piece, when every cut has a price. Gives [start, end, speed]."""
     n = len(v)
@@ -81,7 +81,7 @@ def _levels(v, least=3) -> list[list]:
         a.append(a[-1] + x)
         b.append(b[-1] + x * x)
     noise = max(0.12, median(abs(v[i] - v[i - 2]) for i in range(2, n)) * 1.05)
-    price = 5 * noise ** 2 * math.log(n)
+    price *= noise ** 2 * math.log(n)
     best, cut, starts = [-price] + [math.inf] * n, [0] * (n + 1), []
     for j in range(least, n + 1):
         starts.append(j - least)
@@ -97,7 +97,7 @@ def _levels(v, least=3) -> list[list]:
     while len(out) > 1:  # steps too small to have been meant
         i = min(range(1, len(out)), key=lambda k: abs(out[k][2] - out[k - 1][2]))
         one, two = out[i - 1], out[i]
-        if abs(one[2] - two[2]) > 0.09 * max(one[2], two[2]):
+        if abs(one[2] - two[2]) > step * max(one[2], two[2]):
             break
         out[i - 1:i + 1] = [[one[0], two[1], (a[two[1]] - a[one[0]]) / (two[1] - one[0])]]
     return out
@@ -109,8 +109,19 @@ def _uneven(xs) -> float:
     return sum(abs(x - mid) for x in xs) / len(xs) / mid if mid else 1
 
 
-def intervals(s) -> list[dict]:
-    """The fast and easy parts in order. Empty for a steady run."""
+def intervals(s, sure=False) -> list[dict]:
+    """The fast and easy parts in order. Empty unless it's clearly an interval session: most runs aren't.
+    `sure` is when the runner says it was one, so smaller changes count too."""
+    if not sure:
+        return _intervals(s)
+    for price, step in ((5.0, 0.09), (5.0, 0.05), (2.5, 0.04), (1.2, 0.03)):
+        found = _intervals(s, True, price, step)
+        if found:
+            return found
+    return []
+
+
+def _intervals(s, sure=False, price=5.0, step=0.09) -> list[dict]:
     d, t = readings(s)
     if len(d) < 30 or t[-1] < 240:
         return []
@@ -119,7 +130,7 @@ def intervals(s) -> list[dict]:
     marks = [at(t, d, i * size) for i in range(n + 1)]
     raw = [min(8, (y - x) / size) for x, y in zip(marks, marks[1:])]
     v = [median(raw[max(0, i - 1):i + 2]) for i in range(n)]
-    parts = _levels(v)
+    parts = _levels(v, 3, price, step)
     if len(parts) < 2:
         return []
     # A peak is faster than the parts on both sides of it. What's between peaks is the recovery.
@@ -135,7 +146,7 @@ def intervals(s) -> list[dict]:
     fast = median(parts[i][2] for i in peaks if parts[i][2] > 0.85 * top)
     lows = [min(parts[a + 1:b], key=lambda p: p[2])[2] for a, b in zip(peaks, peaks[1:]) if b - a > 1]
     rest = median(lows) if lows else max(parts[0][2], parts[-1][2])
-    if rest > 0.9 * fast:
+    if rest > (0.93 if sure else 0.75) * fast:
         return []
     line = max((fast + rest) / 2, 0.86 * fast)
     lower = (fast + rest) / 2
@@ -153,15 +164,17 @@ def intervals(s) -> list[dict]:
     work = [p for p in out if p["hard"]]
     if not work:
         return []
-    if len(work) == 1:  # one long faster stretch, with something easier before and after
-        return out if len(out) == 3 and work[0]["seconds"] >= 180 else []
+    if sure:
+        return out
+    if len(work) == 1:  # one long faster stretch is a tempo run
+        return []
     first, last = out.index(work[0]), out.index(work[-1])
     easy = [p for p in out[first:last] if not p["hard"]]
     length = work[-1]["to"] - work[0]["from"]
     uneven = min(_uneven([p["seconds"] for p in work]), _uneven([p["metres"] for p in work]))
     stops = sum(p["metres"] / p["seconds"] < 0.8 for p in easy) > len(easy) / 2
     # Crossings and hills slow a run down too, but not so evenly, and not for so much of it.
-    if sum(p["seconds"] for p in easy) < 0.05 * length or (uneven > 0.2 and stops) or (rest > 0.8 * fast and (uneven > 0.1 or len(work) < 3)) or (stops and len(work) < 3):
+    if sum(p["seconds"] for p in easy) < 0.05 * length or (uneven > 0.2 and (stops or len(work) < 4 or rest > 0.6 * fast)) or (stops and len(work) < 3):
         return []
     return out
 
