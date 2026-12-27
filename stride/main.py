@@ -5,7 +5,9 @@ import gzip
 import hashlib
 import os
 import re
+import sqlite3
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -16,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import csv_import, gym, gymread, gymsheet, liftlog, lifts, parts, plan, runs, sessions, strava, track
+from core import backup, csv_import, gym, gymread, gymsheet, lifts, muscles, parts, plan, runs, sessions, strava, track
 from core import today as today_page
 from core.store import Store
 
@@ -101,7 +103,7 @@ def _unit() -> str:
 @_app.get("/api/settings")
 def get_settings():
     synced = store().get("strava_synced")
-    return {**_settings(), "unit": _unit(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "runs": len(store().runs())}
+    return {**_settings(), "unit": _unit(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "backup": _copied(), "runs": len(store().runs())}
 
 
 @_app.post("/api/settings")
@@ -544,28 +546,68 @@ def _found(got, old) -> dict:
     return gym.summary(got, _unit())
 
 
-@_app.post("/api/gym/liftlog")
-async def check_liftlog(request: Request):
-    first = _first(await _body(request))
-    try:
-        got = await run_in_threadpool(liftlog.read, first)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-    store().put("gym_waiting", got)
-    return gym.summary(got, _unit())
+def _book(tabs):
+    """(id, what's known) of the workbook these came from: the one with mostly the same tabs, whatever the file is called."""
+    names = {t["name"] for t in tabs}
+    best = max(((len(names & set(b["tabs"])), i, b) for i, b in (store().get("gym_books") or {}).items()), key=lambda x: x[0], default=(0, None, None))
+    return best[1:] if best[0] and best[0] * 2 >= min(len(names), len(best[2]["tabs"])) else (None, {"tabs": [], "first": None, "starts": {}})
+
+
+def _placed(w) -> dict:
+    """A workbook that was read, with its days dated as chosen."""
+    got = gymsheet.place(w["book"], date.fromisoformat(w["first"]) if w["first"] else None, {k: date.fromisoformat(v) for k, v in w["starts"].items()}, w["out"])
+    had = _book(w["book"]["tabs"])[1]
+    for b in got["blocks"]:
+        b["had"] = b["name"] in had.get("in", [])
+    return got
+
+
+def _look(w) -> dict:
+    got = _placed(w)
+    if w["old"]:  # only what was done matters here
+        got["tabs"] = [{**t, "programme": {**t["programme"], "days": []}} for t in got["tabs"]]
+    return {**gym.summary(got, _unit()), "first": w["first"], "ready": bool(got["logged"]) and not got["undated"]}
 
 
 @_app.post("/api/gym/file")
-async def check_gym_file(request: Request, first: str = "", old: bool = False):
-    data, start = await request.body(), _first({"first": first})
+async def check_gym_file(request: Request, old: bool = False):
+    data = await request.body()
     if len(data) > MAX_FILE:
         raise HTTPException(400, "That file is too big. The most is 30 MB.")
     try:
-        got = await run_in_threadpool(gymsheet.read, data, start)
+        book = await run_in_threadpool(gymsheet.read_book, data)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    store().put("gym_waiting", got)
-    return _found(got, old)
+    if old and not any(t["logged"] for t in book["tabs"]):
+        raise HTTPException(400, "There are no finished sets in that workbook.")
+    had = _book(book["tabs"])[1]
+    w = {"book": book, "old": old, "first": had["first"], "starts": {k: v for k, v in had["starts"].items() if any(t["name"] == k for t in book["tabs"])}, "out": []}
+    store().put("gym_waiting", w)
+    return _look(w)
+
+
+@_app.post("/api/gym/dates")
+async def change_dates(request: Request):
+    """Dates or leaves out blocks of the workbook just read: {"first": day}, {"name", "start": day or null}, {"name", "on": false}."""
+    body, w = await _body(request), store().get("gym_waiting")
+    if not w or "book" not in w:
+        raise HTTPException(400, "Open the file again first.")
+    if "first" in body:
+        first = _first(body)
+        w["first"] = first and first.isoformat()
+    if "name" in body:
+        name = body["name"]
+        if not any(t["name"] == name for t in w["book"]["tabs"]):
+            raise HTTPException(400, "That block isn’t in the file.")
+        if "start" in body:
+            day = _first({"first": body["start"]})
+            w["starts"].pop(name, None)
+            if day:
+                w["starts"][name] = day.isoformat()
+        if "on" in body:
+            w["out"] = [n for n in w["out"] if n != name] + ([] if body["on"] else [name])
+    store().put("gym_waiting", w)
+    return _look(w)
 
 
 @_app.post("/api/gym/save")
@@ -583,6 +625,13 @@ async def save_gym(request: Request):
         raise HTTPException(400, "That date or RPE doesn’t look right.")
     if "text" in got:
         got = _read_gym(got["text"], got["unit"], fixes, date.fromisoformat(got["first"]) if got.get("first") else None)
+    book, bid, known = got.get("book") and got, None, None
+    if book:
+        got = _placed(book)
+        bid, known = _book(book["book"]["tabs"])
+        bid = bid or str(store().get("gym_book_count", 0) + 1)
+        for x in got["logged"]:
+            x["source"] = f"{bid}|{x['tab']}"
     tab, did = body.get("tab", 0), {"added": [], "removed": [], "new": 0}
     if body.get("plan", True) and (type(tab) is not int or not 0 <= tab < len(got["tabs"])):
         raise HTTPException(400, "Choose which part to use.")
@@ -596,8 +645,15 @@ async def save_gym(request: Request):
         store().put("gym_count", p["id"])
         store().put("gym", p)
     if body.get("history", True) and got["logged"]:
-        did = await run_in_threadpool(store().import_workouts, gym.as_history(got), gym.shares)
-        store().put("gym_import", did)
+        ws = gym.as_history(got)
+        did = await run_in_threadpool(store().import_workouts, ws, gym.shares, {x["source"] for x in ws if x.get("source")})
+        store().put("gym_import", {**did, "books": store().get("gym_books") or {}})
+        if book:
+            done = {b["name"] for b in got["blocks"] if b["on"] and b["start"]}
+            store().put("gym_books", {**(store().get("gym_books") or {}), bid: {
+                "tabs": [t["name"] for t in book["book"]["tabs"]], "first": book["first"], "starts": book["starts"], "in": sorted(done | set(known.get("in", []))),
+                "blocks": {**known.get("blocks", {}), **{b["name"]: {"start": b["start"], "weeks": b["weeks"]} for b in got["blocks"] if b["name"] in done}}}})
+            store().put("gym_book_count", max(int(bid), store().get("gym_book_count", 0)))
     store().put("gym_waiting", None)
     return {"added": did["new"], "updated": len(did["added"]) - did["new"]}
 
@@ -612,13 +668,95 @@ def undo_import():
         store().delete_workout(wid)
     for w in did["removed"]:
         store().add_workout(w)
+    store().put("gym_books", did.get("books") or {})
     store().put("gym_import", None)
     return {"ok": True}
 
 
 @_app.get("/api/gym/past")
 def past_workouts():
-    return {"months": gym.past(store().workouts(), _unit()), "liftlog": bool(liftlog.find())}
+    ws = store().workouts()
+    return {"months": gym.past(ws, _unit()), "names": len(gym.names_view(ws, store().get("lifts_apart") or [])["ask"])}
+
+
+# ── what lifts are called ──
+@_app.get("/api/gym/names")
+def lift_names():
+    return gym.names_view(store().workouts(), store().get("lifts_apart") or [])
+
+
+@_app.post("/api/gym/names")
+async def change_names(request: Request):
+    """{"join": [key, key]} makes two lifts one, under the first. {"apart": [key, key]} says they aren't. {"split": name} takes a name out."""
+    body, now = await _body(request), lift_names()
+    names, apart = dict(store().get("lift_names") or {}), store().get("lifts_apart") or []
+    pair = body.get("join") or body.get("apart")
+    if pair is not None:
+        known = {x["key"] for x in now["lifts"]}
+        if not isinstance(pair, list) or len(pair) != 2 or pair[0] == pair[1] or not all(isinstance(k, str) and k in known for k in pair):
+            raise HTTPException(400, "Choose two different lifts.")
+    if body.get("join"):
+        for w in store().workouts():
+            for e in w["exercises"]:
+                if gym.key(e) == pair[1]:
+                    names[" ".join(e["name"].lower().split())] = pair[0]
+        store().put("lift_names", names)
+        store().put("lifts_apart", [p for p in apart if sorted(pair) != p])
+    elif pair:
+        store().put("lifts_apart", apart + [sorted(pair)] if sorted(pair) not in apart else apart)
+    elif any(x["name"] == body.get("split") for g in now["joined"] for x in g["names"]):
+        name = " ".join(body["split"].lower().split())
+        was, own = muscles.key(name), muscles.plain(name)
+        others = {gym.key(e) for w in store().workouts() for e in w["exercises"] if " ".join(e["name"].lower().split()) != name}
+        names[name] = name if own in others else own  # its own again, even next to a lift it's usually read as
+        store().put("lift_names", names)
+        store().put("lifts_apart", apart + [sorted([was, names[name]])])
+    else:
+        raise HTTPException(400, "Choose a lift.")
+    return lift_names()
+
+
+# ── copies ──
+def _copied():
+    day = backup.last(store())
+    return day and gym.day_words(date.fromisoformat(day), date.today())
+
+
+def _backups():
+    while True:
+        try:
+            backup.copy(store())
+        except (OSError, sqlite3.Error) as e:
+            print(f"The daily copy failed: {e}")
+        time.sleep(3600)
+
+
+@_app.on_event("startup")
+def start_backups():
+    threading.Thread(target=_backups, daemon=True).start()
+
+
+@_app.get("/api/backup")
+def download_everything():
+    return Response(backup.pack(store()), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="stride-{date.today()}.zip"', "Cache-Control": "no-store"})
+
+
+@_app.post("/api/restore")
+async def bring_back(request: Request, sure: bool = False):
+    """Without `sure`, only says what's in the file and what it would replace."""
+    data = await request.body()
+    if len(data) > 100 * 1024 * 1024:
+        raise HTTPException(400, "That file is too big.")
+    try:
+        got = await run_in_threadpool(backup.unpack, data)
+        if not sure:
+            return {**backup.about(got), "here": {"workouts": len(store().workouts()), "runs": len(store().runs())}}
+        await run_in_threadpool(backup.restore, store(), got)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except (sqlite3.Error, TypeError, KeyError, OverflowError):
+        raise HTTPException(400, "That file couldn’t be brought back. Nothing was changed.")
+    return backup.about(got)
 
 
 @_app.post("/api/gym/restart")

@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main  # noqa: E402
-from core import gym, gymread, gymsheet, liftlog, lifts, muscles  # noqa: E402
+from core import gym, gymread, gymsheet, lifts, muscles  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -352,45 +352,3 @@ def test_what_was_logged_here_is_never_replaced(web):
     do(web, wid, {"add_exercise": "curl"}, {"e": 0, "s": 0, "w": 40, "r": 9, "done": True})
     web.post(f"/api/gym/workouts/{wid}/finish")
     assert old(web, f"{date.today()}\nCurl 30x10(8)\n") == {"added": 0, "updated": 0}
-
-
-def test_liftlog_history_comes_across(web, tmp_path, monkeypatch):
-    monkeypatch.setenv("LIFTLOG_DATA", str(tmp_path))
-    assert web.get("/api/gym/past").json()["liftlog"] is False and web.post("/api/gym/liftlog", json={}).status_code == 400
-    one = {"exercise": "Squat", "date": "2025-02-03", "weight": 100.0, "reps": 5, "unit": "kg", "rpe": 8, "date_is_estimated": True}
-    f = tmp_path / "liftlog_sets.json"
-    f.write_text(json.dumps({"meta": {"schema": 2}, "sets": [one, {**one, "exercise": "Bench", "unit": "lb"}, one, {"odd": 1}]}))
-    found = web.post("/api/gym/liftlog", json={}).json()
-    assert found["logged"] == 1 and found["guessed"] == 1 and found["look"][0]["exercises"] == [{"name": "Squat", "sets": "100 kg for 5, 5"}, {"name": "Bench", "sets": "100 lb for 5"}]
-    assert web.post("/api/gym/save", json={"plan": False}).json()["added"] == 1
-    assert web.get("/api/gym/lift?name=squat").json()["times"][0]["sets"] == "220.5 lb for 5, 5"
-
-
-def test_liftlogs_first_version_is_put_right(web, tmp_path, monkeypatch):
-    """It was turned away, though only the unit and some dates in it are wrong."""
-    monkeypatch.setenv("LIFTLOG_DATA", str(tmp_path))
-    f = tmp_path / "liftlog_sets.json"
-
-    def sets(tab, *days, guess=False, unit="kg", sheet="a.xlsx"):
-        return [{"exercise": "Squat", "date": d, "weight": 225.0, "reps": 5, "unit": unit, "rpe": 8, "date_is_estimated": guess, "source_sheet": sheet, "source_tab": tab} for d in days]
-
-    def load(*some, first=None, meta=None):
-        f.write_text(json.dumps({"meta": meta or {"sources": []}, "sets": sum(some, [])}))
-        return web.post("/api/gym/liftlog", json={"first": first}).json()
-
-    got = load(sets("2025.03.03 One", "2025-03-03", "2025-03-05"))
-    assert got["look"][0]["exercises"][0]["sets"] == "225 lb for 5" and "miss some weeks" in got["note"] and got["undated"] == 0
-    assert web.post("/api/gym/save", json={"plan": False}).json()["added"] == 2
-    # One a later version read before it kept a version number: right already.
-    assert load(sets("x", "2025-03-03", unit="lb") + sets("x", "2025-03-04", unit="kg") + sets("x", "2025-03-05", unit="lb"))["look"][1]["exercises"][0]["sets"] == "225 kg for 5"
-    # The year typed wrong in the middle one.
-    assert [d["when"] for d in load(sets("a", "2025-12-29"), sets("b", "2025-01-27"), sets("c", "2026-03-02"))["look"]] == ["Mon 29 Dec 2025", "Mon 26 Jan 2026", "Mon 2 Mar 2026"]
-    # Blocks with no date ask for the first, then follow on.
-    blocks = sets("Block 1", "2000-01-03", "2000-01-12", guess=True), sets("Block 2", "2000-03-27", guess=True)
-    assert (load(*blocks)["undated"], load(*blocks)["logged"]) == (3, 0)
-    got = load(*blocks, first="2024-05-08")
-    assert [d["when"] for d in got["look"]] == ["Mon 6 May 2024", "Wed 15 May 2024", "Mon 20 May 2024"] and got["undated"] == 0 and got["guessed"] == 3
-    assert load(blocks[0], sets("d", "2025-03-03", sheet="b.xlsx"))["logged"] == 1
-    assert "any sets" in load([])["detail"] and web.post("/api/gym/liftlog", json={"first": "x"}).status_code == 400
-    assert load(["odd", {"date": 5}], sets("a", "2025-03-03"))["logged"] == 1
-    assert load(sets("a", "2025-03-03"), meta={"schema": 2})["note"] == ""

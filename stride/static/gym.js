@@ -2,7 +2,7 @@
    What to put on the bar, percentages and estimates come from the server. */
 "use strict";
 
-const GYM = ["gym-past", "gym", "gym-day", "workout", "lift", "add-gym"];
+const GYM = ["gym-past", "gym", "gym-day", "workout", "lift", "lift-names", "add-gym"];
 const _setView = setView;
 setView = function (html) {             // eslint-disable-line no-func-assign
   document.documentElement.dataset.tone = GYM.includes(shown()) || (shown() === "progress" && progOf() === "gym") || (shown() === "today" && todayTone() === "gym") ? "gym" : "";
@@ -57,7 +57,7 @@ SCREENS["gym-past"] = {
   draw() {
     const m = gpast?.months;
     setView(`${band("All workouts", "", { pushed: true, buttons: iconButton("plus", "Bring in old workouts", "old-gym") })}<main class="body" id="body">${!m ? "" : !m.length ? empty("No workouts yet")
-      : `<div class="pad">${m.map((x) => `<div class="month"><h2>${esc(x.label)}</h2><span class="sub">${plural(x.workouts.length, "workout")}</span></div><div class="rows">${x.workouts.map((r) =>
+      : `<div class="pad"><div class="rows" style="margin-top:10px">${line("Lift names", gpast.names ? `${plural(gpast.names, "pair")} that may be one lift` : "Join or split the names a lift goes by", chev(), "lift-names", "")}</div>${m.map((x) => `<div class="month"><h2>${esc(x.label)}</h2><span class="sub">${plural(x.workouts.length, "workout")}</span></div><div class="rows">${x.workouts.map((r) =>
         line(r.title, facts(r.names, r.sub), `<span class="val">${esc(r.when)}</span>`, "open-workout", `data-id="${r.id}"`)).join("")}</div>`).join("")}</div>`}</main>`);
   },
   async load() {
@@ -65,6 +65,43 @@ SCREENS["gym-past"] = {
   },
 };
 ACT["gym-past"] = () => pushPage("gym-past");
+
+// ── What lifts are called ────────────────────────────────────────────────────
+let lnames = null;
+SCREENS["lift-names"] = {
+  draw() {
+    const n = lnames;
+    setView(`${band("Lift names", "", { pushed: true })}<main class="body" id="body">${!n ? "" : !n.lifts.length ? empty("No lifts yet") : `<div class="pad">
+      ${n.ask.length ? `<h2>Are these one lift?</h2><p class="sub">Joined, their history and records count together. You can split them again.</p>${n.ask.map((p, i) => `<section class="box pair"><p><b>${esc(p.a.name)}</b> <span class="sub">${plural(p.a.sets, "set")}</span></p><p><b>${esc(p.b.name)}</b> <span class="sub">${plural(p.b.sets, "set")}</span></p>
+        <div class="btns">${button("Keep apart", "pair", "", `data-i="${i}" data-k="apart"`)}${button("Join", "pair", "main", `data-i="${i}" data-k="join"`)}</div></section>`).join("")}` : ""}
+      ${n.lifts.length > 1 ? `<div class="btns">${button("Join two lifts", "join-two", "")}</div>` : ""}
+      ${n.joined.length ? `<h2>Joined</h2><p class="sub">Tap one to split a name off.</p><div class="rows">${n.joined.map((g, i) => line(g.name, `Also ${g.names.slice(1).map((x) => x.name).join(", ")}`, `<span class="val">${plural(g.sets, "set")}</span>${chev()}`, "joined", `data-i="${i}"`)).join("")}</div>` : ""}</div>`}</main>`);
+  },
+  async load() { try { lnames = await api("gym/names"); if (shown() === "lift-names") this.draw(); } catch (e) { if (!lnames) setBody("lift-names", failed(e, "again")); else problem(e); } },
+};
+async function rename(change, said) {
+  const y = $("#body")?.scrollTop || 0;
+  lnames = await api("gym/names", "POST", change);
+  if (gpast) gpast.names = lnames.ask.length;
+  if (shown() === "lift-names") { SCREENS["lift-names"].draw(); $("#body").scrollTop = y; }
+  snack(said);
+}
+ACT["lift-names"] = () => pushPage("lift-names");
+ACT.pair = async (el) => {
+  const p = lnames.ask[+el.dataset.i], { k } = el.dataset;
+  el.disabled = true;
+  try { await rename({ [k]: [p.a.key, p.b.key] }, k === "join" ? "Joined" : "Kept apart"); } catch (e) { el.disabled = false; problem(e); }
+};
+ACT.joined = (el) => {
+  const g = lnames.joined[+el.dataset.i];
+  openSheet(g.name, `<div class="rows" style="margin-top:14px">${g.names.map((x) => `<div class="row line"><span class="name">${esc(x.name)}<span class="sub">${plural(x.sets, "set")}</span></span><button class="do side" data-act="split" data-name="${esc(x.name)}">Split off</button></div>`).join("")}</div>`);
+};
+ACT.split = async (el) => { el.disabled = true; try { await rename({ split: el.dataset.name }, "Split off"); await closeLayer(); } catch (e) { el.disabled = false; problem(e); } };
+ACT["join-two"] = () => {
+  const all = [...lnames.lifts].sort((a, b) => a.name.localeCompare(b.name)).map((x) => `<option value="${esc(x.key)}">${esc(x.name)}</option>`).join("");
+  openSheet("Join two lifts", `<label class="field">Keep this name<select id="join-a">${all}</select></label><label class="field">Join this to it<select id="join-b">${all}</select></label><div class="btns">${button("Join", "join-these")}</div>`);
+};
+ACT["join-these"] = async (el) => { el.disabled = true; try { await rename({ join: [$("#join-a").value, $("#join-b").value] }, "Joined"); await closeLayer(); } catch (e) { el.disabled = false; problem(e); } };
 
 // ── One planned day ─────────────────────────────────────────────────────────
 let gday = null;
@@ -351,6 +388,7 @@ SCREENS["add-gym"] = {
         <label class="field" style="margin-top:8px">RPE, or empty for none<input id="fix-rpe" inputmode="decimal" autocomplete="off" value="${a.rpe || ""}"></label><div class="btns" style="margin-top:12px">${button("That’s right", "gym-fix")}</div></section>` : ""; },
   old() {
     const f = gpaste.found, some = f && f.look.length < f.logged;
+    if (f?.blocks.length) return this.blocks(f);
     setView(`${header("Old workouts", "", { pushed: true })}<main class="body" id="body"><div class="pad">${f ? `
       <p class="big" style="margin-top:8px;font-size:30px">${f.logged ? plural(f.logged, "workout") : "When was this?"}</p>${f.logged ? `<p class="sub" style="font-size:16px">${plural(f.sets, "set")}, ${f.from === f.to ? esc(f.from) : `${esc(f.from)} to ${esc(f.to)}`}</p>` : ""}
       ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
@@ -361,24 +399,57 @@ SCREENS["add-gym"] = {
       ${f.skipped.length ? `<h2>Couldn’t read</h2><p class="sub">These lines are left out. Go back to fix them.</p>${f.skipped.map((s) => `<p style="margin-top:6px;overflow-wrap:anywhere">${esc(s)}</p>`).join("")}` : ""}
       ${some ? '<p class="note">Here are the first and last few, to check.</p>' : ""}
       ${f.look.map((d) => `<h2>${esc(d.when)}${d.title ? `<span class="sub" style="font-weight:400"> ${esc(d.title)}</span>` : ""}</h2><div class="rows">${d.exercises.map((e) => `<div class="row line"><span class="name">${esc(e.name)}<span class="sub">${esc(e.sets)}</span></span></div>`).join("")}</div>`).join("")}`
-      : `${gpast?.liftlog ? `<div class="rows" style="margin-top:10px"><button class="row line" data-act="from-liftlog"><span class="name">Bring in from LiftLog<span class="sub">Everything your spreadsheets already put there</span></span>${chev()}</button></div>` : ""}
-      <label class="field" style="margin-top:14px">Paste old notes<textarea id="gym-text" rows="10" placeholder="Monday 16th Oct&#10;Back squat 255x5(8)/x5(9)&#10;&#10;Wednesday&#10;Bench 185x3(8)/x3(8)">${esc(gpaste.text)}</textarea></label>
+      : `<label class="field" style="margin-top:14px">Paste old notes<textarea id="gym-text" rows="10" placeholder="Monday 16th Oct&#10;Back squat 255x5(8)/x5(9)&#10;&#10;Wednesday&#10;Bench 185x3(8)/x3(8)">${esc(gpaste.text)}</textarea></label>
       <p class="note">As many weeks as you like. Days without a date are worked out from the ones around them.</p><p class="note">For a training spreadsheet, open the .xlsx file.</p>`}</div></main>
       <footer class="foot">${!f ? button("Open a file", "gym-file", "") + button("Read it", "gym-read") : button("Go back", "gym-back", "") + (f.undated ? button("Use this date", "old-date") : button("Bring them in", "gym-save"))}</footer>`);
   },
-  async load() { if (gpaste.old && !gpast) try { gpast = await api("gym/past"); if (shown() === "add-gym" && gpaste.old && !gpaste.found && !$("#gym-text").value) this.draw(); } catch { /* notes and files still work */ } },
+  // A workbook: what each block holds, and when it was.
+  blocks(f) {
+    const without = (n, one, why) => (n ? `<p class="note">${plural(n, "set")} ${n === 1 ? "is" : "are"} left out because ${n === 1 ? one : why}.</p>` : ""), first = f.blocks.some((b) => ["after", ""].includes(b.how));
+    setView(`${header("Old workouts", "", { pushed: true })}<main class="body" id="body"><div class="pad">
+      <p class="big" style="margin-top:8px;font-size:30px">${f.logged ? plural(f.logged, "workout") : f.undated ? "When was this?" : "Nothing chosen"}</p>${f.logged ? `<p class="sub" style="font-size:16px">${plural(f.sets, "set")}, ${esc(f.from)} to ${esc(f.to)}</p>` : ""}
+      ${first ? `<label class="field">Week 1 of ${esc(f.blocks.find((b) => ["after", ""].includes(b.how)).name)} started<input type="date" id="old-first" value="${esc(gpaste.first || "")}"></label>
+        <p class="note">${f.undated ? `${plural(f.undated, "workout")} ${f.undated === 1 ? "has" : "have"} no date. Blocks without one follow on from this day.` : "Blocks without a date follow on from this day."}</p>` : ""}
+      <h2>Blocks</h2><p class="sub">Tap one to change its date or leave it out.</p>
+      <div class="rows">${f.blocks.map((b, i) => line(b.name, facts(b.from || "No date yet", plural(b.weeks, "week"), BLOCK_HOW[b.how]), `<span class="val">${b.on ? plural(b.sets, "set") : "Left out"}</span>${chev()}`, "block", `data-i="${i}"`)).join("")}</div>
+      ${f.blocks.some((b) => b.on && b.had) ? '<p class="note">Blocks you’ve brought in before are updated, not added again. Workouts you changed in Stride stay as they are.</p>' : ""}
+      ${without(f.left_out.reps, "it has no number of reps, like “AMRAP”", "they have no number of reps, like “AMRAP”")}${without(f.left_out.weight, "its weight couldn’t be read", "their weights couldn’t be read")}
+      ${f.look.length ? `<h2>A few to check</h2>${f.look.map((d) => `<h3 class="dated">${esc(d.when)}</h3><div class="rows">${d.exercises.map((e) => `<div class="row line"><span class="name">${esc(e.name)}<span class="sub">${esc(e.sets)}</span></span></div>`).join("")}</div>`).join("")}` : ""}</div></main>
+      <footer class="foot">${button("Go back", "gym-back", "")}${f.undated ? button("Use this date", "old-date") : button("Bring them in", "gym-save", "main", f.ready ? "" : "disabled")}</footer>`);
+  },
+  load() {},
 };
 ACT["old-gym"] = () => { gpaste = { text: "", old: true }; pushPage("add-gym"); };
-const fromLiftlog = async () => { gymFound(await api("gym/liftlog", "POST", { first: gpaste.first })); gpaste.liftlog = true; };
-ACT["from-liftlog"] = async (el) => { el.disabled = true; try { await fromLiftlog(); } catch (e) { el.disabled = false; problem(e); } };
 ACT["old-date"] = async (el) => {
   const day = $("#old-first").value;
   if (!day) { $("#old-first").focus(); return snack("Choose the day first.", { kind: "warn" }); }
   el.disabled = true;
   gpaste.first = day;
-  try { if (gpaste.liftlog) await fromLiftlog(); else if (gpaste.file) await readWorkbook(gpaste.file); else await gymRead(gpaste.found.tabs[0].unit); } catch (e) { gpaste.first = null; el.disabled = false; problem(e); }
+  try { if (gpaste.file) await blockChange({ first: day }); else await gymRead(gpaste.found.tabs[0].unit); } catch (e) { gpaste.first = null; el.disabled = false; problem(e); }
 };
 document.addEventListener("change", (e) => { if (e.target.id === "old-first" && gpaste.first && e.target.value) ACT["old-date"](e.target); });
+const BLOCK_HOW = { calendar: "dated by its calendar", year: "year put right", twice: "date shared with another", before: "just before the next", chosen: "your date" };
+async function blockChange(change) {
+  const y = $("#body")?.scrollTop || 0;
+  gpaste.found = await api("gym/dates", "POST", change);
+  gpaste.first = gpaste.found.first;
+  SCREENS["add-gym"].draw();
+  $("#body").scrollTop = y;
+}
+ACT.block = (el) => {
+  const b = gpaste.found.blocks[+el.dataset.i], n = b.left_out;
+  openSheet(b.name, `<p class="sub" style="font-size:16px">${facts(plural(b.workouts, "workout"), plural(b.sets, "set"), n.reps && `${n.reps} without reps`, n.weight && `${n.weight} with a weight I couldn’t read`)}</p>
+    <label class="field">Week 1 starts<input type="date" id="block-start" value="${esc(b.start || "")}"></label>
+    <div class="btns">${button(b.on ? "Leave it out" : "Bring it in", "block-on", "", `data-name="${esc(b.name)}" data-on="${b.on ? "" : 1}"`)}${button("Use this date", "block-date", "main", `data-name="${esc(b.name)}"`)}</div>
+    ${b.how === "chosen" ? `<button class="do" data-act="block-date" data-name="${esc(b.name)}" data-clear="1">Go back to the date Stride worked out</button>` : ""}`);
+};
+ACT["block-on"] = async (el) => { el.disabled = true; try { await blockChange({ name: el.dataset.name, on: !!el.dataset.on }); await closeLayer(); } catch (e) { el.disabled = false; problem(e); } };
+ACT["block-date"] = async (el) => {
+  const start = el.dataset.clear ? null : $("#block-start").value;
+  if (start === "") return $("#block-start").focus();
+  el.disabled = true;
+  try { await blockChange({ name: el.dataset.name, start }); await closeLayer(); } catch (e) { el.disabled = false; problem(e); }
+};
 ACT["add-gym"] = () => { gpaste = { text: "" }; pushPage("add-gym"); };
 function gymFound(found) {
   Object.assign(gpaste, { found, tab: found.tabs.length - 1, at: 0, fixes: {}, history: found.logged > 0, plan: !gpaste.old, start: undefined });
@@ -387,7 +458,7 @@ function gymFound(found) {
 async function gymRead(unit) { gymFound(await api("gym/check", "POST", { text: gpaste.text, unit, old: gpaste.old, first: gpaste.first })); }
 ACT["gym-read"] = async (el) => { gpaste.text = $("#gym-text").value; el.disabled = true; try { await gymRead(); } catch (e) { el.disabled = false; problem(e); } };
 ACT["gym-unit"] = async (el) => { try { await gymRead(el.dataset.v); } catch (e) { problem(e); } };
-ACT["gym-back"] = () => { gpaste.found = gpaste.first = gpaste.file = gpaste.liftlog = null; SCREENS["add-gym"].draw(); };
+ACT["gym-back"] = () => { gpaste.found = gpaste.first = gpaste.file = null; SCREENS["add-gym"].draw(); };
 ACT["gym-flip"] = (el) => {
   const { key } = el.dataset, y = $("#body").scrollTop;
   gpaste[key] = !gpaste[key];
@@ -426,10 +497,11 @@ async function gymFile(file) {
 async function readWorkbook(file) {
   const end = snack("Reading the workbook", { kind: "work" });
   try {
-    const r = await fetch(`${API}/gym/file?old=${!!gpaste.old}&first=${gpaste.first || ""}`, { method: "POST", body: file });
+    const r = await fetch(`${API}/gym/file?old=${!!gpaste.old}`, { method: "POST", body: file });
     const got = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(got.detail || "That file couldn’t be read.");
     gpaste.file = file;
+    gpaste.first = got.first;
     gymFound(got);
   } finally { end(); }
 }

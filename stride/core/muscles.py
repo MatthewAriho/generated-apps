@@ -2,20 +2,31 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
+from functools import lru_cache
 
 SHORT = {"comp": "competition", "db": "dumbbell", "bb": "barbell", "ohp": "overhead press", "rdl": "romanian deadlift", "dl": "deadlift",
          "sldl": "stiff leg deadlift", "gm": "good morning", "ssb": "safety squat bar", "bw": "bodyweight", "tng": "touch and go",
-         "flye": "fly", "flyes": "fly", "flys": "fly", "flies": "fly", "presses": "press", "crunches": "crunch", "lunges": "lunge"}
+         "conv": "conventional", "cg": "close grip", "pusdown": "pushdown", "hookyling": "hooklying", "flye": "fly", "flyes": "fly", "flys": "fly", "flies": "fly", "presses": "press", "crunches": "crunch", "lunges": "lunge"}
 KEEP_S = ("press", "abs", "triceps", "biceps", "cross", "glutes", "lats", "hamstrings", "quads", "t")
-JOIN = [(r"\bbench press\b", "bench"), (r"\b(pull|push|chin|sit|step) (up|down)\b", r"\1\2"), (r"\bskull crusher\b", "skullcrusher")]
+JOIN = [(r"\b(\d+)ct\b", r"\1 count"), (r"\bbss( squat)?\b", "bulgarian split squat"), (r"\bbench press\b", "bench"), (r"\b(pull|push|chin|sit|step) (up|down)\b", r"\1\2"), (r"\bskull crusher\b", "skullcrusher")]
+
+
+NAMES = {}  # names joined or split by hand: {name in small letters: key}. The store keeps them
 
 
 def key(name) -> str:
+    return NAMES.get(" ".join(name.lower().split())) or plain(name)
+
+
+@lru_cache(4096)
+def plain(name) -> str:
     """The same for "Lat pull-downs" and "Lat pulldown". Anything that makes a lift a
     different one (paused, close grip, 45°) stays, as LiftLog learned."""
-    text = re.sub(r"[^a-z0-9]+", " ", name.lower().replace("°", " degree "))
+    text = re.sub(r"[^a-z0-9]+", " ", name.lower().replace("°", " degree ").replace("&", " and "))
     words = [SHORT.get(w, w) for w in text.split()]
     words = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") and w not in KEEP_S else w for w in words]
+    words = [SHORT.get(w, w) for w in words]  # "RDLs"
     text = " ".join(words)
     for a, b in JOIN:
         text = re.sub(a, b, text)
@@ -53,7 +64,7 @@ SMALL = re.compile(r"curl|raise|extension|fly|pushdown|face pull|plank|calf|abdu
 
 
 def worked(name) -> tuple[list[str], list[str]]:
-    k = key(name)
+    k = plain(name)
     for words, main, also in _RULES:
         if re.search(words, k):
             return main, also
@@ -62,7 +73,7 @@ def worked(name) -> tuple[list[str], list[str]]:
 
 def big(name) -> bool:
     """One that needs a long rest."""
-    return bool(worked(name)[0]) and not SMALL.search(key(name))
+    return bool(worked(name)[0]) and not SMALL.search(plain(name))
 
 
 def day(exercises) -> dict:
@@ -79,3 +90,27 @@ def day(exercises) -> dict:
     direct = {m for name, _ in exercises for m in worked(name)[0]}
     main = [m for m in order if m in direct and count[m] >= count[order[0]] / 2]
     return {"main": main, "also": [m for m in order if m not in main]}
+
+
+# ── names that might be the same lift ──
+_ALIKE = [(r"\bhamstring curl\b", "leg curl"), (r"\bhyperextension\b", "back extension"), (r"\bmedium grip\b", "mid grip"), (r"\bbulgarian$", "bulgarian split squat"),
+          (r"\b(chin|pull)up\b", "pullup"), (r"\beach arm\b|\b(lat|chest|barbell|bodyweight|bicep|tricep)s?\b", ""), (r"\s+", " ")]
+
+
+def loose(k):
+    for a, b in _ALIKE:
+        k = re.sub(a, b, k)
+    return sorted(k.split())
+
+
+def alike(x, y) -> bool:
+    """Could two lifts be one, spelt or said another way? From `loose`. Never when a number differs."""
+    if x == y:
+        return bool(x)
+    if len(x) != len(y) or [w for w in x if w.isdigit()] != [w for w in y if w.isdigit()]:
+        return False
+    odd = set(x) ^ set(y)
+    if len(odd) != 2:
+        return False
+    one, two = odd
+    return min(len(one), len(two)) > 4 and SequenceMatcher(None, one, two).ratio() > .85

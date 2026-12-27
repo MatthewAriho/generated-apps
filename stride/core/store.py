@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import sessions
+from . import muscles, sessions
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, source TEXT NOT NULL, name
   metres REAL NOT NULL, seconds REAL NOT NULL, heart REAL, heart_max REAL, climb REAL, streams TEXT);
 CREATE INDEX IF NOT EXISTS runs_start ON runs(start);
 CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL, title TEXT NOT NULL, slot TEXT, done TEXT,
-  imported INTEGER NOT NULL DEFAULT 0, exercises TEXT NOT NULL);
+  imported INTEGER NOT NULL DEFAULT 0, exercises TEXT NOT NULL, source TEXT);
 """
 NOW = "strftime('%Y-%m-%dT%H:%M:%f', 'now')"
 RUN_FIELDS = ("id", "source", "name", "start", "metres", "seconds", "heart", "heart_max", "climb")
@@ -35,9 +35,15 @@ class Store:
         new = not self.path.exists()
         with self._db() as db:
             db.executescript(SCHEMA)
+            if "source" not in {r["name"] for r in db.execute("PRAGMA table_info(workouts)")}:
+                db.execute("ALTER TABLE workouts ADD COLUMN source TEXT")  # which block of which spreadsheet
             if new:
                 db.execute("INSERT INTO sessions (name, plan) VALUES ('', ?)", (json.dumps(sessions.EXAMPLE),))
         os.chmod(str(self.path), 0o600)  # the Strava key is in here
+        self.names_changed()
+
+    def names_changed(self):
+        muscles.NAMES = self.get("lift_names") or {}
 
     @contextmanager
     def _db(self):
@@ -61,6 +67,8 @@ class Store:
                 db.execute("DELETE FROM settings WHERE key = ?", (key,))
             else:
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, json.dumps(value)))
+        if key == "lift_names":
+            self.names_changed()
 
     # ── sessions ──
     def sessions(self) -> list[dict]:
@@ -129,8 +137,8 @@ class Store:
 
     def add_workout(self, w) -> int:
         with self._db() as db:
-            return db.execute("INSERT INTO workouts (id, date, title, slot, done, imported, exercises) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                              (w.get("id"), w["date"], w["title"], w.get("slot"), w.get("done"), w.get("imported", 0), json.dumps(w["exercises"]))).lastrowid
+            return db.execute("INSERT INTO workouts (id, date, title, slot, done, imported, exercises, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                              (w.get("id"), w["date"], w["title"], w.get("slot"), w.get("done"), w.get("imported", 0), json.dumps(w["exercises"]), w.get("source"))).lastrowid
 
     def change_workout(self, wid, work):
         """Read, change and write in one go, so two quick taps can't undo each other."""
@@ -141,7 +149,8 @@ class Store:
                 return None
             w = {**dict(row), "exercises": json.loads(row["exercises"])}
             work(w)
-            db.execute("UPDATE workouts SET date = ?, title = ?, done = ?, exercises = ? WHERE id = ?",
+            # Changed by hand, it's yours: a newer copy of the spreadsheet leaves it alone.
+            db.execute("UPDATE workouts SET date = ?, title = ?, done = ?, exercises = ?, imported = 0 WHERE id = ?",
                        (w["date"], w["title"], w["done"], json.dumps(w["exercises"]), wid))
             return w
 
@@ -149,15 +158,23 @@ class Store:
         with self._db() as db:
             return db.execute("DELETE FROM workouts WHERE id = ?", (wid,)).rowcount
 
-    def import_workouts(self, ws, same) -> dict:
+    def import_workouts(self, ws, same, sources=()) -> dict:
         """Adds old workouts, and gives what's needed to undo it. A newer copy replaces the older
-        one; `same` says if two are copies. What was logged in Stride always stays."""
+        one; `same` says if two are copies. What was logged or changed in Stride always stays.
+        `sources` are spreadsheet blocks these replace, whatever days they were on."""
         added, removed, new = [], [], 0
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = [{**dict(r), "exercises": json.loads(r["exercises"])} for r in db.execute("SELECT * FROM workouts WHERE done IS NOT NULL")]
-            by_day = {}
+            by_day, block = {}, [r for r in rows if r["imported"] and r["source"] in sources]
+            still = {(w["source"], w["date"], json.dumps([w["title"], w["exercises"]])) for w in ws if w.get("source")}
+            gone = [r for r in block if (r["source"], r["date"], json.dumps([r["title"], r["exercises"]])) not in still]
+            db.executemany("DELETE FROM workouts WHERE id = ?", [(r["id"],) for r in gone])
+            removed += gone
+            had = {(r["source"], r["date"]) for r in gone}
             for r in rows:
+                if r in gone:
+                    continue
                 by_day.setdefault(r["date"], []).append(r)
             for w in ws:
                 old = [r for r in by_day.get(w["date"], []) if same(r, w)]
@@ -165,7 +182,7 @@ class Store:
                     continue
                 db.executemany("DELETE FROM workouts WHERE id = ?", [(r["id"],) for r in old])
                 removed += old
-                new += not old
-                added.append(db.execute("INSERT INTO workouts (date, title, done, imported, exercises) VALUES (?, ?, ?, 1, ?)",
-                                        (w["date"], w["title"], w["date"], json.dumps(w["exercises"]))).lastrowid)
+                new += not old and (w.get("source"), w["date"]) not in had
+                added.append(db.execute("INSERT INTO workouts (date, title, done, imported, exercises, source) VALUES (?, ?, ?, 1, ?, ?)",
+                                        (w["date"], w["title"], w["date"], json.dumps(w["exercises"]), w.get("source"))).lastrowid)
         return {"added": added, "removed": removed, "new": new}

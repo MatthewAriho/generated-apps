@@ -26,7 +26,7 @@ def working(e):
 def logged_set(s, unit):
     """A set read from notes or a sheet, as one that's been done."""
     return {"reps": str(s["reps"]), "lo": s["reps"], "hi": s["reps"], **({"warm": True} if s["warm"] else {}),
-            "aw": s["w"], "au": s.get("unit") or unit, "ar": s["reps"], "ae": s["rpe"], "done": True}
+            "aw": s["w"], "au": s.get("unit") or unit, "ar": s["reps"], "ae": s["rpe"], "done": True, **({"time": True} if s.get("time") else {})}
 
 
 # ── the programme ──
@@ -315,7 +315,7 @@ def home(p, history, going, unit, week=None, today=None) -> dict:
 
 def recent(w, unit, today):
     sets = [s for e in w["exercises"] for s in working(e)]
-    lifted = sum(convert(s["aw"], s["au"], unit) * s["ar"] for s in sets if s.get("aw"))
+    lifted = sum(convert(s["aw"], s["au"], unit) * s["ar"] for s in sets if s.get("aw") and not s.get("time"))
     return {"id": w["id"], "title": w["title"], "when": day_words(date.fromisoformat(w["date"]), today, True),
             "sub": ", ".join(x for x in (plural(len(sets), "set"), f"{round(lifted):,} {unit} lifted" if lifted else "") if x)}
 
@@ -406,7 +406,7 @@ def summary(found, unit) -> dict:
     look = [{"when": f"{date.fromisoformat(x['date']):%a} {pretty(x['date'])}", "title": x["title"], "guessed": x.get("guessed", False), "exercises": [
         {"name": e["name"], "sets": short([logged_set(s, own) for s in e["sets"] if not s["warm"]] or [logged_set(s, own) for s in e["sets"]], own if not e["sets"][0].get("unit") else e["sets"][0]["unit"])}
         for e in x["exercises"] if e["sets"]]} for x in (logs if len(logs) <= 6 else logs[:2] + logs[-3:])]
-    return {"look": look, "guessed": sum(x.get("guessed", False) for x in logs), "sets": sum(len(e["sets"]) for x in logs for e in x["exercises"]), "tabs": tabs, "ask": found.get("ask", []), "skipped": found.get("skipped", [])[:10], "undated": found.get("undated", 0), "note": found.get("note", ""), "logged": len(set(dates)),
+    return {"look": look, "guessed": sum(x.get("guessed", False) for x in logs), "sets": sum(len(e["sets"]) for x in logs for e in x["exercises"]), "tabs": tabs, "ask": found.get("ask", []), "skipped": found.get("skipped", [])[:10], "undated": found.get("undated", 0), "blocks": [{**b, "from": b["start"] and pretty(b["start"])} for b in found.get("blocks", [])], "left_out": {k: sum(b["left_out"].get(k, 0) for b in found.get("blocks", []) if b["on"]) for k in ("reps", "weight")}, "logged": len(dates),
             "from": pretty(dates[0]) if dates else "", "to": pretty(dates[-1]) if dates else ""}
 
 
@@ -426,12 +426,35 @@ def with_seeds(p):
 
 
 def as_history(found) -> list[dict]:
-    """What was already lifted, as finished workouts: one for each day."""
+    """What was already lifted, as finished workouts: one for each day of each block."""
     unit, by_day = found["tabs"][0]["programme"]["unit"] if found["tabs"] else "lb", {}
     for x in found["logged"]:
-        w = by_day.setdefault(x["date"], {"date": x["date"], "title": x["title"], "exercises": []})
+        w = by_day.setdefault((x["date"], x.get("source")), {"date": x["date"], "title": x["title"], "exercises": [], **({"source": x["source"]} if x.get("source") else {})})
         w["title"] = w["title"] or x["title"]
         w["exercises"] += [{"name": e["name"], "note": "", "sets": [logged_set(s, unit) for s in e["sets"]]} for e in x["exercises"]]
     for w in by_day.values():
         w["title"] = w["title"] or f"{date.fromisoformat(w['date']):%A}"
     return list(by_day.values())
+
+
+# ── one lift, several names ──
+def names_view(history, apart) -> dict:
+    """Every lift with the names it goes by, and pairs that may be one lift. `apart` are pairs that aren't."""
+    groups = {}
+    for w in history:
+        for e in w["exercises"]:
+            g = groups.setdefault(key(e), {})
+            name = " ".join(e["name"].split())
+            g[name] = g.get(name, 0) + len(working(e))
+    lifts_ = []
+    for k, g in groups.items():
+        same = {}
+        for n, c in g.items():  # capitals aren't another name
+            old = next((o for o in same if o.lower() == n.lower()), None)
+            same[old or n] = same.get(old or n, 0) + c
+        names = sorted(same.items(), key=lambda x: -x[1])
+        lifts_.append({"key": k, "name": names[0][0], "sets": sum(same.values()), "names": [{"name": n, "sets": c} for n, c in names]})
+    lifts_.sort(key=lambda x: -x["sets"])
+    loose = [muscles.loose(muscles.plain(x["name"])) for x in lifts_]
+    ask = [{"a": x, "b": y} for i, x in enumerate(lifts_) for j, y in enumerate(lifts_[i + 1:], i + 1) if muscles.alike(loose[i], loose[j]) and sorted((x["key"], y["key"])) not in apart]
+    return {"ask": ask, "joined": [x for x in lifts_ if len(x["names"]) > 1], "lifts": [{"key": x["key"], "name": x["name"], "sets": x["sets"]} for x in lifts_]}

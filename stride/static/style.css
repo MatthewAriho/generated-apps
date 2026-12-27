@@ -35,6 +35,7 @@ body { font-variant-numeric: tabular-nums; }
 
 /* Setting up */
 .box { border-radius: 14px; background: var(--surface); padding: 2px 14px 2px 16px; margin-top: 12px; }
+.box.pair { padding: 12px 14px 14px 16px; } .box.pair .btns { margin-top: 10px; } .box.pair .btn:not(.main) { background: var(--bg); } a.row.do { text-decoration: none; } h3.dated { margin-top: 14px; font-size: 16px; } .do.side { width: auto; flex: none; padding: 0 4px 0 12px; }
 .box.again { background: none; border: 2px solid var(--accent); padding: 0 12px 0 14px; }
 .step { min-height: 58px; display: flex; align-items: center; gap: 4px; }
 .step + .step, .step + .do { border-top: 1px solid var(--line); }

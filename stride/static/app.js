@@ -379,6 +379,9 @@ SCREENS.settings = {
           '<button class="row do" data-act="sync">Check now</button>', '<button class="row do" data-act="disconnect">Disconnect Strava</button>']
         : ['<button class="row do" data-act="strava">Connect Strava</button>'], conf.problem ? `<p>${esc(conf.problem)}</p>` : "")}
       ${group("", ['<button class="row do" data-act="import">Bring in runs from a file</button>'], "<p>Strava’s activities.csv, Samsung Health’s exercise file, or a table with date, distance in km and time.</p>")}
+      ${group("Backups", [`<div class="row"><span class="name">Copy on the NAS<span class="sub">Made each day, and thinned out as they age</span></span><span class="val">${esc(conf.backup || "Not yet")}</span></div>`,
+        `<a class="row do" href="${API}/backup" download>Download everything</a>`, '<button class="row do" data-act="restore">Bring back a download</button>'],
+        "<p>If the NAS fails, its copies go with it. Keep a download on your computer or in Drive now and then. It opens in Excel too.</p>")}
       ${group("App", [themeRow(), ...appRows()])}` : ""}</main>`);
   },
   async load() { try { conf = await api("settings"); if (shown() === "settings") this.draw(); } catch (e) { if (!conf) setBody("settings", failed(e, "again")); } },
@@ -432,6 +435,34 @@ ACT.import = () => {
   $("#runs-file")?.remove();
   document.body.insertAdjacentHTML("beforeend", '<input type="file" id="runs-file" accept=".csv,text/csv" hidden>');
   $("#runs-file").click();
+};
+ACT.restore = () => {
+  $("#restore-file")?.remove();
+  document.body.insertAdjacentHTML("beforeend", '<input type="file" id="restore-file" accept=".zip,application/zip" hidden>');
+  $("#restore-file").click();
+};
+let bringBack = null;
+async function sendBackup(sure) {
+  const r = await fetch(`${API}/restore?sure=${sure}`, { method: "POST", body: bringBack }).catch(() => { throw new Error("Couldn’t reach Stride."); });
+  const got = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(got.detail || "That file couldn’t be read.");
+  return got;
+}
+document.addEventListener("change", async (e) => {
+  if (e.target.id !== "restore-file" || !e.target.files[0]) return;
+  bringBack = e.target.files[0];
+  const end = snack("Reading the file", { kind: "work" });
+  try {
+    const got = await sendBackup(false);
+    end();
+    openSheet("Bring back this download?", `<p style="margin-top:12px">Made ${esc(got.made)}, with ${plural(got.workouts, "workout")} and ${plural(got.runs, "run")}.</p>
+      <p class="note">It takes the place of what’s here now: ${plural(got.here.workouts, "workout")}, ${plural(got.here.runs, "run")}, your plans and your settings. A copy of those is kept on the NAS first. Strava stays connected.</p>
+      <div class="btns">${button("Cancel", "close", "")}${button("Bring it back", "restore-go")}</div>`);
+  } catch (x) { end(); problem(x); }
+});
+ACT["restore-go"] = async (el) => {
+  el.disabled = true;
+  try { await sendBackup(true); location.replace("/stride/"); } catch (e) { el.disabled = false; problem(e); }
 };
 async function importFile(file) {
   snack("Reading the file", { kind: "work" });

@@ -22,10 +22,19 @@ one is there that day or a day either side; your own ticks win.
 
 **Gym** reads a plan from pasted notes (`core/gymread.py`: "Back squat 255x5(8)/x5(9)" is
 weight x reps with RPE, a missing weight is the one before) or tables, or from a training
-spreadsheet (`core/gymsheet.py`, the two layouts LiftLog reads). What was already lifted
-comes in as history, also from LiftLog's own file when it's on the same NAS (`core/liftlog.py`). `core/gym.py` picks the weights: percentages of today's top set, or
+spreadsheet (`core/gymsheet.py`, the two layouts LiftLog reads). `core/gym.py` picks the weights: percentages of today's top set, or
 a little more once every set reached the top of its range. Changes wait on the phone
 until the server has them. Weights keep the unit they were lifted in.
+
+**Old workouts** come from the original spreadsheets, a block for each tab. Every workout
+remembers its block, so opening a newer copy updates it instead of adding it again; one
+changed in Stride is left alone. `gymsheet.when` works out dates, and each can be changed
+before saving. `core/muscles.py` decides which names are one lift; "Lift names" joins or
+splits the rest.
+
+**Copies** (`core/backup.py`): one a day in `~/.stride/backups`, every day for two weeks and
+then one a month for a year. "Download everything" in Settings gives a zip with `stride.json`,
+which can be brought back, and tables for Excel. It leaves out the Strava key.
 
 **The timer** is one sound file for the whole session, made by `core/track.py` from
 the recordings in `cues/`. A phone keeps sound going with the screen off, and
