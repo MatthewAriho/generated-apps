@@ -236,7 +236,7 @@ ACT["delete-session"] = async () => {
 };
 
 // ── Runs ────────────────────────────────────────────────────────────────────
-let list = null, syncing = false;
+let list = null, syncing = false, sortBy = "new";
 const getRuns = `<div class="btns" style="flex-direction:column;width:100%;max-width:300px">${button("Connect Strava", "strava")}${button("Bring in a file", "import", "")}</div>`;
 SCREENS.runs = {
   draw() {
@@ -246,12 +246,12 @@ SCREENS.runs = {
     if (!list) return "";
     if (!list.months.length) return list.problem && !syncing ? empty("Strava isn’t sharing your runs", list.problem, button("Bring in a file", "import")) : list.strava ? empty(syncing ? "Getting your runs" : "No runs yet", syncing ? "The first time takes a minute." : "Runs you record on Strava show up here.")
       : empty("Your runs go here", "They come from Strava by themselves, or from a file.", getRuns);
-    return `<div class="pad">${list.months.map((m) => `<div class="month"><h2>${esc(m.label)}</h2><span class="sub">${m.km} km</span></div><div class="rows">${m.runs.map((r) =>
+    return `<div class="pad">${seg("Order", "sort", [["new", "Newest"], ["fast", "Fastest"], ["long", "Longest"]], sortBy)}${list.months.map((m) => `<div class="month"><h2>${esc(m.label)}</h2><span class="sub">${m.km} km</span></div><div class="rows">${m.runs.map((r) =>
       `<button class="row line" data-act="run" data-id="${esc(r.id)}"><span class="name">${esc(r.name)}<span class="sub">${facts(esc(r.day), r.time, r.heart && `heart ${r.heart}`)}</span></span>
        <strong>${r.km} km<span class="sub">${r.pace} per km</span></strong></button>`).join("")}</div>`).join("")}</div>`;
   },
   async load() {
-    try { list = await api("runs"); setBody("runs", this.html()); } catch (e) { if (!list) setBody("runs", failed(e, "again")); }
+    try { list = await api(`runs?sort=${sortBy}`); setBody("runs", this.html()); } catch (e) { if (!list) setBody("runs", failed(e, "again")); }
   },
 };
 async function sync(auto) {
@@ -272,27 +272,50 @@ async function sync(auto) {
   }
   if (shown() === "runs") setBody("runs", SCREENS.runs.html());
 }
+ACT.sort = (el) => { sortBy = el.dataset.v; SCREENS.runs.load(); };
 ACT.sync = () => (list && !list.strava ? ACT.strava() : sync());
 
-let one = null, by = "1000";
+let one = null, by = "", show_ = "pace", part = null;
 SCREENS.run = {
   draw() {
     const r = one;
-    setView(`${band(r.name, `<p class="huge">${r.km} km</p><p class="soft">${esc(r.day)}</p>${r.facts ? `<div class="facts">${r.facts.map(([k, v]) => `<span><strong>${v}</strong><span class="soft">${k}</span></span>`).join("")}</div>` : ""}`, { pushed: true })}
-      <main class="body" id="body"><div class="pad" style="padding-top:8px">${!r.facts ? '<p class="note">Loading the splits</p>' : `
-        ${r.choices.length ? seg("Splits", "by", r.choices, r.by) : ""}
-        ${r.bars.length ? `<h2>${esc(r.title)}</h2>${r.bars.map((b) => `<div class="split${b.best ? " best" : ""}${b.soft ? " soft" : ""}"><span>${b.name}</span><span class="bar"><i style="width:${b.width}%"></i></span>${b.note ? `<span class="sub">${b.note}</span>` : ""}<strong>${b.pace}</strong></div>`).join("")}<p class="note">Longer bars are faster.</p>`
-          : `<p class="note${r.note ? " bad" : ""}">${esc(r.note || "There are no splits for this one.")}</p>`}
-        ${r.source === "file" ? '<button class="do" data-act="delete-run">Delete this run</button>' : ""}`}</div></main>`);
+    setView(`${band(r.name, "", { pushed: true })}<main class="body long" id="body"><section class="head"><div class="in"><p class="huge">${r.km} km</p><p class="soft">${esc(r.day)}</p>
+        ${r.facts ? `<div class="facts">${r.facts.map(([k, v]) => `<span><strong>${v}</strong><span class="soft">${k}</span></span>`).join("")}</div>` : ""}</div></section>${!r.facts ? '<p class="note pad">Loading the splits</p>' : `
+      ${r.chart ? plot(r.chart) : ""}<div class="pad">
+        ${r.choices.length ? `<h2>Splits</h2><div class="picks" role="group" aria-label="Splits">${r.choices.map(([v, t]) => `<button data-act="by" data-v="${v}" aria-pressed="${v === r.by}">${t}</button>`).join("")}</div>` : ""}
+        ${r.title ? `<h2>${esc(r.title)}</h2>` : ""}
+        ${r.summary?.length ? `<div class="rows">${r.summary.map((x) => `<div class="row line"><span class="name">${x.name}<span class="sub">${x.sub}</span></span><strong>${x.pace}<span class="sub">per km</span></strong></div>`).join("")}</div>` : ""}
+        ${r.bars.length ? `<div id="splits">${r.bars.map((b, i) => `<button class="split${b.best ? " best" : ""}${b.soft ? " soft" : ""}${r.by === "intervals" ? " named" : ""}" data-act="part" data-i="${i}" aria-expanded="false"><span>${b.name}</span><span class="bar"><i style="width:${b.width}%"></i></span><strong>${b.pace}</strong></button>`).join("")}</div><p class="note">Longer bars are faster. Tap one to see it on the chart.</p>`
+          : `<p class="note${r.note ? " bad" : ""}">${esc(r.note || (r.choices.length ? r.by === "intervals" ? "No clear fast and easy parts in this one." : "It’s too short to split." : "There are no splits for this one."))}</p>`}
+        ${r.source === "file" ? '<button class="do" data-act="delete-run">Delete this run</button>' : ""}</div>`}</main>`);
+    const chosen = $(".picks [aria-pressed=true]");
+    if (chosen) chosen.parentNode.scrollLeft = chosen.offsetLeft - 60;
+    if (r.chart) startPlot(r);
   },
   async load() {
     const id = one.id;
-    try { const r = await api(`runs/${encodeURIComponent(id)}?by=${by}`); if (one?.id === id && shown() === "run") { one = r; this.draw(); } }
-    catch (e) { problem(e, () => SCREENS.run.load()); }
+    try {
+      const r = await api(`runs/${encodeURIComponent(id)}?by=${by}&show=${show_}`);
+      if (one?.id !== id || shown() !== "run") return;
+      const y = $("#body").scrollTop;
+      one = r; part = null; this.draw(); $("#body").scrollTop = y;
+    } catch (e) { problem(e, () => SCREENS.run.load()); }
   },
 };
-ACT.run = (el) => { one = list.months.flatMap((m) => m.runs).find((r) => r.id === el.dataset.id); by = "1000"; pushPage("run"); };
+ACT.run = (el) => { one = list.months.flatMap((m) => m.runs).find((r) => r.id === el.dataset.id); by = ""; pushPage("run"); };
 ACT.by = (el) => { by = el.dataset.v; SCREENS.run.load(); };
+ACT.show = (el) => { show_ = el.dataset.v; SCREENS.run.load(); };
+ACT.part = (el) => {
+  const i = +el.dataset.i, on = part !== i;
+  $("#splits .open")?.remove();
+  document.querySelectorAll("#splits [aria-expanded=true]").forEach((b) => b.setAttribute("aria-expanded", "false"));
+  part = on ? i : null;
+  if (on) {
+    el.setAttribute("aria-expanded", "true");
+    el.insertAdjacentHTML("afterend", `<div class="open facts">${one.bars[i].facts.map(([k, v]) => `<span><strong>${v}</strong><span class="sub">${k}</span></span>`).join("")}</div>`);
+  }
+  one.mark?.(on ? one.bars[i] : null);
+};
 ACT["delete-run"] = async () => { try { await api(`runs/${encodeURIComponent(one.id)}`, "DELETE"); await closeLayer(); snack("Deleted"); } catch (e) { problem(e); } };
 
 // ── Progress ────────────────────────────────────────────────────────────────

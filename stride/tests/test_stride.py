@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main  # noqa: E402
-from core import csv_import, plan, runs, sessions, strava, track  # noqa: E402
+from core import csv_import, parts, plan, runs, sessions, strava, track  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -126,18 +126,97 @@ def made(parts):
 
 
 def test_splits():
-    s = runs.splits(made([(400, 2.5), (250, 4)]), 1000)
+    s = parts.splits(made([(400, 2.5), (250, 4)]), 1000)
     assert [round(x["seconds"]) for x in s] == [400, 250]
-    s = runs.splits(made([(500, 2.5)]), 1000)
+    s = parts.splits(made([(500, 2.5)]), 1000)
     assert (round(s[1]["metres"]), s[1]["whole"]) == (250, False)
-    assert runs.splits({"distance": [], "time": []}, 1000) == []
+    assert parts.splits({"distance": [], "time": []}, 1000) == []
 
 
 def test_finds_the_intervals_and_leaves_steady_runs_alone():
-    found = runs.intervals(made([(300, 2.2)] + [(60, 4), (90, 1.5)] * 8 + [(300, 1.8)]))
+    found = parts.intervals(made([(300, 2.2)] + [(60, 4), (90, 1.5)] * 8 + [(300, 1.8)]))
     hard = [p for p in found if p["hard"]]
     assert len(hard) == 8 and all(50 < p["seconds"] < 70 for p in hard)
-    assert runs.intervals(made([(1800, 2.8)])) == []
+    assert parts.intervals(made([(1800, 2.8)])) == []
+
+
+def felt(some, wobble=.12, seed=1, every=1):
+    """Like a real watch: the speed drifts from second to second."""
+    import random
+    r, d, t, off, dist, times = random.Random(seed), 0, 0, 0, [0], [0]
+    for secs, speed in some:
+        for _ in range(secs):
+            off = .85 * off + r.gauss(0, wobble)
+            d, t = d + (max(0, speed + off) if speed else 0), t + 1
+            if t % every == 0:
+                dist.append(round(d, 1))
+                times.append(t)
+    return {"distance": dist, "time": times}
+
+
+JOG = (600, 2.7)
+
+
+@pytest.mark.parametrize("some, fast, words", [
+    ([JOG] + [(60, 4), (90, 1.5)] * 8 + [JOG], 8, "8 × 1:00 fast, 1:30 easy between"),  # the jogged warm-up counted as fast: 11 found
+    ([JOG] + [(200, 4), (120, 2.3)] * 6 + [JOG], 6, "6 × 800 m fast, 2:00 easy between"),
+    ([JOG, (60, 0)] + [(250, 4), (90, 0)] * 5 + [JOG], 5, "5 × 1 km fast, 1:30 easy between"),
+    ([JOG] + [(30, 4.8), (60, 1.8)] * 10 + [JOG], 10, "10 × 0:30 fast, 1:00 easy between"),
+    ([JOG, (1200, 3.6), JOG], 1, "20:0"),
+    ([(2400, 3)], 0, ""),
+    ([(500, 3), (40, 0), (700, 3), (25, 0), (300, 3), (60, 0), (900, 3)], 0, ""),  # traffic lights
+    ([(600, 2.7), (600, 2.9), (600, 3.1), (600, 3.3)], 0, "")])
+def test_finds_the_fast_parts_in_a_real_looking_run(some, fast, words):
+    for every in (1, 3):
+        found = parts.intervals(felt(some, every=every))
+        assert sum(p["hard"] for p in found) == fast
+        assert not found or parts.in_words(found).startswith(words) or every == 3
+        assert abs(sum(p["metres"] for p in found) - (felt(some)["distance"][-1] if found else 0)) < 30
+
+
+def test_standing_still_isnt_in_the_splits():
+    s = made([(200, 2.5), (120, 0), (200, 2.5)])
+    assert [round(p["seconds"]) for p in parts.splits(s, 500)] == pytest.approx([200, 200], abs=1)
+
+
+def test_a_run_taken_apart(web):
+    s = felt([JOG] + [(60, 4), (90, 1.5)] * 8 + [JOG])
+    n = len(s["time"])
+    s.update(heartrate=[140 + i % 20 for i in range(n)], altitude=[10 + i / 100 for i in range(n)], route=[])
+    main.store().save_runs([run("2026-12-01")])
+    main.store().save_streams("strava-2026-12-01", s)
+    r = web.get("/api/runs/strava-2026-12-01").json()
+    assert r["by"] == "intervals" and [x["name"] for x in r["summary"]] == ["Fast, 8", "Easy between, 7"]
+    assert r["bars"][0]["name"] == "Warm-up" and r["bars"][-1]["name"] == "Cool-down" and r["bars"][-1]["to"] == 1
+    c = r["chart"]
+    assert [x["key"] for x in c["lines"]] == ["pace", "heart", "height"] and len(c["say"]) == 240 == len(c["lines"][0]["y"])
+    assert all(0 <= y <= 1 for x in c["lines"] for y in x["y"]) and c["say"][0][0] == "0.00 km" and c["say"][120][2].endswith("per km")
+    for by in runs.SPLITS:
+        for show in ("pace", "speed"):
+            r = web.get(f"/api/runs/strava-2026-12-01?by={by}&show={show}").json()
+            assert r["by"] == by and r["chart"]["show"] == show and r["bars"][0]["from"] == 0
+            assert all(a["to"] == pytest.approx(b["from"], abs=.001) for a, b in zip(r["bars"], r["bars"][1:]))
+    assert dict(r["bars"][0]["facts"])["heart rate"]
+
+
+@pytest.mark.parametrize("s", [{}, {"time": [], "distance": []}, {"time": [0], "distance": [0]}, {"time": [0, 5], "distance": [0, 0]}, {"distance": [1, 2]},
+                               {"time": list(range(400)), "distance": [0] * 400}, {"time": [0, 0, 1] * 20, "distance": [0, None, 5] * 20, "heartrate": [None] * 60, "altitude": [3]}])
+def test_odd_records_dont_break_a_run(s):
+    r = {**run("2026-12-01"), "streams": {**s, "route": []}}
+    for by in ("", "intervals", "100", "1609", "what"):
+        for show in ("pace", "speed"):
+            json.dumps(runs.detail(r, by, show))
+
+
+def test_runs_in_another_order(web):
+    main.store().save_runs([run("2026-12-01", 5000, 1500), run("2026-12-02", 9000, 3600), run("2026-12-03", 3000, 1200)])
+    order = lambda s: [r["id"][-1] for m in web.get(f"/api/runs?sort={s}").json()["months"] for r in m["runs"]]  # noqa: E731
+    assert (order("new"), order("fast"), order("long")) == (["3", "2", "1"], ["1", "3", "2"], ["2", "1", "3"])
+
+
+def test_the_route_never_says_where_it_was():
+    got = strava.shape([[51.5, -0.12], [51.501, -0.12], [51.501, -0.118]])
+    assert got == [[0, 0], [0, 111], [139, 111]] and strava.shape([]) == []
 
 
 def run(day, metres=5000, seconds=1800, heart=150, rid=None, source="strava"):
@@ -301,8 +380,8 @@ def test_connecting_syncing_and_one_run(pretend):
     pretend.activities = [act(n, "2027-01-05") for n in range(1, 251)] + [act(900, "2027-01-06", "Ride")]
     assert pretend.web.post("/api/strava/sync").json()["new"] == 250  # more than one page, and no ride
     d = pretend.web.get("/api/runs/strava-1").json()
-    assert d["bars"][0]["pace"] == "6:40" and d["bars"][1]["best"] and d["title"] == "Fastest: kilometre 2, 4:10"
-    assert "latlng" not in pretend.asked[-1][0] and "latlng" not in json.dumps(main.store().run("strava-1"))
+    assert d["bars"][0]["pace"] == "6:40" and d["bars"][1]["best"] and d["title"] == "Fastest 1 km ended at 2 km, 4:10"
+    assert "latlng" not in json.dumps(main.store().run("strava-1"))
     text = json.dumps([pretend.web.get("/api/" + p).json() for p in ("settings", "runs", "progress")])
     assert "abab" not in text and '"r"' not in text  # keys never leave the NAS
 

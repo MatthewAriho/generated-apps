@@ -4,13 +4,12 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from statistics import median
 
+from . import parts
+from .parts import pace
 from .sessions import clock
 
-SPLITS = {"500": 500, "1000": 1000}
-
-
-def pace(seconds, metres) -> str:
-    return clock(seconds / metres * 1000) if metres else "–"
+SPLITS = {"1000": ("1 km", 1000), "1609": ("mile", 1609.344), "500": ("500 m", 500), "805": ("half mile", 804.672), "250": ("250 m", 250), "100": ("100 m", 100)}
+SORTS = {"new": "Newest", "fast": "Fastest", "long": "Longest"}
 
 
 def km(metres, places=2) -> str:
@@ -31,7 +30,10 @@ def row(r, today=None) -> dict:
             "heart": round(r["heart"]) if r["heart"] else None}
 
 
-def by_month(runs, today=None) -> list[dict]:
+def by_month(runs, today=None, sort="new") -> list[dict]:
+    if sort in ("fast", "long") and runs:
+        order = sorted((r for r in runs if r["metres"]), key=lambda r: r["seconds"] / r["metres"] if sort == "fast" else -r["metres"])
+        return [{"label": f"{SORTS[sort]} first", "km": km(sum(r["metres"] for r in order), 1), "runs": [row(r, today) for r in order]}]
     today = today or date.today()
     out = []
     for r in runs:
@@ -44,109 +46,80 @@ def by_month(runs, today=None) -> list[dict]:
     return [{"label": m["label"], "km": km(m["metres"], 1), "runs": m["runs"]} for m in out]
 
 
-def splits(s, every: float) -> list[dict]:
-    """Time for each `every` metres, worked out between readings, and what's left at the end."""
-    dist, times = s.get("distance") or [], s.get("time") or []
-    n = min(len(dist), len(times))
-    if n < 2:
-        return []
-    out, last_d, last_t, target = [], dist[0], times[0], dist[0] + every
-    for i in range(1, n):
-        while dist[i] >= target:
-            step = dist[i] - dist[i - 1]
-            t = times[i - 1] + (times[i] - times[i - 1]) * ((target - dist[i - 1]) / step if step else 1)
-            out.append({"metres": every, "seconds": t - last_t, "whole": True})
-            last_d, last_t, target = target, t, target + every
-    left = dist[n - 1] - last_d
-    if left > every * 0.05:
-        out.append({"metres": left, "seconds": times[n - 1] - last_t, "whole": False})
-    return out
-
-
-def intervals(s) -> list[dict]:
-    """The fast and slow parts in order, found from the speed. Empty for a steady run."""
-    dist, times = s.get("distance") or [], s.get("time") or []
-    n = min(len(dist), len(times))
-    if n < 30:
-        return []
-    # Speed over the 20 seconds around each reading.
-    speed, a, b = [], 0, 0
-    for i in range(n):
-        while times[i] - times[a] > 10:
-            a += 1
-        while b < n - 1 and times[b] - times[i] < 10:
-            b += 1
-        speed.append((dist[b] - dist[a]) / ((times[b] - times[a]) or 1))
-    order = sorted(speed)
-    slow, fast = order[int(n * 0.12)], order[int(n * 0.88)]
-    if fast <= 0 or slow > 0.8 * fast:
-        return []
-    line = (slow + fast) / 2
-    parts = []
-    for i in range(n):
-        hard = speed[i] > line
-        if parts and parts[-1][0] == hard:
-            parts[-1][2] = i
-        else:
-            parts.append([hard, parts[-1][2] if parts else 0, i])
-    # Anything under 20 seconds is a wobble, not a part. Shortest first.
-    while len(parts) > 1:
-        i = min(range(len(parts)), key=lambda j: times[parts[j][2]] - times[parts[j][1]])
-        if times[parts[i][2]] - times[parts[i][1]] >= 20:
-            break
-        if 0 < i < len(parts) - 1:
-            parts[i - 1:i + 2] = [[parts[i - 1][0], parts[i - 1][1], parts[i + 1][2]]]
-        else:
-            j = 1 if i == 0 else i - 1
-            lo = min(i, j)
-            parts[lo:lo + 2] = [[parts[j][0], parts[lo][1], parts[lo + 1][2]]]
-    if sum(p[0] for p in parts) < 2:
-        return []
-    return [{"hard": h, "metres": dist[e] - dist[a], "seconds": times[e] - times[a]} for h, a, e in parts if times[e] > times[a]]
-
-
-def bars(parts, names) -> list[dict]:
+def bars(found, names) -> list[dict]:
     """Longer is faster. The slowest is 40% so every bar can be seen."""
-    paces = [p["seconds"] / p["metres"] if p["metres"] > 0 else 0 for p in parts]
-    real = [x for x in paces if x]
+    paces = [p["seconds"] / p["metres"] if p["metres"] > 1 and p["seconds"] else 0 for p in found]
+    real = [x for i, x in enumerate(paces) if x and x < 1.5]  # standing still would squash the rest
     if not real:
         return []
     lo, hi = min(real), max(real)
-    whole = [i for i, p in enumerate(parts) if p.get("whole", True) and p.get("hard", True) and paces[i]]
+    whole = [i for i, p in enumerate(found) if p.get("whole", True) and p.get("hard", True) and paces[i]]
     best = min(whole, key=lambda i: paces[i]) if len(whole) > 1 else None
-    return [{"name": n, "pace": clock(x * 1000) if x else "–", "best": i == best,
-             "width": round(100 - 60 * ((x - lo) / (hi - lo) if hi > lo else 0)) if x else 0}
+    return [{"name": n, "pace": "–" if not x else "stood" if x > 3 else clock(x * 1000), "best": i == best,
+             "width": round(100 - 60 * ((min(x, hi) - lo) / (hi - lo) if hi > lo else 0)) if x else 0}
             for i, (n, x) in enumerate(zip(names, paces))]
 
 
-def detail(r, by="1000", today=None) -> dict:
+def _facts(s, p) -> list:
+    """What a part says when it's opened."""
+    beat, up = parts.heart(s, p["from"], p["to"]), parts.climbed(s, p["from"], p["to"])
+    out = [["distance", f"{p['metres']:.0f} m" if p["metres"] < 1000 else f"{km(p['metres'])} km"], ["time", clock(p["seconds"])]]
+    if beat:
+        out.append(["heart rate", str(beat)])
+    if up is not None:
+        out.append(["climbed", f"{up} m"])
+    return out
+
+
+def _summary(found) -> list:
+    """The fast parts and the easy ones between them, side by side."""
+    work = [p for p in found if p["hard"]]
+    easy = [p for p in found[found.index(work[0]):found.index(work[-1])] if not p["hard"]]
+    out = []
+    for name, some in (("Fast", work), ("Easy between", easy)):
+        if some:
+            secs, metres = sum(p["seconds"] for p in some), sum(p["metres"] for p in some)
+            out.append({"name": f"{name}, {len(some)}", "sub": f"about {clock(secs / len(some))} and {metres / len(some):.0f} m each",
+                        "pace": pace(secs, metres) if metres / secs > 0.4 else "stood"})
+    return out
+
+
+def detail(r, by="", show="pace", today=None) -> dict:
+    """`by` is how it's cut up. Left empty: by its fast and easy parts if it has them, or else by kilometre."""
     s = r.get("streams")
-    found = intervals(s) if s else []
-    title, shown = "", []
-    if s and by == "intervals" and found:
-        names, n = [], 0
-        for p in found:
+    s = s if s and s.get("time") else None
+    found = parts.intervals(s) if s else []
+    by = by if by in SPLITS or by == "intervals" else "intervals" if found else "1000"
+    title, shown, cut, summary, drawn = "", [], [], [], None
+    if s and by == "intervals":
+        cut, names, n = found, [], 0
+        for i, p in enumerate(found):
             n += p["hard"]
-            names.append(f"{n} fast" if p["hard"] else "easy")
-        shown = bars(found, names)
-        title = f"{n} fast parts, {pace(sum(p['seconds'] for p in found if p['hard']), sum(p['metres'] for p in found if p['hard']))} on average"
-        shown = [{**b, "note": clock(p["seconds"]), "soft": not p["hard"]} for b, p in zip(shown, found)]
+            names.append(f"Fast {n}" if p["hard"] else "Warm-up" if i == 0 else "Cool-down" if i == len(found) - 1 else "Easy")
+        title = parts.in_words(found) if found else "A steady run"
+        summary = _summary(found) if found else []
+        shown = [{**b, "soft": not p["hard"]} for b, p in zip(bars(found, names), found)]
     elif s:
-        by = by if by in SPLITS else "1000"
-        every = SPLITS[by]
-        parts = splits(s, every)
-        names = [f"{(i + 1) * every / 1000:g}" if p["whole"] else f"+{p['metres'] / 1000:.2f}" for i, p in enumerate(parts)]
-        shown = bars(parts, names)
+        name, every = SPLITS[by]
+        cut, mile = parts.splits(s, every), by in ("805", "1609")
+        unit = 1609.344 if mile else 1000 if every >= 500 else 1
+        names = [f"{(i + 1) * every / unit:g}" if p["whole"] else f"+{p['metres'] / unit:.2f}" if unit > 1 else f"+{p['metres']:.0f}" for i, p in enumerate(cut)]
+        shown = bars(cut, names)
         best = next((b for b in shown if b["best"]), None)
-        title = f"Fastest: kilometre {best['name']}, {best['pace']}" if best and by == "1000" else \
-            f"Fastest 500 m ends at {best['name']} km, {best['pace']}" if best else "Splits"
-    facts = [["time", clock(r["seconds"])], ["min per km", pace(r["seconds"], r["metres"])]]
-    if r["heart"]:
-        facts.append(["heart rate", str(round(r["heart"]))])
-    elif r["climb"]:
-        facts.append(["m climbed", str(round(r["climb"]))])
-    return {**row(r, today), "source": r["source"], "facts": facts, "by": by, "title": title, "bars": shown,
-            "choices": ([["500", "500 m"], ["1000", "1 km"]] + ([["intervals", "Intervals"]] if found else [])) if s else []}
+        title = f"Fastest {name} ended at {best['name']} {'mi' if mile else 'km' if unit > 1 else 'm'}, {best['pace']}" if best else "Splits"
+    if s:
+        drawn = parts.chart(s, show)
+    if drawn:
+        where = drawn.pop("where")
+        shown = [{**b, "from": where(p["from"]), "to": where(p["to"])} for b, p in zip(shown, cut)]
+    shown = [{**b, "facts": _facts(s, p)} for b, p in zip(shown, cut)]
+    top = r.get("heart_max")
+    climb = r["climb"] if r["climb"] is not None else parts.climbed(s, 0, 1e9) if s else None
+    facts = [["time", clock(r["seconds"])], ["min per km", pace(r["seconds"], r["metres"])],
+             ["heart rate", str(round(r["heart"])) if r["heart"] else ""], ["highest heart", str(round(top)) if top else ""],
+             ["m climbed", str(round(climb)) if climb is not None else ""]]
+    return {**row(r, today), "source": r["source"], "facts": [f for f in facts if f[1]], "by": by, "title": title, "bars": shown,
+            "summary": summary, "chart": drawn, "choices": [["intervals", "Fast and easy"]] + [[k, n] for k, (n, _) in SPLITS.items()] if s else []}
 
 
 # ── progress ──

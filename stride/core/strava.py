@@ -3,6 +3,7 @@ time, heart rate and height."""
 from __future__ import annotations
 
 import json
+import math
 import secrets
 import time
 import urllib.error
@@ -191,7 +192,19 @@ def same(a, b) -> bool:
 
 
 def streams(store, rid) -> dict:
-    """The second-by-second record of one run, without where it was."""
-    got = _call(f"/api/v3/activities/{rid.split('-', 1)[1]}/streams?keys=time,distance,heartrate,altitude&key_by_type=true",
+    """The second-by-second record of one run. The route is kept as metres from where it began,
+    so its shape can be drawn but nothing here says where in the world it was."""
+    got = _call(f"/api/v3/activities/{rid.split('-', 1)[1]}/streams?keys=time,distance,heartrate,altitude,latlng&key_by_type=true",
                 _token(store))
-    return {k: v["data"] for k, v in got.items() if k in ("time", "distance", "heartrate", "altitude")}
+    out = {k: v["data"] for k, v in got.items() if k in ("time", "distance", "heartrate", "altitude")}
+    out["route"] = shape((got.get("latlng") or {}).get("data") or [])
+    return out
+
+
+def shape(places) -> list:
+    """[metres east, metres north] of the start for each reading."""
+    if len(places) < 2:
+        return []
+    lat, lng = places[0]
+    wide = 111320 * math.cos(math.radians(lat))
+    return [[round((b - lng) * wide), round((a - lat) * 111320)] for a, b in places]

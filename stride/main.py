@@ -200,23 +200,24 @@ def sound_track(sid: int):
 
 # ── runs ──
 @_app.get("/api/runs")
-def list_runs():
-    return {"months": runs.by_month(store().runs()), "strava": strava.connected(store()), "problem": store().get("strava_problem", "")}
+def list_runs(sort: str = "new"):
+    return {"months": runs.by_month(store().runs(), sort=sort), "strava": strava.connected(store()), "problem": store().get("strava_problem", "")}
 
 
 @_app.get("/api/runs/{rid}")
-def one_run(rid: str, by: str = "1000"):
+def one_run(rid: str, by: str = "", show: str = "pace"):
     r = store().run(rid)
     if not r:
         raise HTTPException(404, "That run isn’t here any more.")
     note = ""
-    if not r["streams"] and r["source"] == "strava":
+    # Older ones were saved without the shape of the route.
+    if r["source"] == "strava" and "route" not in (r["streams"] or {}):
         try:
             r["streams"] = strava.streams(store(), rid)
             store().save_streams(rid, r["streams"])
         except strava.StravaError as e:
-            note = str(e)
-    return {**runs.detail(r, by), "note": note}
+            note = "" if r["streams"] else str(e)
+    return {**runs.detail(r, by, show), "note": note}
 
 
 @_app.delete("/api/runs/{rid}")
