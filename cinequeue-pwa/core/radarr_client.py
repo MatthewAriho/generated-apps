@@ -37,6 +37,12 @@ class RadarrClient:
         results = self._req('GET', '/api/v3/movie/lookup', {'term': term})
         return results if isinstance(results, list) else []
 
+    def lookup_film(self, film):
+        """Look up a film by TMDB id when known, which cannot pick a namesake."""
+        if film.get('tmdb_id'):
+            return self.lookup(f"tmdb:{film['tmdb_id']}")
+        return self.lookup(film['title'], film.get('year'))
+
     def quality_profiles(self):
         return self._req('GET', '/api/v3/qualityProfile')
 
@@ -92,7 +98,7 @@ class RadarrClient:
         minutes. Completed items therefore have to come from history, or the
         screen could only ever show things still in flight.
         """
-        params = {'pageSize': page_size, 'page': page,
+        params = {'pageSize': page_size, 'page': page, 'includeMovie': 'true',
                   'sortKey': 'date', 'sortDirection': 'descending'}
         if event_type:
             params['eventType'] = event_type

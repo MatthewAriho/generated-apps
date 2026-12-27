@@ -7,6 +7,7 @@ import os
 import random
 import re
 import threading
+import time
 import traceback
 from collections import deque
 from contextlib import asynccontextmanager
@@ -19,7 +20,10 @@ from pydantic import BaseModel
 
 from core.settings import Settings
 from core.cache import MovieCache
-from core.constants import MOCK_PLEX, MOCK_LB, MOCK_WATCHED, FLAG
+from core.constants import MOCK_PLEX, MOCK_LB  # noqa: F401 — used by tests
+from core import connections, stats
+from core.decisions import ACTIONS, Decisions, film_key
+from core.matching import Finder
 from core.plex_client import PlexClient
 from core.letterboxd_client import LetterboxdClient
 from core.friends import (
@@ -35,13 +39,18 @@ from core.radarr_activity import (
 from core.radarr_client import RadarrClient
 from core.qbit_client import QBitClient
 from core.download_queue import DownloadQueue, get_queue
-from core.tmdb import PosterCache, enrich_movies, is_bad_movie, find_intersection
+from core.suggest import Suggester
+from core.tmdb import (
+    PosterCache, enrich_movies, find_intersection, is_bad_movie, needs_match,
+)
+from core.tmdb_api import TMDBError
 
 # ── In-memory state ──────────────────────────────────────────────────────────
 _plex_movies = []
 _lb_movies = []
 _lb_stats = {}
 _friends = {}
+_suggester = Suggester()
 
 # ── Server-side log ring buffer ─────────────────────────────────────────────
 _log_buffer = deque(maxlen=200)
@@ -70,6 +79,8 @@ def _init_state():
     FriendsCache.init(DATA_DIR)
     PosterCache.init(DATA_DIR)
     DownloadQueue.load()
+    Decisions.init(DATA_DIR)
+    _suggester.init(DATA_DIR)
 
     cached_plex, cached_lb, cached_stats = MovieCache.load()
     if cached_plex or cached_lb:
@@ -153,6 +164,7 @@ class DownloadRequest(BaseModel):
     poster_url: str = ""
     poster_color: list | None = None
     source: str = ""
+    tmdb_id: int | None = None
 
 
 # ── Health ───────────────────────────────────────────────────────────────────
@@ -210,7 +222,7 @@ def get_settings():
     """Return current settings (passwords masked)."""
     data = dict(Settings._data)
     for key in data:
-        if 'password' in key or 'token' in key or 'api_key' in key:
+        if 'password' in key or 'token' in key or key.endswith('key'):
             if data[key]:
                 data[key] = "***"
     return data
@@ -219,9 +231,25 @@ def get_settings():
 @_app.put("/api/settings")
 def update_settings(body: SettingsUpdate):
     """Update settings. Only non-None fields are written."""
-    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    # "***" is the mask from GET; storing it would destroy the real value.
+    updates = {k: v for k, v in body.model_dump().items() if v is not None and v != "***"}
     ok = Settings.save(updates)
     return {"ok": ok}
+
+
+@_app.get("/api/connections")
+def get_connections():
+    """Is each service set up, and does it answer?"""
+    return connections.check_all(Settings._data)
+
+
+@_app.post("/api/connections/{name}/test")
+def test_connection(name: str, body: SettingsUpdate):
+    """Try details before saving them. Blank secrets fall back to the saved ones."""
+    if name not in connections.CHECKS:
+        raise HTTPException(status_code=404, detail="Unknown connection")
+    typed = {k: v for k, v in body.model_dump().items() if v not in (None, "", "***")}
+    return connections.check(name, {**Settings._data, **typed})
 
 
 # ── Movies ───────────────────────────────────────────────────────────────────
@@ -243,9 +271,10 @@ def _is_watched(m):
 
     Cached libraries synced before watched-tracking existed have no flag at
     all — those are treated as unwatched rather than hidden, so an old cache
-    can never silently empty the Watch screen.
+    can never silently empty the Watch screen. Films marked as seen on
+    Suggest count too.
     """
-    return bool(m.get("watched"))
+    return bool(m.get("watched")) or Decisions.action_for(m) == "seen"
 
 
 @_app.get("/api/movies/search")
@@ -436,10 +465,113 @@ def get_recommendation(index: int = 0):
     return {"movie": all_movies[idx], "index": idx, "total": len(all_movies)}
 
 
+# ── Suggest ──────────────────────────────────────────────────────────────────
+class Decision(BaseModel):
+    key: str
+    action: str = ""
+
+
+def _library_changed():
+    """Films gained their TMDB ids in the background: re-tag and keep them."""
+    find_intersection(_plex_movies, _lb_movies)
+    MovieCache.save(_plex_movies, _lb_movies, _lb_stats)
+
+
+def _refresh_suggestions():
+    _suggester.refresh(_plex_movies, _lb_movies, Settings.get("tmdb_key"),
+                       log=slog, on_ids=_library_changed)
+
+
+def _film_by_key(key):
+    """Find a film we already know about. Details are never taken from the client."""
+    for m in _plex_movies + _lb_movies:
+        if film_key(m) == key:
+            return m
+    row = Decisions._data.get(key)
+    return row["movie"] if row else _suggester.film(key)
+
+
+@_app.get("/api/suggest")
+def get_suggestions(background_tasks: BackgroundTasks, n: int = 8, holding: str = ""):
+    """The next cards. `holding` lists keys already on screen, comma separated."""
+    cards = _suggester.deck(_plex_movies, _lb_movies, max(1, min(n, 20)),
+                            [k for k in holding.split(",") if k])
+    has_key = bool(Settings.get("tmdb_key"))
+    starting = has_key and _suggester.needs_refresh()
+    if starting:
+        background_tasks.add_task(_refresh_suggestions)
+    return {"cards": cards, "building": starting or _suggester.building,
+            "needs_key": not has_key, "error": _suggester.error}
+
+
+@_app.post("/api/suggest/decide")
+def decide(body: Decision):
+    """Record a swipe: yes (watchlist), no (never again) or seen."""
+    if body.action not in ACTIONS:
+        raise HTTPException(status_code=400, detail="Unknown action")
+    film = _film_by_key(body.key)
+    if not film:
+        raise HTTPException(status_code=404, detail="That film is no longer in the stack.")
+    try:
+        Decisions.record(film, body.action)
+    except OSError as e:
+        slog("error", "suggest", f"Couldn't save a decision: {e}")
+        raise HTTPException(status_code=500, detail="Couldn’t save that.")
+    return {"ok": True, "key": body.key}
+
+
+@_app.post("/api/suggest/undo")
+def undo_decision(body: Decision):
+    """Take a decision back. Returns the film so its card can be shown again."""
+    row = Decisions.forget(body.key)
+    if not row:
+        raise HTTPException(status_code=404, detail="Nothing to undo.")
+    return {"ok": True, "action": row["action"]}
+
+
+def _picks():
+    """Films saved on Suggest, newest first, marked if Plex has them by now."""
+    out, library = [], Finder(_plex_movies)
+    for m in Decisions.watchlist():
+        owned = library.find(m)
+        if owned and owned.get("watched"):
+            continue                                # seen since: it's done its job
+        out.append({**(owned or {}), **{k: v for k, v in m.items() if v}, "on_plex": bool(owned),
+                    "picked": True})
+    return out
+
+
+@_app.get("/api/watchlist")
+def get_watchlist():
+    return {"movies": _picks()}
+
+
 # ── Sync / Refresh ───────────────────────────────────────────────────────────
+_sync_lock = threading.Lock()
+_sync_state = {"running": False, "problems": [], "finished_at": None}
+
+
 def _do_sync():
     """Background: fetch fresh data from Plex + Letterboxd, enrich, cache."""
-    global _plex_movies, _lb_movies, _lb_stats, _friends
+    if not _sync_lock.acquire(blocking=False):
+        return                                      # one at a time
+    problems = []
+    try:
+        _sync_state.update(running=True, problems=[])
+        _run_sync(problems)
+    except Exception as e:  # noqa: BLE001 — nobody is waiting to catch it
+        slog("error", "sync", f"Sync failed: {e}", detail=traceback.format_exc())
+        problems.append("The sync stopped early.")
+    finally:
+        _sync_state.update(running=False, problems=problems,
+                           finished_at=datetime.now().isoformat(timespec="seconds"))
+        _sync_lock.release()
+    if Settings.get("tmdb_key"):
+        _refresh_suggestions()
+
+
+def _run_sync(problems):
+    global _plex_movies, _lb_movies
 
     plex_url = Settings.get('plex_url')
     plex_token = Settings.get('plex_token')
@@ -447,42 +579,50 @@ def _do_sync():
     tmdb_key = Settings.get('tmdb_key')
 
     slog("info", "sync", f"Starting sync (plex={'yes' if plex_url else 'no'}, lb={'yes' if lb_user else 'no'})")
-    new_plex, new_lb = [], []
+    new_plex = []
+    if not (plex_url and plex_token) and not lb_user:
+        problems.append("Set up Plex or Letterboxd first.")
 
     if plex_url and plex_token:
         try:
             fresh = PlexClient(plex_url, plex_token).fetch_movies()
-            merged, new = MovieCache.merge(_plex_movies, fresh)
-            _plex_movies = merged
-            new_plex = new
-            slog("info", "sync", f"Plex: {len(fresh)} fetched, {len(new)} new")
+            _plex_movies, new_plex = MovieCache.merge(_plex_movies, fresh)
+            slog("info", "sync", f"Plex: {len(fresh)} fetched, {len(new_plex)} new")
         except Exception as e:
+            problems.append("Couldn’t reach Plex.")
             slog("error", "sync", f"Plex fetch failed: {e}", detail=traceback.format_exc())
 
     if lb_user:
         try:
             fresh = LetterboxdClient(lb_user).fetch_watchlist()
-            merged, new = MovieCache.merge(_lb_movies, fresh)
-            _lb_movies = merged
-            new_lb = new
+            _lb_movies, new = MovieCache.merge(_lb_movies, fresh)
             slog("info", "sync", f"Letterboxd: {len(fresh)} fetched, {len(new)} new")
         except Exception as e:
+            problems.append("Couldn’t reach Letterboxd.")
             slog("error", "sync", f"Letterboxd watchlist failed: {e}", detail=traceback.format_exc())
         try:
             _lb_stats.update(LetterboxdClient(lb_user).fetch_stats())
         except Exception as e:
             slog("error", "sync", f"Letterboxd stats failed: {e}", detail=traceback.format_exc())
 
+    todo = new_plex + [m for m in _lb_movies if needs_match(m)]
+    if tmdb_key and todo:
+        try:
+            enrich_movies(todo, tmdb_key)
+        except TMDBError as e:
+            problems.append(str(e))
+            slog("error", "sync", f"Film details: {e}")
+
+    # After enrichment, so films are compared by real title, year and id.
+    # Films without details stay in the lists; screens skip them on their own.
     find_intersection(_plex_movies, _lb_movies)
-
-    all_new = new_plex + new_lb
-    if tmdb_key and all_new:
-        enrich_movies(all_new, tmdb_key)
-        _plex_movies = [m for m in _plex_movies if not is_bad_movie(m)]
-        _lb_movies = [m for m in _lb_movies if not is_bad_movie(m)]
-
     MovieCache.save(_plex_movies, _lb_movies, _lb_stats)
     slog("info", "sync", f"Sync complete: {len(_plex_movies)} plex, {len(_lb_movies)} lb movies")
+
+
+@_app.get("/api/sync")
+def sync_status():
+    return _sync_state
 
 
 @_app.post("/api/sync")
@@ -490,7 +630,6 @@ def sync_movies(background_tasks: BackgroundTasks):
     """Trigger a background sync of Plex + Letterboxd data."""
     background_tasks.add_task(_do_sync)
     return {"status": "sync_started"}
-
 
 
 # ── Friends (Letterboxd) ─────────────────────────────────────────────────────
@@ -642,92 +781,14 @@ def get_friend(username: str):
 # ── Analytics ────────────────────────────────────────────────────────────────
 @_app.get("/api/analytics")
 def get_analytics():
-    """Compute and return all analytics data."""
-    current_year = str(datetime.now().year)
-    watchlist_titles = {m['title'] for m in _lb_movies + _plex_movies}
-
-    total_w = len(MOCK_WATCHED)
-    total_uw = len(_plex_movies) + len(_lb_movies)
-    total = total_w + total_uw
-
-    from_watchlist_this_year = sum(
-        1 for e in MOCK_WATCHED
-        if e.get('date', '').startswith(current_year)
-        and e['title'] in watchlist_titles)
-    added_watchlist_this_year = sum(
-        1 for m in _lb_movies + _plex_movies
-        if (m.get('lb_added') or m.get('plex_added', '')).startswith(current_year))
-    watched_outside_watchlist = sum(
-        1 for e in MOCK_WATCHED if e['title'] not in watchlist_titles)
-
-    on_both = sum(1 for m in _plex_movies if m.get('on_lb'))
-
-    # Genre breakdown
-    genres = {}
-    for m in _plex_movies + _lb_movies:
-        g = m.get('genre', 'Other')
-        genres[g] = genres.get(g, 0) + 1
-
-    # Country breakdown
-    countries = {}
-    for m in _plex_movies + _lb_movies:
-        c = m.get('country', '?')
-        countries[c] = countries.get(c, 0) + 1
-
-    # Watch days
-    day_counts = {}
-    for entry in MOCK_WATCHED:
-        try:
-            day = datetime.strptime(entry['date'], '%Y-%m-%d').strftime('%A')
-            day_counts[day] = day_counts.get(day, 0) + 1
-        except Exception:
-            pass
-
-    # Averages
-    ratings = [m['rating'] for m in _plex_movies + _lb_movies if m.get('rating')]
-    avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else 0
-    runtimes = [m.get('runtime', 0) for m in _plex_movies + _lb_movies if m.get('runtime')]
-    avg_runtime = sum(runtimes) // len(runtimes) if runtimes else 0
-
-    # Watch progress
-    lb_watchlist_total = len(_lb_movies)
-    lb_watched_count = _lb_stats.get('total_films', total_w)
-    lb_pct = int(lb_watched_count / (lb_watched_count + lb_watchlist_total) * 100) \
-        if (lb_watched_count + lb_watchlist_total) else 0
-
-    plex_total = len(_plex_movies)
-    plex_watched = sum(1 for e in MOCK_WATCHED
-                       if any(m['title'] == e['title'] for m in _plex_movies))
-    plex_pct = int(plex_watched / (plex_watched + plex_total) * 100) \
-        if (plex_watched + plex_total) else 0
-
-    agg_pct = int(total_w / total * 100) if total else 0
-
-    return {
-        "summary": {
-            "lb_total_watched": _lb_stats.get('total_films'),
-            "lb_watched_this_year": _lb_stats.get('watched_this_year'),
-            "plex_count": len(_plex_movies),
-            "on_both": on_both,
-        },
-        "this_year": {
-            "year": current_year,
-            "from_watchlist": from_watchlist_this_year,
-            "added_to_watchlist": added_watchlist_this_year,
-            "watched_outside": watched_outside_watchlist,
-        },
-        "progress": {
-            "letterboxd_pct": lb_pct,
-            "plex_pct": plex_pct,
-            "aggregated_pct": agg_pct,
-            "overlap": on_both,
-        },
-        "genres": sorted(genres.items(), key=lambda x: -x[1]),
-        "countries": sorted(countries.items(), key=lambda x: -x[1]),
-        "watch_days": sorted(day_counts.items(), key=lambda x: -x[1])[:5],
-        "avg_rating": avg_rating,
-        "avg_runtime": avg_runtime,
-    }
+    """Viewing stats from real Plex history. See core/stats.py."""
+    library, watchlist = Finder(_plex_movies), Finder(_lb_movies)
+    return stats.compute(
+        [{**m, "watched": _is_watched(m)} for m in _plex_movies], _lb_movies,
+        # Leave out films already in those lists, so nothing is counted twice.
+        seen=[d["movie"] for d in Decisions.all().values()
+              if d["action"] == "seen" and not library.find(d["movie"])],
+        saved=[m for m in _picks() if not watchlist.find(m)])
 
 
 # ── Downloads ────────────────────────────────────────────────────────────────
@@ -755,6 +816,34 @@ def remove_download(entry_id: str):
     return {"ok": True}
 
 
+@_app.post("/api/downloads/{entry_id}/retry")
+def retry_download(entry_id: str, background_tasks: BackgroundTasks):
+    """Look again for a film that failed or had no copies."""
+    if not DownloadQueue.update(entry_id, status="queued", error="", progress=0.0,
+                                grabbing_since=None):
+        raise HTTPException(status_code=404, detail="That download is no longer listed.")
+    background_tasks.add_task(DownloadQueue.search_and_grab, entry_id)
+    return {"ok": True}
+
+
+_poll_lock = threading.Lock()
+_polled_at = 0.0
+
+
+def _poll_own_downloads():
+    """Keep this app's own downloads moving. At most every ten seconds."""
+    global _polled_at
+    if time.time() - _polled_at < 10 or not _poll_lock.acquire(blocking=False):
+        return
+    try:
+        _polled_at = time.time()
+        DownloadQueue.poll_progress()
+    except Exception as e:  # noqa: BLE001
+        slog("error", "downloads", f"Progress check failed: {e}")
+    finally:
+        _poll_lock.release()
+
+
 @_app.post("/api/downloads/poll")
 def poll_downloads(background_tasks: BackgroundTasks):
     """Poll Radarr + qBittorrent for progress on active downloads."""
@@ -764,6 +853,7 @@ def poll_downloads(background_tasks: BackgroundTasks):
 
 @_app.get("/api/radarr/activity")
 def radarr_activity(
+    background_tasks: BackgroundTasks,
     status: str = "all",
     since_days: float | None = None,
     protocol: str = "all",
@@ -790,10 +880,14 @@ def radarr_activity(
         return {"configured": False, "items": [], "counts": {}, "qualities": [],
                 "protocols": [], "error": "Radarr URL and API key are not set in Settings."}
 
+    # Nothing used to call the progress check, so bars froze where they started.
+    background_tasks.add_task(_poll_own_downloads)
     client = RadarrClient(url, key)
+    queue_known = False
     errors, queue_records, history_records = [], [], []
     try:
         queue_records = client.full_queue()
+        queue_known = True
     except Exception as e:  # noqa: BLE001 — reported, not raised: history may still work
         errors.append(explain_radarr_error(e, url))
     try:
@@ -806,7 +900,11 @@ def radarr_activity(
     # CineQueue's own queue is always included. Anything this app started must
     # stay visible even when Radarr is unreachable — otherwise a queued film
     # simply disappears, which looks like the download was lost.
-    items = build_activity(queue_records, history_records, get_queue())
+    items = build_activity(queue_records, history_records, get_queue(), queue_known)
+    known = Finder([m for m in _plex_movies + _lb_movies if m.get("poster_url")])
+    for item in items:
+        if not item["poster_url"]:
+            item["poster_url"] = (known.find(item) or {}).get("poster_url", "")
     facets = summarise(items)
 
     filtered = filter_activity(items, status=status, since_days=since_days,
@@ -843,6 +941,19 @@ def radarr_remove(queue_id: int, blocklist: bool = False):
         RadarrClient(url, key).queue_delete(queue_id, blocklist=blocklist)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Radarr refused: {e}")
+    return {"ok": True}
+
+
+@_app.post("/api/radarr/search/{movie_id}")
+def radarr_search(movie_id: int):
+    """Ask Radarr to look for another copy of a film it already knows."""
+    url, key = Settings.get("radarr_url", ""), Settings.get("radarr_api_key", "")
+    if not url or not key:
+        raise HTTPException(status_code=400, detail="Radarr is not configured")
+    try:
+        RadarrClient(url, key).command("MoviesSearch", movieIds=[movie_id])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=explain_radarr_error(e, url))
     return {"ok": True}
 
 

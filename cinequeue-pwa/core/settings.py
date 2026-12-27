@@ -3,6 +3,8 @@
 import json
 import os
 
+from .store import write_json
+
 
 class Settings:
     _data = {}
@@ -35,8 +37,7 @@ class Settings:
     def save(cls, updates):
         cls._data.update(updates)
         try:
-            with open(cls._file(), 'w') as fp:
-                json.dump(cls._data, fp, indent=2)
+            write_json(cls._file(), cls._data)
             return True
         except Exception:
             return False

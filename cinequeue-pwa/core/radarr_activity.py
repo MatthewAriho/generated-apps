@@ -22,6 +22,8 @@ status rather than being folded into "downloading".
 """
 from datetime import datetime, timedelta, timezone
 
+from .download_queue import is_release_of
+
 # Our statuses, in the order a download moves through them.
 STATUSES = ["queued", "downloading", "importing", "stuck", "completed", "failed"]
 
@@ -60,10 +62,23 @@ def _quality(record):
     return inner.get("name") or q.get("name") or ""
 
 
+def _protocol(raw):
+    """History sends Radarr's enum number where the queue sends its name."""
+    text = str(raw or "").lower()
+    return {"0": "", "1": "usenet", "2": "torrent"}.get(text, text)
+
+
 def _movie_bits(record):
     movie = record.get("movie") or {}
     title = movie.get("title") or record.get("title") or record.get("sourceTitle") or "Unknown"
     return title, movie.get("year"), movie.get("id") or record.get("movieId")
+
+
+def _poster(record):
+    for image in (record.get("movie") or {}).get("images") or []:
+        if image.get("coverType") == "poster" and image.get("remoteUrl"):
+            return image["remoteUrl"].replace("/t/p/original/", "/t/p/w342/")
+    return ""
 
 
 def queue_status(record):
@@ -125,6 +140,7 @@ def from_queue(record):
         "added": added.isoformat() if added else None,
         "messages": [m for m in messages if m],
         "source": "queue",
+        "poster_url": _poster(record),
         "release_title": record.get("title") or "",
     }
 
@@ -159,7 +175,7 @@ def from_history(record):
         "size": _num(data.get("size") or record.get("size")),
         "size_left": 0.0,
         "quality": _quality(record),
-        "protocol": (data.get("protocol") or data.get("downloadProtocol") or "").lower(),
+        "protocol": _protocol(data.get("protocol") or data.get("downloadProtocol")),
         "indexer": data.get("indexer") or "",
         "download_client": data.get("downloadClient") or "",
         "time_left": "",
@@ -167,6 +183,7 @@ def from_history(record):
         "added": at.isoformat() if at else None,
         "messages": [data["reason"]] if data.get("reason") else [],
         "source": "history",
+        "poster_url": _poster(record),
         "release_title": record.get("sourceTitle") or "",
     }
 
@@ -219,11 +236,49 @@ def from_local(entry):
         "added": at.isoformat() if at else None,
         "messages": [error] if error else [],
         "source": "cinequeue",
+        "poster_url": entry.get("poster_url") or "",
         "release_title": "",
     }
 
 
-def build_activity(queue_records, history_records, local_entries=None):
+# A grab takes a moment to reach the queue; after this it isn't coming.
+LOST_AFTER = timedelta(hours=1)
+
+
+def _is_same_film(item, local):
+    if local["movie_id"] and local["movie_id"] == item["movie_id"]:
+        return True
+    if is_release_of(item["release_title"], local):
+        return True
+    return (item["title"].lower().strip() == local["title"].lower().strip()
+            and str(item["year"] or "") == str(local["year"] or ""))
+
+
+def _settle_grabs(items, queue_known, now):
+    """Decide what a grab that never reached the queue should say.
+
+    Superseded by anything else for the same film: drop it. Otherwise, once the
+    queue has had time to pick it up and hasn't, it needs a person. "Queued"
+    for six days is not true.
+    """
+    others = {i["movie_id"] for i in items
+              if i["movie_id"] and not (i["source"] == "history" and i["status"] == "queued")}
+    kept, waiting = [], set()
+    for i in items:
+        if i["source"] == "history" and i["status"] == "queued":
+            if i["movie_id"] and (i["movie_id"] in others or i["movie_id"] in waiting):
+                continue
+            waiting.add(i["movie_id"])
+            at = parse_time(i["added"])
+            if queue_known and at and now - at > LOST_AFTER:
+                i["status"] = "stuck"
+                i["messages"] = i["messages"] or ["Radarr found a copy, but it never started."]
+        kept.append(i)
+    return kept
+
+
+def build_activity(queue_records, history_records, local_entries=None,
+                   queue_known=False, now=None):
     """One list, newest first, with live queue detail winning over history.
 
     Merged on downloadId: the same release shows as a `grabbed` history event
@@ -258,17 +313,15 @@ def build_activity(queue_records, history_records, local_entries=None):
             by_download[item["download_id"]] = item
         items.append(item)
 
+    items = _settle_grabs(items, queue_known, now or datetime.now(timezone.utc))
+
     # CineQueue's own entries last, and only when Radarr isn't already showing
     # the same film — otherwise a download this app started appears twice, once
     # with Radarr's live detail and once with our thinner copy.
-    seen_titles = {(i["title"].lower().strip(), str(i["year"] or "")) for i in items}
     for entry in local_entries or []:
         item = from_local(entry)
-        key = (item["title"].lower().strip(), str(item["year"] or ""))
-        if key in seen_titles:
-            continue
-        seen_titles.add(key)
-        items.append(item)
+        if not any(_is_same_film(other, item) for other in items):
+            items.append(item)
 
     items.sort(key=lambda i: i["added"] or "", reverse=True)
     return items

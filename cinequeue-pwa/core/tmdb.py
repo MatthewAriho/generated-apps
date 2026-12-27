@@ -1,15 +1,35 @@
 """TMDB enrichment and poster caching — fills metadata gaps in movie records."""
 
 import hashlib
-import json
 import os
 import re
 import ssl
 import urllib.parse
 import urllib.request
 
-from .matching import norm_title
-from .constants import TMDB_COUNTRY
+from .cache import MovieCache
+from .matching import norm_title, same_film
+from .settings import Settings
+from .taste import features_from_tmdb, movie_from_features
+from .tmdb_api import TMDB, TMDBError, find_film
+
+
+_POSTER_HOSTS = ('tmdb.org', 'ltrbxd.com', 'letterboxd.com', 'gravatar.com')
+
+
+def poster_allowed(url):
+    """Only fetch pictures from places posters come from.
+
+    urlopen also opens file:// paths, so without this the poster address could
+    be used to read any file the app can, including its saved passwords.
+    """
+    u = urllib.parse.urlsplit(str(url or ''))
+    if u.scheme not in ('http', 'https') or not u.hostname:
+        return False
+    if any(u.hostname == h or u.hostname.endswith('.' + h) for h in _POSTER_HOSTS):
+        return True
+    plex = urllib.parse.urlsplit(Settings.get('plex_url', ''))
+    return bool(plex.netloc) and u.netloc == plex.netloc
 
 
 class PosterCache:
@@ -46,6 +66,8 @@ class PosterCache:
     @classmethod
     def download(cls, url, ctx=None):
         """Download url to local cache. Returns local path, or None on failure."""
+        if not poster_allowed(url):
+            return None
         path = cls.local_path(url)
         if os.path.exists(path) and os.path.getsize(path) > 0:
             return path
@@ -88,94 +110,74 @@ def is_bad_movie(m):
 def find_intersection(plex_movies, lb_movies):
     """Tag each movie with on_plex / on_lb flags for intersection highlighting.
 
-    Uses norm_title rather than a bare .lower().strip(): Letterboxd titles are
-    rebuilt from URL slugs ("wall-e" -> "Wall E"), so accents, punctuation and
-    leading articles routinely differ from the Plex spelling of the same film.
+    Titles must agree after normalising (see matching.norm_title), and so must
+    the TMDB id, or failing that the year, whenever both sides know it.
+    Otherwise owning a remake marks the original as owned.
     """
-    lb_keys = {norm_title(m.get('title')) for m in lb_movies}
-    px_keys = {norm_title(m.get('title')) for m in plex_movies}
+    by_title = {}
     for m in plex_movies:
-        m['on_plex'] = True
-        m['on_lb'] = norm_title(m.get('title')) in lb_keys
+        m['on_plex'], m['on_lb'] = True, False
+        by_title.setdefault(norm_title(m.get('title')), []).append(m)
     for m in lb_movies:
-        m['on_lb'] = True
-        m['on_plex'] = norm_title(m.get('title')) in px_keys
+        m['on_lb'], m['on_plex'] = True, False
+        for p in by_title.get(norm_title(m.get('title')), []):
+            ids = m.get('tmdb_id'), p.get('tmdb_id')
+            if ids[0] == ids[1] if all(ids) else same_film(m, p):
+                m['on_plex'] = p['on_lb'] = True
+
+
+def needs_match(m):
+    """A Letterboxd film not yet tied to an exact TMDB film.
+
+    Includes films filled in by the old first-result search, which is how some
+    ended up with another film's poster and year.
+    """
+    return m.get('source') == 'letterboxd' and not m.get('tmdb_id') and not m.get('tmdb_miss')
 
 
 def enrich_movies(movies, api_key):
-    """Synchronous TMDB enrichment: fills poster, runtime, genre, director, country, year.
-    Downloads poster images to local storage."""
-    search = "https://api.themoviedb.org/3/search/movie"
-    detail = "https://api.themoviedb.org/3/movie"
-    img = "https://image.tmdb.org/t/p/w342"
+    """Fill in poster, runtime, genre, director, country and year from TMDB.
 
-    _ctx = ssl._create_unverified_context()
+    Raises TMDBError when TMDB as a whole is unusable (bad key, offline).
+    """
+    client = TMDB(api_key)
+    failures = 0
     for m in movies:
-        needs = (
-            not m.get('poster_url') or
-            m.get('runtime', 0) < 1 or
-            m.get('genre') in ('Unknown', '?', '', None) or
-            m.get('director') in ('Unknown', '?', '', None) or
-            not m.get('year')
-        )
-        if not needs:
-            PosterCache.ensure(m, _ctx)
-            continue
-
         try:
-            t = urllib.parse.quote(m['title'])
-            yr = m.get('year', '')
-            url = f"{search}?api_key={api_key}&query={t}&year={yr}&language=en-US"
-            req = urllib.request.Request(url, headers={'Accept': 'application/json'})
-            with urllib.request.urlopen(req, timeout=10, context=_ctx) as r:
-                results = json.loads(r.read()).get('results', [])
+            _enrich_one(client, m)
+            failures = 0
+        except TMDBError:
+            # One odd film shouldn't stop the rest; three in a row is TMDB itself.
+            failures += 1
+            if failures >= 3:
+                raise
 
-            if not results:
-                continue
 
-            top = results[0]
-            tmdb_id = top.get('id')
-
-            if not m.get('overview') and top.get('overview'):
-                m['overview'] = top['overview']
-            if top.get('vote_average') and not m.get('rating'):
-                m['rating'] = round(top['vote_average'], 1)
-            if not m.get('poster_url') and top.get('poster_path'):
-                m['poster_url'] = img + top['poster_path']
-            if not m.get('year') and top.get('release_date'):
-                try:
-                    m['year'] = int(top['release_date'][:4])
-                except Exception:
-                    pass
-
-            if tmdb_id and (m.get('runtime', 0) < 1 or
-                            m.get('genre') in ('Unknown', '?', '', None) or
-                            m.get('director') in ('Unknown', '?', '', None)):
-                durl = f"{detail}/{tmdb_id}?api_key={api_key}&append_to_response=credits"
-                req2 = urllib.request.Request(durl, headers={'Accept': 'application/json'})
-                with urllib.request.urlopen(req2, timeout=10, context=_ctx) as r2:
-                    d = json.loads(r2.read())
-
-                rt = d.get('runtime', 0)
-                if rt > 0 and m.get('runtime', 0) < 1:
-                    m['runtime'] = rt
-
-                genres = d.get('genres', [])
-                if genres and m.get('genre') in ('Unknown', '?', '', None):
-                    m['genre'] = genres[0]['name']
-
-                crew = d.get('credits', {}).get('crew', [])
-                dirs = [c['name'] for c in crew if c.get('job') == 'Director']
-                if dirs and m.get('director') in ('Unknown', '?', '', None):
-                    m['director'] = dirs[0]
-
-                if m.get('country') in ('?', '', None):
-                    pcs = d.get('production_countries', [])
-                    if pcs:
-                        raw = pcs[0].get('name', '')
-                        m['country'] = TMDB_COUNTRY.get(raw, raw[:2].upper() if raw else '?')
-
-            PosterCache.ensure(m, _ctx)
-
-        except Exception:
-            pass
+def _enrich_one(client, m):
+    blank = [f for f in ('poster_url', 'runtime', 'genre', 'director', 'year', 'overview')
+             if m.get(f) in MovieCache._EMPTY_VALS]
+    if not blank and not needs_match(m):
+        PosterCache.ensure(m)
+        return
+    if m.get('tmdb_id'):
+        tmdb_id = m['tmdb_id']
+    else:
+        # A Letterboxd title comes from a slug, so the year may be inside it.
+        # A cached year may belong to a wrong match: ignore it and start over.
+        slug = (m.get('lb_slug') or '').replace('-', ' ')
+        hit = find_film(client, slug or m['title'],
+                        None if needs_match(m) else m.get('year') or None)
+        if not hit:
+            m['tmdb_miss'] = True
+            return
+        tmdb_id = hit['id']
+    f = features_from_tmdb(client.details(tmdb_id))
+    info = movie_from_features(f)
+    exact = m.get('source') == 'letterboxd'
+    for field in ('title', 'year', 'poster_url', 'runtime', 'genre', 'director',
+                  'country', 'overview', 'rating'):
+        if info[field] and (exact or m.get(field) in MovieCache._EMPTY_VALS):
+            m[field] = info[field]
+    m['tmdb_id'] = tmdb_id
+    m.pop('local_poster', None)
+    PosterCache.ensure(m)

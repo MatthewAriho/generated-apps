@@ -92,3 +92,28 @@ def index_by_title(movies):
     """Normalised-title index. Later entries win, which is fine — duplicates are
     the same film by definition."""
     return {k: m for m in movies if (k := title_key(m))}
+
+
+class Finder:
+    """Look films up in a list by TMDB id, else by title and year.
+
+    Indexed once, because comparing every film with every other one by hand is
+    far too slow on the NAS for a library of a couple of thousand.
+    """
+
+    def __init__(self, movies):
+        self._ids, self._titles = {}, {}
+        for m in movies:
+            if m.get("tmdb_id"):
+                self._ids.setdefault(m["tmdb_id"], m)
+            self._titles.setdefault(title_key(m), []).append(m)
+
+    def find(self, film):
+        if film.get("tmdb_id") in self._ids:
+            return self._ids[film["tmdb_id"]]
+        for m in self._titles.get(title_key(film), []):
+            if m.get("tmdb_id") and film.get("tmdb_id"):
+                continue                    # both known, and they differ
+            if same_film(m, film):
+                return m
+        return None

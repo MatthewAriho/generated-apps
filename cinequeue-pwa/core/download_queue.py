@@ -20,6 +20,24 @@ from .qbit_client import QBitClient
 _download_queue = []
 
 
+# How long Radarr may search before we stop calling it "queued".
+NOT_FOUND_AFTER = 24 * 3600
+
+
+def is_release_of(name, entry):
+    """Does a release name ("The.Batman.2022.2160p...") belong to this film?
+
+    The whole title must lead the name, then the year when we know it. Matching
+    on the first few letters gave one film another film's progress.
+    """
+    text = re.sub(r'[^a-z0-9]+', ' ', str(name or '').lower()).strip() + ' '
+    title = re.sub(r'[^a-z0-9]+', ' ', str(entry.get('title') or '').lower()).strip()
+    year = str(entry.get('year') or '')
+    if not title:
+        return False
+    return text.startswith(f'{title} {year} ' if year else f'{title} ')
+
+
 def get_queue():
     """Return the current download queue list."""
     return _download_queue
@@ -117,6 +135,7 @@ class DownloadQueue:
             'eta_secs':     -1,
             'size_bytes':   0,
             'radarr_id':    None,
+            'tmdb_id':      movie.get('tmdb_id'),
             'grabbing_since': None,
             'error':        '',
         }
@@ -161,7 +180,7 @@ class DownloadQueue:
         # 1. Lookup movie in Radarr (TMDB-backed)
         DownloadQueue.update(entry_id, status='searching', error='')
         try:
-            candidates = client.lookup(entry['title'], entry.get('year'))
+            candidates = client.lookup_film(entry)
             if not candidates:
                 DownloadQueue.update(entry_id, status='no_results',
                                      error='Movie not found in Radarr/TMDB lookup')
@@ -212,7 +231,7 @@ class DownloadQueue:
             err = str(e)
             if '400' in err or 'already' in err.lower():
                 try:
-                    existing = client.lookup(entry['title'], entry.get('year', ''))
+                    existing = client.lookup_film(entry)
                     match = next(
                         (m for m in existing
                          if str(m.get('year', '')) == str(entry.get('year', ''))
@@ -255,9 +274,13 @@ class DownloadQueue:
         return entry
 
     @staticmethod
-    def poll_progress():
+    def poll_progress(stop_finished=False):
         """Poll Radarr queue + qBittorrent for download progress on active entries.
-        Returns list of updated entry IDs."""
+        Returns list of updated entry IDs.
+
+        stop_finished pauses a torrent once it completes. It is off by default:
+        this now runs whenever Downloads is open, and ending seeding is not
+        something looking at a screen should do."""
         radarr_url = Settings.get('radarr_url', '')
         radarr_key = Settings.get('radarr_api_key', '')
         qbit_url = Settings.get('qbit_url', '')
@@ -271,10 +294,11 @@ class DownloadQueue:
         updated_ids = []
 
         # 1. Poll Radarr queue
-        radarr_queue = []
+        radarr_queue, radarr_ok, qbit_ok = [], False, not qbit_url
         if radarr_url and radarr_key:
             try:
-                radarr_queue = RadarrClient(radarr_url, radarr_key).queue()
+                radarr_queue = RadarrClient(radarr_url, radarr_key).full_queue()
+                radarr_ok = True
             except Exception:
                 pass
 
@@ -286,6 +310,7 @@ class DownloadQueue:
                 qb = QBitClient(qbit_url, qbit_user, qbit_pass)
                 if qb.login():
                     torrents = qb.get_torrents()
+                    qbit_ok = True
                 else:
                     qb = None
             except Exception:
@@ -303,8 +328,7 @@ class DownloadQueue:
                                  if r.get('movieId') == entry['radarr_id']), None)
             if not rq_match:
                 rq_match = next((r for r in radarr_queue
-                                 if r.get('title', '').lower() ==
-                                    entry['title'].lower()), None)
+                                 if is_release_of(r.get('title'), entry)), None)
             if rq_match:
                 size_left = rq_match.get('sizeleft', 0)
                 size_tot = rq_match.get('size', 0)
@@ -320,9 +344,8 @@ class DownloadQueue:
                 qb_match = next((t for t in torrents
                                  if t['hash'].lower() == stored_hash), None)
             if not qb_match:
-                slug = entry['title'].lower().replace(' ', '.')
                 qb_match = next((t for t in torrents
-                                 if slug[:12] in t.get('name', '').lower()), None)
+                                 if is_release_of(t.get('name'), entry)), None)
             if qb_match:
                 prog = qb_match.get('progress', updates.get('progress', 0.0))
                 state = qb_match.get('state', updates.get('qbit_status', ''))
@@ -334,12 +357,14 @@ class DownloadQueue:
                     size_bytes=qb_match.get('size', updates.get('size_bytes', 0)))
 
             # Check movie record for completion
+            has_file = None
             if not updates and radarr_client and entry.get('radarr_id'):
                 try:
                     movie_rec = radarr_client.get_movie(entry['radarr_id'])
-                    if movie_rec.get('hasFile'):
+                    has_file = bool(movie_rec.get('hasFile'))
+                    if has_file:
                         updates.update(progress=1.0, status='complete', grabbing_since=None)
-                        if qb:
+                        if qb and stop_finished:
                             hash_to_stop = entry.get('qbit_hash')
                             if hash_to_stop:
                                 try:
@@ -358,7 +383,7 @@ class DownloadQueue:
                 elif prog > 0.0 and 'grabbing_since' not in updates:
                     updates['grabbing_since'] = None
 
-                if prog == 1.0 and qb:
+                if prog == 1.0 and qb and stop_finished:
                     hash_to_stop = updates.get('qbit_hash') or entry.get('qbit_hash')
                     if hash_to_stop:
                         try:
@@ -368,6 +393,20 @@ class DownloadQueue:
                 DownloadQueue.update(entry['id'], **updates)
                 updated_ids.append(entry['id'])
             else:
+                # Every source answered and none has it. Say so, rather than
+                # leaving the bar at whatever it last read.
+                if radarr_ok and qbit_ok and has_file is not True:
+                    if entry.get('progress'):
+                        DownloadQueue.update(entry['id'], status='failed', grabbing_since=None,
+                                             error='The download stopped before it finished.')
+                        updated_ids.append(entry['id'])
+                        continue
+                    since = entry.get('grabbing_since')
+                    if since and time.time() - since > NOT_FOUND_AFTER:
+                        DownloadQueue.update(entry['id'], status='no_results', grabbing_since=None,
+                                             error='No copy found yet.')
+                        updated_ids.append(entry['id'])
+                        continue
                 if not entry.get('grabbing_since') and entry.get('progress', 0.0) == 0.0:
                     DownloadQueue.update(entry['id'], grabbing_since=time.time())
 

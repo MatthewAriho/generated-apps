@@ -38,7 +38,7 @@ class PlexClient:
             if sec.get('type') != 'movie':
                 continue
             items = self._get(
-                f"/library/sections/{sec['key']}/all?type=1", timeout=60
+                f"/library/sections/{sec['key']}/all?type=1&includeGuids=1", timeout=60
             )['MediaContainer'].get('Metadata', [])
             for item in items:
                 thumb = item.get('thumb', '')
@@ -60,6 +60,11 @@ class PlexClient:
                 # treat it as in-progress rather than seen.
                 in_progress = bool(item.get('viewOffset')) and view_count == 0
 
+                # Plex already knows the exact TMDB film; no title matching needed.
+                tmdb_id = next((int(g['id'][7:]) for g in item.get('Guid') or []
+                                if str(g.get('id', '')).startswith('tmdb://')
+                                and g['id'][7:].isdigit()), None)
+
                 raw_c = (item.get('Country') or [{}])[0].get('tag', '')
                 cc = self._COUNTRY.get(raw_c, raw_c[:2].upper() if raw_c else 'US')
                 movies.append({
@@ -79,5 +84,8 @@ class PlexClient:
                     'watched_at':  watched_at,
                     'view_count':  view_count,
                     'in_progress': in_progress,
+                    'user_rating': float(item.get('userRating') or 0),
+                    'tmdb_id':     tmdb_id,
+                    'overview':    item.get('summary') or '',
                 })
         return movies
