@@ -43,6 +43,10 @@ class BookResponse(BaseModel):
     added_at: datetime
     shelf_status: Optional[str] = None
     progress_percentage: Optional[float] = None
+    rating: Optional[int] = None
+    chapter: Optional[str] = None
+    last_read_at: Optional[datetime] = None
+    keep_reading: bool = False
 
     class Config:
         from_attributes = True
@@ -92,6 +96,9 @@ def book_to_response(book: models.Book, user_book: Optional[models.UserBook], pr
         "added_at": book.added_at,
         "shelf_status": user_book.status.value if user_book and hasattr(user_book.status, "value") else (user_book.status if user_book else None),
         "progress_percentage": progress.percentage if progress else None,
+        "rating": user_book.rating if user_book else None,
+        "chapter": progress.chapter if progress else None,
+        "last_read_at": progress.updated_at if progress else None,
     }
 
 
@@ -269,12 +276,14 @@ def list_books(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
 ):
-    books = db.query(models.Book).all()
-    result = []
-    for book in books:
-        ub = db.query(models.UserBook).filter_by(user_id=current_user.id, book_id=book.id).first()
-        prog = db.query(models.ReadingProgress).filter_by(user_id=current_user.id, book_id=book.id).first()
-        result.append(book_to_response(book, ub, prog))
+    mine = {ub.book_id: ub for ub in db.query(models.UserBook).filter_by(user_id=current_user.id)}
+    progress = {p.book_id: p for p in db.query(models.ReadingProgress).filter_by(user_id=current_user.id)}
+    result = [book_to_response(b, mine.get(b.id), progress.get(b.id)) for b in db.query(models.Book).all()]
+    # The one to offer first: whatever was read last and isn't finished.
+    open_books = [r for r in result if r["shelf_status"] == "reading"]
+    if open_books:
+        latest = max(open_books, key=lambda r: r["last_read_at"] or datetime.min)
+        latest["keep_reading"] = True
     return result
 
 
@@ -362,7 +371,9 @@ def update_shelf(
 
     ub.status = models.ShelfStatus(req.status)
     if req.rating is not None:
-        ub.rating = req.rating
+        if not 0 <= req.rating <= 5:
+            raise HTTPException(status_code=400, detail="Rate a book from 1 to 5.")
+        ub.rating = req.rating or None  # 0 takes the rating off
     if req.status == "reading" and not ub.started_at:
         ub.started_at = datetime.utcnow()
     if req.status == "read" and not ub.finished_at:

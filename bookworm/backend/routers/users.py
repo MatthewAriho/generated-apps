@@ -58,6 +58,26 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depend
     return {"access_token": token, "token_type": "bearer"}
 
 
+class PasswordChange(BaseModel):
+    current: str
+    new: str
+
+
+@router.post("/users/me/password", status_code=204)
+def change_password(
+    req: PasswordChange,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    if not verify_password(req.current, current_user.hashed_password):
+        # Not a 401: that means "signed out", and the app would act on it.
+        raise HTTPException(status_code=400, detail="That isn’t your current password.")
+    if len(req.new) < 8:
+        raise HTTPException(status_code=400, detail="Use at least 8 characters.")
+    current_user.hashed_password = hash_password(req.new)
+    db.commit()
+
+
 @router.get("/users/me", response_model=UserResponse)
 def me(current_user: models.User = Depends(get_current_user)):
     return current_user

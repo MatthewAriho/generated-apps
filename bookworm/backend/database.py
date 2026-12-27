@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
@@ -33,3 +33,8 @@ def init_db():
         Path(f"{DATA_PATH}/{directory}").mkdir(parents=True, exist_ok=True)
     Path(os.getenv("BACKUP_PATH", "/backups")).mkdir(parents=True, exist_ok=True)
     ModelBase.metadata.create_all(bind=engine)
+    # create_all never adds a column to a table that already exists.
+    with engine.begin() as conn:
+        have = {row[1] for row in conn.execute(text("PRAGMA table_info(reading_progress)"))}
+        if "chapter" not in have:
+            conn.execute(text("ALTER TABLE reading_progress ADD COLUMN chapter VARCHAR(256)"))

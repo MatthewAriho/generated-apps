@@ -1,11 +1,14 @@
 import ePub from "epubjs";
 import type { Book } from "../api";
-import { progress as progressApi } from "../api";
-import { showToast } from "../pages/toast";
+import { books as booksApi, progress as progressApi } from "../api";
+import { icon, iconButton, paintStatusBar, problem, snack, worm } from "../family";
+import { startClock, takeStretch, touchClock } from "../readingClock";
+import { applyReaderChrome, readerFoot } from "./readerChrome";
+import { typeRows } from "./TypeControls";
+import literata from "../styles/fonts/literata-latin-wght-normal.woff2?url";
 import {
-  DEFAULT_MARGINS, DEFAULT_PREFS, loadPrefs as loadSharedPrefs,
-  savePrefs as saveSharedPrefs, typographyCss,
-  type ReaderPrefs, type ReaderMargins, type ReadingMode,
+  DEFAULT_MARGINS, DEFAULT_PREFS, loadPrefs, PAPER, typographyCss,
+  type ReaderPrefs,
 } from "../readerPrefs";
 
 
@@ -29,7 +32,7 @@ interface EpubReaderState {
   rendition: any;
   currentCfi: string;
   lastLocationEvent: any;
-  sessionStart: Date;
+  toc: { label: string; chapter: number }[];
   saveTimer: ReturnType<typeof setInterval> | null;
   uiTimer: ReturnType<typeof setTimeout> | null;
   prefs: ReaderPrefs;
@@ -58,33 +61,7 @@ interface EpubReaderState {
   };
 }
 
-const MARGIN_STEP = 4;
-const MARGIN_MAX: ReaderMargins = { top: 80, bottom: 80, left: 120, right: 120 };
 const UI_HIDE_DELAY = 3000;
-
-const THEMES: Record<string, { bg: string; fg: string; containerBg: string }> = {
-  light: { bg: "#ffffff", fg: "#2c2c2c", containerBg: "#e8e4df" },
-  sepia: { bg: "#f4ecd8", fg: "#4a3728", containerBg: "#ddd0b8" },
-  dark:  { bg: "#0b0b0d", fg: "#cdcdcd", containerBg: "#000000" },
-};
-
-// Colours for the reader's own chrome (top toolbar + bottom controls).
-// These are keyed by the READER theme, not the app theme: the reading surface
-// follows light/sepia/dark while the app shell follows midnight/ocean/etc, so
-// driving the bars from the app theme left e.g. blue bars framing a black page.
-// Applied as CSS custom properties on #reader-page, which every bar element
-// sits inside — so `var(--text)` / `var(--surface-rgb)` in reader.css resolve to
-// the reading theme within the reader and stay app-themed everywhere else.
-const READER_CHROME: Record<string, {
-  surfaceRgb: string; surface: string; card: string; text: string; muted: string; border: string;
-}> = {
-  light: { surfaceRgb: "232, 228, 223", surface: "#e8e4df", card: "#ffffff",
-           text: "#2c2c2c", muted: "#6b6b6b", border: "rgba(0, 0, 0, 0.12)" },
-  sepia: { surfaceRgb: "221, 208, 184", surface: "#ddd0b8", card: "#f4ecd8",
-           text: "#4a3728", muted: "#7a6754", border: "rgba(74, 55, 40, 0.18)" },
-  dark:  { surfaceRgb: "11, 11, 13",    surface: "#0b0b0d", card: "#1a1a1d",
-           text: "#cdcdcd", muted: "#8a8a90", border: "rgba(255, 255, 255, 0.10)" },
-};
 
 const ANN_COLORS: Record<string, string> = {
   yellow: "rgba(255,210,0,0.45)",
@@ -93,13 +70,9 @@ const ANN_COLORS: Record<string, string> = {
   pink:   "rgba(255,100,150,0.4)",
 };
 
-const ANN_BORDER: Record<string, string> = {
-  yellow: "#ffd200", green: "#50c878", blue: "#64b4f0", pink: "#ff6496",
-};
-
 const state: EpubReaderState = {
   book: null, rendition: null, currentCfi: "", lastLocationEvent: null,
-  sessionStart: new Date(), saveTimer: null, uiTimer: null,
+  toc: [], saveTimer: null, uiTimer: null,
   prefs: { ...DEFAULT_PREFS, margins: { ...DEFAULT_MARGINS } },
   annotations: [], pendingCfi: null, pendingColor: null, pendingText: "", pendingImage: null,
   bookId: 0, totalPages: 0, locationsReady: false, spineWeights: null, uiVisible: true,
@@ -108,142 +81,42 @@ const state: EpubReaderState = {
 
 // ─── HTML ────────────────────────────────────────────────────────────────────
 
-export function renderEpubReader(_bookData: Book): string {
+export function renderEpubReader(): string {
+  const sheetTop = (title: string, closeId = "") =>
+    `<div class="sheet-top"><h2>${title}</h2>${iconButton("x", "Close", "").replace("data-act=\"\"", `${closeId ? `id="${closeId}"` : "data-close"}`)}</div>`;
   return `
     <div class="reader-epub-shell" id="epub-viewer"></div>
-
-    <div class="reader-controls" id="reader-controls">
-      <button class="reader-ctrl-btn" id="epub-prev-btn">&#8592;</button>
-      <button class="reader-ctrl-btn" id="toc-btn" title="Contents">&#9776;</button>
-      <div class="reader-page-info">
-        <div class="epub-progress-row">
-          <input class="epub-page-input" id="epub-pct-input" type="text" value="0%" title="Jump to %" />
-          <span class="epub-page-sep">·</span>
-          <input class="epub-page-input" id="epub-page-input" type="text" value="—" title="Jump to page" />
-          <span class="epub-page-total" id="epub-page-total"></span>
-        </div>
-      </div>
-      <button class="reader-ctrl-btn" id="ann-list-btn" title="Highlights &amp; Notes">&#128203;</button>
-      <button class="reader-ctrl-btn" id="settings-btn" title="Settings">&#9881;</button>
-      <button class="reader-ctrl-btn" id="epub-next-btn">&#8594;</button>
-    </div>
-
-    <!-- TOC Panel -->
-    <div class="reader-toc-panel" id="toc-panel">
-      <div class="reader-toc-header"><span>Contents</span><button id="toc-close">&#10005;</button></div>
-      <div class="reader-toc-list" id="toc-list"></div>
-    </div>
+    ${readerFoot("epub")}
     <div class="reader-overlay" id="reader-overlay"></div>
 
-    <!-- Settings Sheet -->
-    <div class="reader-settings-sheet" id="settings-sheet">
-      <div class="settings-handle"></div>
-      <div class="settings-row">
-        <span class="settings-label">Reading mode</span>
-        <div class="theme-btns">
-          <button class="mode-btn" data-mode="scroll">Scroll</button>
-          <button class="mode-btn" data-mode="pages">Pages</button>
-        </div>
-      </div>
-      <div class="settings-row">
-        <span class="settings-label">Theme</span>
-        <div class="theme-btns">
-          <button class="theme-btn" data-theme="light">Light</button>
-          <button class="theme-btn" data-theme="sepia">Sepia</button>
-          <button class="theme-btn" data-theme="dark">Dark</button>
-        </div>
-      </div>
-      <div class="settings-row">
-        <span class="settings-label">Font size</span>
-        <div class="settings-stepper">
-          <button id="font-down">A&#8722;</button>
-          <span id="font-size-label">100%</span>
-          <button id="font-up">A+</button>
-        </div>
-      </div>
-      <div class="settings-row settings-row-margins">
-        <span class="settings-label">Margins (px)</span>
-        <div class="margin-grid">
-          <div class="margin-cell">
-            <span class="margin-name">Top</span>
-            <div class="settings-stepper margin-stepper">
-              <button class="margin-step" data-side="top" data-dir="-1" aria-label="Decrease top margin">&#8722;</button>
-              <input class="margin-input" id="margin-top" type="number" min="0" max="80" value="8" />
-              <button class="margin-step" data-side="top" data-dir="1" aria-label="Increase top margin">+</button>
-            </div>
-          </div>
-          <div class="margin-cell">
-            <span class="margin-name">Bottom</span>
-            <div class="settings-stepper margin-stepper">
-              <button class="margin-step" data-side="bottom" data-dir="-1" aria-label="Decrease bottom margin">&#8722;</button>
-              <input class="margin-input" id="margin-bottom" type="number" min="0" max="80" value="8" />
-              <button class="margin-step" data-side="bottom" data-dir="1" aria-label="Increase bottom margin">+</button>
-            </div>
-          </div>
-          <div class="margin-cell">
-            <span class="margin-name">Left</span>
-            <div class="settings-stepper margin-stepper">
-              <button class="margin-step" data-side="left" data-dir="-1" aria-label="Decrease left margin">&#8722;</button>
-              <input class="margin-input" id="margin-left" type="number" min="0" max="120" value="24" />
-              <button class="margin-step" data-side="left" data-dir="1" aria-label="Increase left margin">+</button>
-            </div>
-          </div>
-          <div class="margin-cell">
-            <span class="margin-name">Right</span>
-            <div class="settings-stepper margin-stepper">
-              <button class="margin-step" data-side="right" data-dir="-1" aria-label="Decrease right margin">&#8722;</button>
-              <input class="margin-input" id="margin-right" type="number" min="0" max="120" value="24" />
-              <button class="margin-step" data-side="right" data-dir="1" aria-label="Increase right margin">+</button>
-            </div>
-          </div>
-        </div>
-      </div>
+    <section class="rsheet" id="toc-panel" aria-label="Contents">${sheetTop("Contents")}<div class="rows" id="toc-list"></div></section>
+    <section class="rsheet" id="ann-list-panel" aria-label="Highlights">${sheetTop("Highlights")}<div id="ann-list"></div></section>
+    <section class="rsheet" id="settings-sheet" aria-label="Text settings">${sheetTop("Text")}<div id="type-slot"></div></section>
+
+    <section class="rsheet" id="go-sheet" aria-label="Go to">${sheetTop("Go to")}
+      <form id="go-pct"><label class="field">How far through, in percent<input id="epub-pct-input" inputmode="numeric" autocomplete="off" /></label><button class="btn main">Go</button></form>
+      <form id="go-page"><label class="field"><span id="epub-page-label">Page</span><input id="epub-page-input" inputmode="numeric" autocomplete="off" /></label><button class="btn main">Go</button></form>
+    </section>
+
+    <div class="annotation-picker" id="annotation-picker" role="group" aria-label="Highlight colour">
+      ${["yellow", "green", "blue", "pink"].map((c) => `<button type="button" class="ann-color-btn ${c}" data-color="${c}" aria-label="${c}"></button>`).join("")}
+      <button type="button" class="ib" id="ann-remove" aria-label="Cancel">${icon("x")}</button>
     </div>
 
-    <!-- Highlight Colour Picker -->
-    <div class="annotation-picker" id="annotation-picker">
-      <span class="ann-picker-label">Highlight</span>
-      <button class="ann-color-btn" data-color="yellow" style="background:#ffd200"></button>
-      <button class="ann-color-btn" data-color="green"  style="background:#50c878"></button>
-      <button class="ann-color-btn" data-color="blue"   style="background:#64b4f0"></button>
-      <button class="ann-color-btn" data-color="pink"   style="background:#ff6496"></button>
-      <button class="ann-remove-btn" id="ann-remove" title="Remove">&#10005;</button>
-    </div>
-
-    <!-- Note Sheet (after picking colour) -->
-    <div class="ann-comment-sheet" id="ann-comment-sheet">
-      <div class="settings-handle"></div>
-      <div class="ann-comment-selected" id="ann-comment-selected"></div>
-      <textarea class="ann-comment-input" id="ann-comment-input" placeholder="Add a note… (optional)" rows="3"></textarea>
+    <section class="rsheet" id="ann-comment-sheet" aria-label="Note">${sheetTop("Note")}
+      <p class="hl"><q id="ann-comment-selected"></q></p>
+      <label class="field">Your note<textarea id="ann-comment-input" placeholder="Optional" rows="3"></textarea></label>
       <div class="ann-image-row">
-        <button class="ann-image-btn" id="ann-image-btn" type="button">📷 Attach picture</button>
-        <input type="file" id="ann-image-input" accept="image/*" style="display:none" />
+        <button type="button" class="small quiet" id="ann-image-btn">Add a picture</button>
+        <input type="file" id="ann-image-input" accept="image/*" hidden />
         <div class="ann-image-preview" id="ann-image-preview" hidden>
-          <img id="ann-image-thumb" alt="Attached picture" />
-          <button class="ann-image-remove" id="ann-image-remove" type="button" title="Remove picture">&#10005;</button>
+          <img id="ann-image-thumb" alt="Your picture" />
+          <button type="button" class="small quiet" id="ann-image-remove">Remove</button>
         </div>
       </div>
-      <div class="ann-comment-actions">
-        <button class="ann-comment-skip" id="ann-comment-skip">Skip</button>
-        <button class="ann-comment-save" id="ann-comment-save">Save note</button>
-      </div>
-    </div>
-
-    <!-- Annotations List Panel -->
-    <div class="reader-toc-panel" id="ann-list-panel">
-      <div class="reader-toc-header"><span>Highlights &amp; Notes</span><button id="ann-list-close">&#10005;</button></div>
-      <div class="reader-toc-list" id="ann-list"></div>
-    </div>
-  `;
-}
-
-// ─── Prefs ───────────────────────────────────────────────────────────────────
-
-function loadPrefs(): ReaderPrefs {
-  return loadSharedPrefs();
-}
-function savePrefs() {
-  saveSharedPrefs(state.prefs);
+      <div class="btns"><button type="button" class="btn" id="ann-comment-skip">Skip</button><button type="button" class="btn main" id="ann-comment-save">Save note</button></div>
+      <button type="button" class="row do" id="ann-comment-remove">Remove highlight</button>
+    </section>`;
 }
 
 // ─── epub.js theme ───────────────────────────────────────────────────────────
@@ -255,7 +128,7 @@ function savePrefs() {
 
 function themeRules() {
   const { theme, margins } = state.prefs;
-  const t = THEMES[theme];
+  const t = PAPER[theme];
   return {
     "html, body": {
       "background": `${t.bg} !important`,
@@ -304,7 +177,7 @@ function themeRules() {
 // "rendered" event did.
 function pushThemeColoursToContents() {
   if (!state.rendition) return;
-  const t = THEMES[state.prefs.theme];
+  const t = PAPER[state.prefs.theme];
   const css =
     `html, body { background: ${t.bg} !important; }\n` +
     `body, body *:not(a):not(.bw-highlight) { color: ${t.fg} !important; }\n` +
@@ -348,9 +221,9 @@ function suppressNativeSelectionMenu(doc: Document | null | undefined) {
 
 function applyRenditionTheme() {
   if (!state.rendition) return;
-  const t = THEMES[state.prefs.theme];
+  const t = PAPER[state.prefs.theme];
   const container = document.getElementById("epub-viewer");
-  if (container) container.style.background = t.containerBg;
+  if (container) container.style.background = t.bg;
   try {
     // Re-registering under the same name replaces the rules; select() pushes
     // the update into already-rendered contents. fontSize() goes through the
@@ -368,7 +241,7 @@ function applyRenditionTheme() {
 
 function applyCustomPageStyles(el: HTMLElement) {
   const { theme, fontSize, margins } = state.prefs;
-  const t = THEMES[theme];
+  const t = PAPER[theme];
   el.style.background = t.bg;
   el.style.color = t.fg;
   el.style.fontSize = `${fontSize}%`;
@@ -386,7 +259,7 @@ function applyCustomPageStyles(el: HTMLElement) {
   // colour it was given at load: text went dark while the surrounding area
   // stayed sepia ("half rendered in both themes").
   const container = document.getElementById("epub-viewer");
-  if (container) container.style.background = t.containerBg;
+  if (container) container.style.background = t.bg;
   applyPagesThemeOverride();
 }
 
@@ -398,7 +271,7 @@ function applyCustomPageStyles(el: HTMLElement) {
 // !important stylesheet overrides per-element book colours in pages mode — the
 // same defect the epub.js path has, fixed there via themeRules().
 function applyPagesThemeOverride() {
-  const t = THEMES[state.prefs.theme];
+  const t = PAPER[state.prefs.theme];
   let el = document.getElementById("bw-pages-theme") as HTMLStyleElement | null;
   if (!el) {
     el = document.createElement("style");
@@ -415,48 +288,24 @@ function applyPagesThemeOverride() {
     `.pages-inner p { margin-bottom: ${state.prefs.paragraphSpacing}em !important; }`;
 }
 
-function syncSettingsUI() {
-  const { theme, fontSize, margins, readingMode } = state.prefs;
-  const fl = document.getElementById("font-size-label");
-  if (fl) fl.textContent = `${fontSize}%`;
-  document.querySelectorAll(".theme-btn").forEach(b =>
-    (b as HTMLElement).classList.toggle("active", (b as HTMLElement).dataset.theme === theme)
-  );
-  document.querySelectorAll(".mode-btn").forEach(b =>
-    (b as HTMLElement).classList.toggle("active", (b as HTMLElement).dataset.mode === readingMode)
-  );
-  (["top","bottom","left","right"] as (keyof ReaderMargins)[]).forEach(s => {
-    const el = document.getElementById(`margin-${s}`) as HTMLInputElement;
-    if (el) el.value = String(margins[s]);
-  });
-}
-
-// The Settings page edits the same stored prefs; adopt them without a reload.
-window.addEventListener("reader-prefs:changed", (e) => {
+// Text settings, here or on the Settings page, only ever save the preferences;
+// this is what puts them on the open book. It must not save them itself: that
+// announces a change, which lands back here, round and round until the stack ran
+// out, every time a book was opened.
+const onPrefsChanged = (e: Event) => {
   const next = (e as CustomEvent).detail as ReaderPrefs | undefined;
   if (!next || (!state.rendition && !state.pageMode.active)) return;
+  const newMode = next.readingMode !== state.prefs.readingMode;
+  // Take the place down before switching: the two ways of moving note it differently.
+  if (newMode) saveProgress(state.bookId).then(() => window.location.reload());
   state.prefs = { ...state.prefs, ...next };
-  applyPrefs();
-});
+  if (!newMode) applyPrefs();
+};
+window.addEventListener("reader-prefs:changed", onPrefsChanged);
 
 function applyReaderChromeTheme() {
-  const page = document.getElementById("reader-page");
-  if (!page) return;
-  const c = READER_CHROME[state.prefs.theme] ?? READER_CHROME.light;
-  page.style.setProperty("--surface-rgb", c.surfaceRgb);
-  // --card drives the control buttons and --surface the TOC/settings panels;
-  // without these the bottom bar kept app-theme navy buttons on a sepia bar.
-  page.style.setProperty("--surface", c.surface);
-  page.style.setProperty("--card", c.card);
-  page.style.setProperty("--text", c.text);
-  page.style.setProperty("--muted", c.muted);
-  page.style.setProperty("--border", c.border);
-  // Elements that don't declare `color` inherit it down from <body>, which was
-  // resolved against the APP theme — overriding the --text custom property
-  // alone wouldn't reach them. Setting colour here reseeds inheritance for the
-  // whole reader subtree (otherwise a light reading theme under a dark app
-  // theme renders light text on a light bar).
-  page.style.color = c.text;
+  applyReaderChrome(state.prefs.theme);
+  paintStatusBar();
 }
 
 function applyPrefs() {
@@ -472,8 +321,6 @@ function applyPrefs() {
       recalcCustomPages();
     }
   }
-  syncSettingsUI();
-  savePrefs();
 }
 
 // ─── Progress ────────────────────────────────────────────────────────────────
@@ -491,7 +338,7 @@ function chapterProgress(chapterIndex: number, chapterFraction: number): number 
   return (chapterIndex + chapterFraction) / numSections;
 }
 
-function calcProgress(_cfi: string, locationEvent: any): { pct: number; page: number | null } {
+function calcProgress(_cfi: string, locationEvent: any): { pct: number; exact: number; page: number | null } {
   let progress: number;
 
   if (state.pageMode.active) {
@@ -499,6 +346,9 @@ function calcProgress(_cfi: string, locationEvent: any): { pct: number; page: nu
     const pm = state.pageMode;
     const chapterFraction = pm.totalPageCount > 0 ? pm.currentPage / pm.totalPageCount : 0;
     progress = chapterProgress(pm.chapterIndex, chapterFraction);
+    // A page's share is counted from its top, so the last one never got to 100%.
+    const lastChapter = pm.chapterIndex >= (state.book?.spine?.spineItems ?? []).length - 1;
+    if (lastChapter && pm.totalPageCount > 0 && pm.currentPage >= pm.totalPageCount - 1) progress = 1;
   } else {
     // Scrolled mode. NOTE: epub.js emits two location events with DIFFERENT
     // payload shapes:
@@ -513,31 +363,62 @@ function calcProgress(_cfi: string, locationEvent: any): { pct: number; page: nu
     // Prefer epub.js's own locations-based percentage once generate() is done
     const pct_event = locationEvent?.start?.percentage ?? locationEvent?.percentage;
     const useLocations = state.locationsReady && typeof pct_event === "number" && pct_event > 0;
-    progress = useLocations ? pct_event : spineProgress;
+    progress = locationEvent?.atEnd ? 1 : useLocations ? pct_event : spineProgress;
   }
 
-  const pct = Math.min(100, Math.round(progress * 100));
+  // The server works out words read from this, so it keeps its decimals.
+  const exact = Math.min(100, progress * 100);
+  const pct = Math.round(exact);
   const page = state.totalPages > 0
     ? Math.max(1, Math.min(state.totalPages, Math.round(progress * state.totalPages) + 1))
     : null;
-  return { pct, page };
+  return { pct, exact, page };
 }
 
 function updateProgressDisplay(pct: number, page: number | null) {
-  const pctEl = document.getElementById("epub-pct-input") as HTMLInputElement;
-  if (pctEl && document.activeElement !== pctEl) pctEl.value = `${pct}%`;
-
-  const pgEl = document.getElementById("epub-page-input") as HTMLInputElement;
-  if (pgEl && document.activeElement !== pgEl)
-    pgEl.value = page != null ? String(page) : String(Math.max(1, Math.round(pct / 100 * Math.max(1, state.totalPages))));
-
-  const totalEl = document.getElementById("epub-page-total");
-  if (totalEl) totalEl.textContent = state.totalPages > 0 ? `/ ${state.totalPages}` : "";
-
-  const bar = document.getElementById("reader-progress-fill");
-  if (bar) (bar as HTMLElement).style.width = `${pct}%`;
+  const set = (id: string, v: string) => {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el && document.activeElement !== el) el.value = v;
+  };
+  set("epub-pct-input", String(pct));
+  set("epub-page-input", page != null ? String(page) : "");
+  const pages = document.getElementById("go-page");
+  if (pages) pages.hidden = !state.totalPages; // not counted yet
+  const label = document.getElementById("epub-page-label");
+  if (label) label.textContent = `Page, of ${state.totalPages}`;
+  const w = document.getElementById("reader-worm");
+  if (w) w.innerHTML = worm(pct);
   const txt = document.getElementById("reader-progress-text");
-  if (txt) txt.textContent = `${pct}%`;
+  if (txt) txt.textContent = page != null ? `${pct}% read, page ${page} of ${state.totalPages}` : `${pct}% read`;
+}
+
+/** What the book calls the part being read. */
+function chapterName(): string | undefined {
+  const at = state.pageMode.active ? state.pageMode.chapterIndex
+    : state.lastLocationEvent?.start?.index ?? state.lastLocationEvent?.index ?? -1;
+  return state.toc.filter((t) => t.chapter <= at).pop()?.label;
+}
+
+/** Go to a share of the whole book, 0 to 1. */
+function goTo(share: number) {
+  const f = Math.max(0, Math.min(1, share));
+  const items = state.book?.spine?.spineItems ?? [];
+  if (!state.pageMode.active && state.locationsReady) {
+    const cfi = state.book.locations.cfiFromPercentage(f);
+    if (cfi) state.rendition?.display(cfi);
+    return;
+  }
+  // By length when it's known, else as if every part were as long.
+  const w = state.spineWeights;
+  const at = f * (w ? w.total : items.length);
+  let chapter = Math.min(items.length - 1, Math.floor(at)), within = at - chapter;
+  if (w) {
+    chapter = 0;
+    w.cum.forEach((c, i) => { if (w.counts[i] && c <= at) chapter = i; });
+    within = (at - w.cum[chapter]) / w.counts[chapter];
+  }
+  if (state.pageMode.active) loadChapter(chapter, undefined, (total) => Math.floor(Math.min(0.999, within) * total));
+  else if (items[chapter]) state.rendition?.display(items[chapter].href);
 }
 
 // ─── Annotations ─────────────────────────────────────────────────────────────
@@ -554,8 +435,11 @@ function takeJumpCfi(): string | null {
   } catch { return null; }
 }
 
+/** Each book's highlights are kept in this browser under this and its id. */
+export const ANN_PREFIX = "bookworm_ann_";
+
 function loadAnnotations() {
-  try { state.annotations = JSON.parse(localStorage.getItem(`bookworm_ann_${state.bookId}`) ?? "[]"); }
+  try { state.annotations = JSON.parse(localStorage.getItem(`${ANN_PREFIX}${state.bookId}`) ?? "[]"); }
   catch { state.annotations = []; }
 }
 // Read a picked image file, downscale it to fit ANN_IMAGE_MAX_PX, and return a
@@ -590,7 +474,7 @@ function compressImageFile(file: File): Promise<string> {
 // when it didn't — so the caller surfaces it.
 function saveAnnotations(): boolean {
   try {
-    localStorage.setItem(`bookworm_ann_${state.bookId}`, JSON.stringify(state.annotations));
+    localStorage.setItem(`${ANN_PREFIX}${state.bookId}`, JSON.stringify(state.annotations));
     return true;
   } catch (e) {
     console.warn("[reader] could not save annotations:", e);
@@ -611,7 +495,7 @@ function applyAnnotations() {
 
 // ─── Pages-mode annotations (Option B has no rendition) ─────────────────────
 // Pages mode renders plain DOM, so highlights are text-anchored: an annotation
-// created here gets a pseudo-CFI "pages:<chapterIndex>:<occurrence>" and is
+// created here gets a pseudo-CFI "pages:<chapterIndex>:<occurrence>:<offset>" and is
 // re-anchored by finding the nth occurrence of its stored text. Annotations
 // created in scroll mode (real CFIs) are mapped by extracting the spine index
 // from the CFI's cfiBase and matching their stored text (occurrence 0).
@@ -619,7 +503,7 @@ function applyAnnotations() {
 // a text anchor can't be converted back to a real CFI.
 
 function annotationChapterIndex(ann: Annotation): number | null {
-  const pm = ann.cfi.match(/^pages:(\d+):(\d+)$/);
+  const pm = ann.cfi.match(/^pages:(\d+):(\d+)(?::\d+)?$/);
   if (pm) return parseInt(pm[1], 10);
   if (ann.cfi.startsWith("epubcfi(")) {
     const spineItems = state.book?.spine?.spineItems ?? [];
@@ -631,7 +515,7 @@ function annotationChapterIndex(ann: Annotation): number | null {
 }
 
 function annotationOccurrence(ann: Annotation): number {
-  const pm = ann.cfi.match(/^pages:(\d+):(\d+)$/);
+  const pm = ann.cfi.match(/^pages:(\d+):(\d+)(?::\d+)?$/);
   return pm ? parseInt(pm[2], 10) : 0;
 }
 
@@ -722,7 +606,13 @@ function pagesCheckSelection(): boolean {
   let i = full.indexOf(text);
   while (i !== -1 && i < startOffset) { occ++; i = full.indexOf(text, i + 1); }
 
-  state.pendingCfi = `pages:${state.pageMode.chapterIndex}:${occ}`;
+  // The offset is what tells two highlights apart: nearly every passage is the
+  // first occurrence of its own text, so without it each new highlight in a
+  // chapter replaced the last. Older ones have no offset, and are found by text.
+  const chapter = state.pageMode.chapterIndex;
+  state.pendingCfi = state.annotations.find(a =>
+    a.text === text && a.cfi.startsWith("pages:") && annotationChapterIndex(a) === chapter && annotationOccurrence(a) === occ,
+  )?.cfi ?? `pages:${chapter}:${occ}:${startOffset}`;
   state.pendingText = text;
   state.pendingColor = null;
   // Same treatment as scroll mode — pages mode selects in the main document.
@@ -874,11 +764,11 @@ function syncPendingImageUI() {
   if (state.pendingImage) {
     thumb.src = state.pendingImage;
     wrap.hidden = false;
-    if (btn) btn.textContent = "📷 Replace picture";
+    if (btn) btn.textContent = "Change picture";
   } else {
     thumb.removeAttribute("src");
     wrap.hidden = true;
-    if (btn) btn.textContent = "📷 Attach picture";
+    if (btn) btn.textContent = "Add a picture";
   }
 }
 
@@ -892,6 +782,7 @@ function openPickerForMark(cfi: string) {
 // ─── UI visibility (auto-hide) ───────────────────────────────────────────────
 
 function showUI() {
+  touchClock();
   state.uiVisible = true;
   document.getElementById("reader-toolbar")?.classList.remove("ui-hidden");
   document.getElementById("reader-controls")?.classList.remove("ui-hidden");
@@ -899,10 +790,7 @@ function showUI() {
 }
 
 function hideUI() {
-  if (document.getElementById("toc-panel")?.classList.contains("open")) return;
-  if (document.getElementById("ann-list-panel")?.classList.contains("open")) return;
-  if (document.getElementById("settings-sheet")?.classList.contains("open")) return;
-  if (document.getElementById("ann-comment-sheet")?.classList.contains("open")) return;
+  if (document.querySelector(".rsheet.open")) return;
   if (document.getElementById("annotation-picker")?.classList.contains("visible")) return;
   state.uiVisible = false;
   document.getElementById("reader-toolbar")?.classList.add("ui-hidden");
@@ -917,28 +805,21 @@ function resetUiTimer() {
 // ─── Panels ──────────────────────────────────────────────────────────────────
 
 function closeAllPanels() {
-  ["toc-panel","ann-list-panel"].forEach(id => document.getElementById(id)?.classList.remove("open"));
-  ["settings-sheet","ann-comment-sheet"].forEach(id => document.getElementById(id)?.classList.remove("open"));
+  document.querySelectorAll(".rsheet.open").forEach((x) => x.classList.remove("open"));
   document.getElementById("reader-overlay")?.classList.remove("visible");
 }
-function openToc() {
+function openPanel(id: string) {
   panelGuardAt = Date.now();
   closeAllPanels(); showUI();
-  document.getElementById("toc-panel")?.classList.add("open");
+  document.getElementById(id)?.classList.add("open");
   document.getElementById("reader-overlay")?.classList.add("visible");
 }
+function openToc() { openPanel("toc-panel"); }
 function openSettings() {
-  panelGuardAt = Date.now();
-  closeAllPanels(); showUI(); syncSettingsUI();
-  document.getElementById("settings-sheet")?.classList.add("open");
-  document.getElementById("reader-overlay")?.classList.add("visible");
+  document.getElementById("type-slot")!.innerHTML = typeRows(loadPrefs());
+  openPanel("settings-sheet");
 }
-function openAnnList() {
-  panelGuardAt = Date.now();
-  closeAllPanels(); showUI(); renderAnnList();
-  document.getElementById("ann-list-panel")?.classList.add("open");
-  document.getElementById("reader-overlay")?.classList.add("visible");
-}
+function openAnnList() { renderAnnList(); openPanel("ann-list-panel"); }
 function hideAnnotationPicker() {
   document.getElementById("annotation-picker")?.classList.remove("visible");
   state.pendingCfi = null; state.pendingColor = null; state.pendingText = "";
@@ -964,9 +845,11 @@ function openCommentSheet() {
   // Editing an existing highlight keeps its picture unless the user removes it.
   state.pendingImage = existing?.image ?? null;
   syncPendingImageUI();
-  document.getElementById("ann-comment-sheet")?.classList.add("open");
-  document.getElementById("reader-overlay")?.classList.add("visible");
-  setTimeout(() => input?.focus(), 250);
+  const known = !!existing;
+  document.getElementById("ann-comment-remove")!.hidden = !known;
+  document.getElementById("ann-comment-skip")!.textContent = known ? "Cancel" : "Skip";
+  sel?.parentElement?.setAttribute("class", `hl ${state.pendingColor ?? ""}`);
+  openPanel("ann-comment-sheet");
 }
 
 // ─── Annotation commit ───────────────────────────────────────────────────────
@@ -984,9 +867,9 @@ function commitAnnotation(note: string) {
     // highlight was saved, and say which part failed.
     state.annotations = previous;
     saveAnnotations();
-    showToast(image
-      ? "Couldn't save — storage full. Try removing the picture."
-      : "Couldn't save highlight — storage full.", "error");
+    problem(new Error(image
+      ? "Couldn’t save it, storage full. Try it without the picture."
+      : "Couldn’t save the highlight, storage full."));
     hideAnnotationPicker();
     closeAllPanels();
     return;
@@ -1009,27 +892,20 @@ function renderAnnList() {
   const list = document.getElementById("ann-list");
   if (!list) return;
   if (!state.annotations.length) {
-    list.innerHTML = `<div class="ann-list-empty">No highlights yet.<br>Select text in the book to add one.</div>`;
+    list.innerHTML = `<p class="note">None in this book yet. Hold a finger on some words, then pick a colour.</p>`;
     return;
   }
-  list.innerHTML = "";
-  [...state.annotations].reverse().forEach(ann => {
-    const item = document.createElement("div");
-    item.className = "ann-list-item";
-    item.innerHTML = `
-      <div class="ann-list-row">
-        <span class="ann-list-dot" style="background:${ANN_COLORS[ann.color]};border:2px solid ${ANN_BORDER[ann.color] ?? "#999"}"></span>
-        <span class="ann-list-text">${ann.text ? escHtml(ann.text.slice(0,100)) + (ann.text.length>100?"…":"") : "<em style='opacity:.5'>No text captured</em>"}</span>
-        <button class="ann-list-delete" data-cfi="${escAttr(ann.cfi)}">&#10005;</button>
-      </div>
-      ${ann.note ? `<div class="ann-list-note">"${escHtml(ann.note)}"</div>` : ""}
-      ${ann.image ? `<img class="ann-list-image" src="${escAttr(ann.image)}" alt="Attached picture" />` : ""}
+  list.innerHTML = [...state.annotations].reverse().map(ann => `
+    <div class="ann-list-item hl ${escHtml(ann.color)}">
+      <q>${escHtml(ann.text.length > 160 ? `${ann.text.slice(0, 160)}…` : ann.text)}</q>
+      ${ann.note ? `<p>${escHtml(ann.note)}</p>` : ""}
+      ${ann.image ? `<img src="${escAttr(ann.image)}" alt="Your picture" />` : ""}
       <div class="ann-list-meta">
-        <button class="ann-list-jump" data-cfi="${escAttr(ann.cfi)}">Jump to page</button>
-        <button class="ann-list-edit" data-cfi="${escAttr(ann.cfi)}">Edit note</button>
-      </div>`;
-    list.appendChild(item);
-  });
+        <button type="button" class="ann-list-jump" data-cfi="${escAttr(ann.cfi)}">Go there</button>
+        <button type="button" class="ann-list-edit" data-cfi="${escAttr(ann.cfi)}">Edit note</button>
+        <button type="button" class="ann-list-delete" data-cfi="${escAttr(ann.cfi)}">Remove</button>
+      </div>
+    </div>`).join("");
   list.querySelectorAll(".ann-list-jump").forEach(btn =>
     btn.addEventListener("click", () => {
       const cfi = (btn as HTMLElement).dataset.cfi!;
@@ -1064,7 +940,6 @@ function renderAnnList() {
       const ann = state.annotations.find(a => a.cfi === cfi);
       if (!ann) return;
       state.pendingCfi = cfi; state.pendingColor = ann.color; state.pendingText = ann.text;
-      document.getElementById("ann-list-panel")?.classList.remove("open");
       openCommentSheet();
     })
   );
@@ -1092,13 +967,18 @@ async function buildToc() {
     await state.book.loaded.navigation;
     const toc = state.book.navigation?.toc ?? [];
     const list = document.getElementById("toc-list");
-    if (!list || !toc.length) return;
+    if (!list) return;
+    if (!toc.length) { list.innerHTML = '<p class="note" style="padding-bottom:14px">This book has no contents list.</p>'; return; }
     list.innerHTML = "";
+    state.toc = [];
     function renderItems(items: any[], depth = 0) {
       items.forEach((item: any) => {
         const btn = document.createElement("button");
-        btn.className = "toc-item";
-        btn.style.paddingLeft = `${1 + depth * 1.25}rem`;
+        btn.type = "button";
+        btn.className = "row";
+        btn.style.paddingLeft = `${depth * 18}px`;
+        const chapter = chapterOf(item.href);
+        if (chapter >= 0 && btn) state.toc.push({ label: item.label?.trim() ?? "", chapter });
         btn.textContent = item.label?.trim() ?? "";
         btn.addEventListener("click", () => {
           if (state.pageMode.active) {
@@ -1160,8 +1040,8 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
   const container = document.getElementById("epub-viewer")!;
   container.style.cssText = "position:absolute;inset:0;overflow:hidden;";
 
-  const t = THEMES[state.prefs.theme];
-  container.style.background = t.containerBg;
+  const t = PAPER[state.prefs.theme];
+  container.style.background = t.bg;
 
   // Create the pages wrapper
   const wrapper = document.createElement("div");
@@ -1227,7 +1107,7 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
   // mode itself; epubcfi() ones are mapped to their spine section.
   const jumpCfi = takeJumpCfi();
   if (jumpCfi) {
-    const pm = jumpCfi.match(/^pages:(\d+):\d+$/);
+    const pm = jumpCfi.match(/^pages:(\d+):\d+(?::\d+)?$/);
     if (pm) { startChapter = parseInt(pm[1], 10); startPage = 0; }
     else if (jumpCfi.startsWith("epubcfi(")) {
       const spineItems = state.book.spine?.spineItems ?? [];
@@ -1329,7 +1209,7 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
 
 // initialPage: 0-based page within the chapter to land on; -1 means last page
 // (used when paging backwards across a chapter boundary).
-async function loadChapter(index: number, log?: (msg: string) => void, initialPage = 0) {
+async function loadChapter(index: number, log?: (msg: string) => void, initialPage: number | ((total: number) => number) = 0) {
   const spineItems = state.book.spine?.spineItems ?? [];
   if (index < 0 || index >= spineItems.length) return;
 
@@ -1341,7 +1221,8 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
   try {
     const contents = await section.load(state.book.load.bind(state.book));
     const serializer = new XMLSerializer();
-    const html = serializer.serializeToString(contents);
+    // Its stylesheets come out of the book itself, below, not from this address.
+    const html = serializer.serializeToString(contents).replace(/<link\b[^>]*>/gi, "");
 
     const wrapper = state.pageMode.container;
     if (!wrapper) return;
@@ -1382,7 +1263,8 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
         requestAnimationFrame(() => {
           const last = Math.max(0, state.pageMode.totalPageCount - 1);
           applyPagesAnnotations();
-          setCustomPage(initialPage < 0 ? last : Math.min(initialPage, last));
+          const target = typeof initialPage === "function" ? initialPage(last + 1) : initialPage;
+          setCustomPage(target < 0 ? last : Math.min(target, last));
           log?.(`Chapter loaded: ${state.pageMode.totalPageCount} pages`);
         });
       });
@@ -1462,7 +1344,11 @@ function setCustomPage(page: number) {
     inner.style.transform = `translateX(-${pm.currentPage * pm.columnWidth}px)`;
   }
   updateCustomProgress();
+  touchClock();
+  if (pageSave) clearTimeout(pageSave);
+  pageSave = setTimeout(() => saveProgress(state.bookId), 800);
 }
+let pageSave: ReturnType<typeof setTimeout> | null = null;
 
 function customPageNext() {
   const pm = state.pageMode;
@@ -1497,23 +1383,21 @@ function updateCustomProgress() {
   updateProgressDisplay(pct, page);
 }
 
+/** Which spine section a link in the book belongs to, or -1. */
+function chapterOf(href: string): number {
+  const clean = (href ?? "").split("#")[0], items: any[] = state.book?.spine?.spineItems ?? [];
+  const exact = items.findIndex((x) => x.href === clean);
+  return exact >= 0 || !clean ? exact : items.findIndex((x) => x.href.endsWith(clean) || clean.endsWith(x.href));
+}
+
 function navigateToTocItem(href: string) {
   if (!state.book) return;
 
-  // Find which spine section this href belongs to
-  const spineItems = state.book.spine?.spineItems ?? [];
-  const cleanHref = href.split("#")[0];
-
-  for (let i = 0; i < spineItems.length; i++) {
-    const sectionHref = spineItems[i].href;
-    if (sectionHref === cleanHref || sectionHref.endsWith(cleanHref) || cleanHref.endsWith(sectionHref)) {
-      if (state.pageMode.active) {
-        loadChapter(i);
-      } else {
-        state.rendition?.display(href);
-      }
-      return;
-    }
+  const i = chapterOf(href);
+  if (i >= 0) {
+    if (state.pageMode.active) loadChapter(i);
+    else state.rendition?.display(href);
+    return;
   }
 
   // Fallback: try displaying directly
@@ -1539,7 +1423,14 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
       height: "100%",
       flow: "scrolled-doc",
     });
-  } catch (e) { log(`ERROR: ${e}`); return; }
+  } catch (e) { throw unreadable(e); }
+
+  // A book's page is a document of its own and can't see the app's fonts.
+  state.rendition.hooks.content.register((contents: any) => {
+    const style = contents.document.createElement("style");
+    style.textContent = `@font-face { font-family: Literata; src: url("${new URL(literata, location.href).href}") format("woff2"); font-weight: 200 900; }`;
+    contents.document.head?.append(style);
+  });
 
   // Register the theme BEFORE display() so sections are measured with it.
   applyRenditionTheme();
@@ -1590,13 +1481,13 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     // annotation predates an edition change. display() then rejects and, before
     // this fallback, the reader returned early and rendered NOTHING: tapping an
     // old highlight opened a blank page. Retry at the saved position instead.
-    if (!jumpCfi) { log(`ERROR: ${e}`); return; }
+    if (!jumpCfi) throw unreadable(e);
     log(`jump target failed (${e}) — falling back to saved position`);
     state.currentCfi = savedTarget?.startsWith("epubcfi(") ? savedTarget : "";
     try {
       await tryDisplay(savedTarget);
       log("SUCCESS (fallback)");
-    } catch (e2) { log(`ERROR: ${e2}`); return; }
+    } catch (e2) { throw unreadable(e2); }
   }
 
   applyPrefs();
@@ -1644,6 +1535,7 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
       ?? (typeof location?.start === "string" ? location.start : "");
     state.currentCfi = cfi;
     state.lastLocationEvent = location;
+    touchClock();
     const { pct, page } = calcProgress(cfi, location);
     updateProgressDisplay(pct, page);
     if (saveDebounce) clearTimeout(saveDebounce);
@@ -1687,17 +1579,30 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
   const cleanup = () => {
     document.removeEventListener("fullscreenchange", onFullscreenResize);
   };
-  document.addEventListener("page:mounted", cleanup, { once: true });
+  document.addEventListener("page:leave", cleanup, { once: true });
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─── Init (entry point) ─────────────────────────────────────────────────────
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export async function initEpubReader(bookData: Book, onStatus?: (msg: string) => void): Promise<void> {
-  const log = (msg: string) => { console.log(`[epub] ${msg}`); onStatus?.(msg); };
+function unreadable(e: unknown): Error {
+  console.warn("[epub]", e);
+  return new Error(/timeout/i.test(String(e)) ? "It’s taking too long to load." : "The file may be damaged, or missing from the server.");
+}
 
-  state.sessionStart = new Date();
+const ICONS: Record<string, string> = {
+  "toc-btn": "list", "ann-list-btn": "mark", "settings-btn": "type", "epub-prev-btn": "back", "epub-next-btn": "chev",
+};
+
+export async function initEpubReader(bookData: Book): Promise<void> {
+  const log = (msg: string) => console.log(`[epub] ${msg}`);
+  const viewer = document.getElementById("epub-viewer")!;
+  for (const [id, name] of Object.entries(ICONS)) document.getElementById(id)!.innerHTML = icon(name);
+
+  startClock();
+  state.toc = [];
+  state.lastLocationEvent = null;
   state.currentCfi = "";
   state.bookId = bookData.id;
   state.totalPages = 0;
@@ -1720,13 +1625,15 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
   const fileUrl = `/bookworm/api/reader/${bookData.id}/file?token=${encodeURIComponent(token)}`;
   log("Loading epub…");
 
-  try { state.book = ePub(fileUrl, { openAs: "epub" }); } catch (e) { log(`ERROR: ${e}`); return; }
+  try { state.book = ePub(fileUrl, { openAs: "epub" }); } catch (e) { throw unreadable(e); }
 
   try {
     await Promise.race([state.book.ready,
+      // epub.js announces a file it can't fetch and otherwise just never gets ready.
+      new Promise((_, r) => state.book.on("openFailed", r)),
       new Promise((_,r) => setTimeout(() => r(new Error("timeout")), 20000))]);
     log("Book ready");
-  } catch (e) { log(`ERROR: ${e}`); return; }
+  } catch (e) { throw unreadable(e); }
 
   // Wait for fullscreen to settle
   await new Promise<void>(resolve => {
@@ -1737,6 +1644,7 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
     setTimeout(fin, 500);
   });
 
+  if (!viewer.isConnected) { state.book?.destroy(); state.book = null; return; } // left before it opened
   log(`Mode: ${state.prefs.readingMode}`);
 
   // ── Initialize based on reading mode ──
@@ -1746,65 +1654,20 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
     await initScrolledMode(bookData, log);
   }
 
+  if (!viewer.isConnected) return;
   buildToc();
   generateLocations();
 
   // ── Settings controls (shared) ──
   document.getElementById("toc-btn")?.addEventListener("click", openToc);
-  document.getElementById("toc-close")?.addEventListener("click", closeAllPanels);
   document.getElementById("ann-list-btn")?.addEventListener("click", openAnnList);
-  document.getElementById("ann-list-close")?.addEventListener("click", closeAllPanels);
+  document.getElementById("epub-go")?.addEventListener("click", () => openPanel("go-sheet"));
+  document.querySelectorAll(".rsheet [data-close]").forEach(b =>
+    b.addEventListener("click", () => { closeAllPanels(); hideAnnotationPicker(); }));
   document.getElementById("settings-btn")?.addEventListener("click", openSettings);
   document.getElementById("reader-overlay")?.addEventListener("click", () => {
     if (Date.now() - panelGuardAt < 500) return; // synthetic click right after the tap that opened a panel
     closeAllPanels(); hideAnnotationPicker();
-  });
-
-  // ── Reading mode toggle ──
-  document.querySelectorAll(".mode-btn").forEach(btn =>
-    btn.addEventListener("click", () => {
-      const newMode = (btn as HTMLElement).dataset.mode as ReadingMode;
-      if (newMode === state.prefs.readingMode) return;
-      state.prefs.readingMode = newMode;
-      savePrefs();
-      // Save progress before switching
-      saveProgress(bookData.id).then(() => {
-        // Full reload of reader with new mode
-        window.location.reload();
-      });
-    })
-  );
-
-  // ── Theme ──
-  document.querySelectorAll(".theme-btn").forEach(btn =>
-    btn.addEventListener("click", () => {
-      state.prefs.theme = (btn as HTMLElement).dataset.theme as any;
-      applyPrefs();
-    })
-  );
-
-  // ── Font size ──
-  document.getElementById("font-up")?.addEventListener("click", () => { state.prefs.fontSize = Math.min(state.prefs.fontSize + 10, 200); applyPrefs(); });
-  document.getElementById("font-down")?.addEventListener("click", () => { state.prefs.fontSize = Math.max(state.prefs.fontSize - 10, 60); applyPrefs(); });
-
-  // ── Margins ──
-  const setMargin = (side: keyof ReaderMargins, val: number) => {
-    const clamped = Math.max(0, Math.min(MARGIN_MAX[side], val));
-    state.prefs.margins[side] = clamped;
-    const input = document.getElementById(`margin-${side}`) as HTMLInputElement | null;
-    if (input) input.value = String(clamped);
-    applyPrefs();
-  };
-  (["top","bottom","left","right"] as (keyof ReaderMargins)[]).forEach(side => {
-    const input = document.getElementById(`margin-${side}`) as HTMLInputElement;
-    input?.addEventListener("change", () => setMargin(side, parseInt(input.value,10) || 0));
-  });
-  document.querySelectorAll<HTMLElement>(".margin-step").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const side = btn.dataset.side as keyof ReaderMargins;
-      const dir = Number(btn.dataset.dir);
-      setMargin(side, state.prefs.margins[side] + dir * MARGIN_STEP);
-    });
   });
 
   // ── Colour picker → note sheet ──
@@ -1845,7 +1708,7 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
       state.pendingImage = await compressImageFile(file);
       syncPendingImageUI();
     } catch (e) {
-      showToast("Couldn't read that image", "error");
+      problem(new Error("Couldn’t read that picture."));
       console.warn("[reader] image attach failed:", e);
     }
   });
@@ -1854,64 +1717,32 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
     syncPendingImageUI();
   });
 
-  document.getElementById("ann-comment-skip")?.addEventListener("click", () => commitAnnotation(""));
-
-  // ── Progress inputs ──
-  const pctInput = document.getElementById("epub-pct-input") as HTMLInputElement;
-  pctInput?.addEventListener("focus", () => pctInput.select());
-  pctInput?.addEventListener("keydown", e => {
-    if (e.key !== "Enter") return;
-    pctInput.blur();
-    const pct = parseFloat(pctInput.value.replace("%","").trim());
-    if (!isNaN(pct) && pct >= 0 && pct <= 100) {
-      if (state.pageMode.active) {
-        // Jump to approximate chapter in custom mode (length-weighted when
-        // locations are ready, equal spine split otherwise)
-        const spineItems = state.book.spine?.spineItems ?? [];
-        let targetChapter = Math.floor((pct / 100) * spineItems.length);
-        const w = state.spineWeights;
-        if (w) {
-          const targetLoc = (pct / 100) * w.total;
-          targetChapter = 0;
-          for (let i = 0; i < w.cum.length; i++) if (w.cum[i] <= targetLoc) targetChapter = i;
-        }
-        loadChapter(Math.min(targetChapter, spineItems.length - 1));
-      } else if (state.locationsReady) {
-        const cfi = state.book.locations.cfiFromPercentage(pct / 100);
-        if (cfi) state.rendition?.display(cfi);
-      } else {
-        const numSections = (state.book?.spine?.spineItems ?? []).length;
-        const targetSection = Math.floor((pct / 100) * numSections);
-        const section = state.book?.spine?.spineItems[targetSection];
-        if (section) state.rendition?.display(section.href);
-      }
-    }
+  document.getElementById("ann-comment-skip")?.addEventListener("click", () => {
+    // On a highlight that's already there, leaving must not wipe its note.
+    if (state.annotations.some(a => a.cfi === state.pendingCfi)) { closeAllPanels(); hideAnnotationPicker(); }
+    else commitAnnotation("");
   });
-  pctInput?.addEventListener("blur", () => {
-    const { pct } = calcProgress(state.currentCfi, state.lastLocationEvent);
-    pctInput.value = `${pct}%`;
+  document.getElementById("ann-comment-remove")?.addEventListener("click", () => {
+    state.annotations = state.annotations.filter(a => a.cfi !== state.pendingCfi);
+    saveAnnotations();
+    try { state.rendition?.annotations.remove(state.pendingCfi, "highlight"); } catch {}
+    if (state.pageMode.active) applyPagesAnnotations();
+    closeAllPanels(); hideAnnotationPicker();
   });
 
-  const pageInput = document.getElementById("epub-page-input") as HTMLInputElement;
-  pageInput?.addEventListener("focus", () => pageInput.select());
-  pageInput?.addEventListener("keydown", e => {
-    if (e.key !== "Enter") return;
-    pageInput.blur();
-    const page = parseInt(pageInput.value.trim(), 10);
-    if (isNaN(page)) return;
-    if (state.pageMode.active) {
-      // In custom mode, page input navigates within current chapter
-      setCustomPage(page - 1);
-    } else if (state.locationsReady && state.totalPages > 0) {
-      const pct = Math.min(1, Math.max(0, (page - 1) / (state.totalPages - 1)));
-      const cfi = state.book.locations.cfiFromPercentage(pct);
-      if (cfi) state.rendition?.display(cfi);
-    }
-  });
-  pageInput?.addEventListener("blur", () => {
-    const { page } = calcProgress(state.currentCfi, state.lastLocationEvent);
-    pageInput.value = page != null ? String(page) : "…";
-  });
+  // ── Go to ──
+  const go = (form: string, input: string, share: (n: number) => number) =>
+    document.getElementById(form)?.addEventListener("submit", e => {
+      e.preventDefault();
+      const el = document.getElementById(input) as HTMLInputElement;
+      const n = parseFloat(el.value.replace("%", ""));
+      if (isNaN(n)) return;
+      el.blur();
+      closeAllPanels();
+      goTo(share(n));
+    });
+  go("go-pct", "epub-pct-input", n => n / 100);
+  go("go-page", "epub-page-input", n => (n - 1) / Math.max(1, state.totalPages - 1));
 
   // ── Prev/Next for custom paginated ──
   if (state.pageMode.active) {
@@ -1921,30 +1752,44 @@ export async function initEpubReader(bookData: Book, onStatus?: (msg: string) =>
 
   // ── Start UI hide timer ──
   showUI();
-  syncSettingsUI();
 
   // ── Auto-save + cleanup ──
   state.saveTimer = setInterval(() => saveProgress(bookData.id), 30_000);
-  const masterCleanup = () => {
+  const onHide = () => { if (document.hidden) saveProgress(bookData.id); else startClock(); };
+  document.addEventListener("visibilitychange", onHide);
+  document.addEventListener("page:leave", () => {
     if (state.saveTimer) clearInterval(state.saveTimer);
     if (state.uiTimer) clearTimeout(state.uiTimer);
+    if (pageSave) clearTimeout(pageSave);
+    document.removeEventListener("visibilitychange", onHide);
     saveProgress(bookData.id);
+    state.bookId = 0;
     try { state.book?.destroy(); } catch {}
-    document.removeEventListener("page:mounted", masterCleanup);
-  };
-  document.addEventListener("page:mounted", masterCleanup, { once: true });
+    state.book = state.rendition = null;
+    state.pageMode.active = false;
+  }, { once: true });
 }
 
 // ─── Save progress ───────────────────────────────────────────────────────────
 
 async function saveProgress(bookId: number): Promise<void> {
-  if (!state.currentCfi && !state.pageMode.active) return;
-  const now = new Date();
-  const { pct } = calcProgress(state.currentCfi, state.lastLocationEvent);
-  const position = state.currentCfi || `chapter:${state.pageMode.chapterIndex}:page:${state.pageMode.currentPage}`;
+  if (!bookId || bookId !== state.bookId) return; // that book has been closed
+  const pages = state.pageMode.active;
+  if (!state.currentCfi && !pages) return;
+  if (pages && !state.pageMode.totalPageCount) return; // not laid out yet, so nowhere in particular
+  const { exact } = calcProgress(state.currentCfi, state.lastLocationEvent);
+  // A place saved while scrolling used to win here, and then never moved again.
+  const position = pages ? `chapter:${state.pageMode.chapterIndex}:page:${state.pageMode.currentPage}` : state.currentCfi;
   try {
-    await progressApi.update(bookId, position, pct, 0, 0,
-      state.sessionStart.toISOString(), now.toISOString());
-    state.sessionStart = now;
+    const saved = await progressApi.update(bookId, {
+      position, percentage: exact, chapter: chapterName(), ...takeStretch(),
+    });
+    if (saved.finished) announceFinished(bookId);
   } catch {}
+}
+
+export function announceFinished(bookId: number): void {
+  snack("You finished it. It’s on your Finished shelf.", {
+    ms: 8000, action: "Undo", onAction: () => booksApi.updateShelf(bookId, "reading").catch(problem),
+  });
 }

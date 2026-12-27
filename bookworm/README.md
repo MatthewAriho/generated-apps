@@ -11,8 +11,9 @@ so a requested book flows from search to shelf without manual file shuffling.
 
 ## Stack
 
-- **Frontend:** Vite SPA (`frontend/`), served as a built bundle via nginx
-  (`nginx/dist/`).
+- **Frontend:** Vite and plain TypeScript (`frontend/`), served as a built bundle
+  via nginx (`nginx/dist/`). It looks like Tally and CineQueue; `../design.md`
+  says how, and what's Bookworm's own (eight themes, the worm).
 - **Backend / services:** containerized; wired through the bridge network (see
   deploy). Covers UI are served under the app path.
 - PWA with a service worker (network-first HTML + hashed assets — the reference
@@ -28,7 +29,18 @@ Bookworm runs on **bridge networking**, unlike the other apps — `100.x`/
 `localhost` addresses silently fail inside its containers; use the bridge
 gateway/service names instead.
 
+## Tests
+
+```bash
+pip install -r backend/requirements.txt pytest httpx
+python3 -m pytest tests -q
+cd frontend && npx tsc --noEmit
+```
+
 ## Notes
+
+- Highlights are kept in the browser they were made in. *Settings > Export reading
+  data* includes them.
 
 - `REQUIREMENTS.md` and `BUGS.md` track scope and known issues.
 - All inter-service addresses must respect the bridge-networking constraint

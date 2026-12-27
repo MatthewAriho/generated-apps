@@ -106,4 +106,4 @@ app.mount("/covers", StaticFiles(directory=covers_path), name="covers")
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "app": "bookworm"}

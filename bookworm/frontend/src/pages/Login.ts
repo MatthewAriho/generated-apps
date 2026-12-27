@@ -1,97 +1,40 @@
-import { auth, ApiError } from "../api";
+import { auth } from "../api";
+import { $, setView, worm } from "../family";
 import { navigate } from "../router";
-import { isAuthenticated } from "../auth";
 
-export function renderLogin(): string {
-  if (isAuthenticated()) {
-    setTimeout(() => navigate("/library"), 0);
-    return `<div class="auth-page"><div class="spinner"></div></div>`;
-  }
+export function drawLogin(): void {
+  setView(`<main class="door"><div class="band"><h1>Bookworm</h1>${worm(28)}</div>
+    <form id="login-form">
+      <label class="field">Username<input name="username" autocomplete="username" autocapitalize="none" required /></label>
+      <label class="field">Password<input name="password" type="password" autocomplete="current-password" required /></label>
+      <p class="note bad" role="alert"></p>
+      <div class="btns" style="margin-top:8px"><button class="btn main" id="submit-btn">Sign in</button></div>
+      <button type="button" class="switch-mode">Create an account</button>
+    </form></main>`);
 
-  return `
-    <div class="auth-page">
-      <div class="auth-card">
-        <div class="auth-logo">📚 Bookworm</div>
-        <div class="auth-tagline">Your personal library, everywhere</div>
+  const form = $<HTMLFormElement>("#login-form")!, submit = $<HTMLButtonElement>("#submit-btn")!;
+  const other = $(".switch-mode")!, note = $(".note", form)!;
+  let creating = false;
 
-        <div id="auth-error" class="form-error" style="display:none"></div>
-
-        <form id="login-form" class="auth-form">
-          <div class="input-group">
-            <label class="input-label" for="username">Username</label>
-            <input id="username" class="input" type="text" autocomplete="username" placeholder="your-username" required />
-          </div>
-          <div class="input-group">
-            <label class="input-label" for="password">Password</label>
-            <input id="password" class="input" type="password" autocomplete="current-password" placeholder="••••••••" required />
-          </div>
-          <button type="submit" class="btn btn-primary" id="submit-btn">Sign in</button>
-        </form>
-
-        <div class="auth-switch">
-          <span id="switch-text">Don't have an account?</span>
-          <button id="toggle-mode">Register</button>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-document.addEventListener("page:mounted", (e: Event) => {
-  const route = (e as CustomEvent).detail;
-  if (route?.name !== "login") return;
-  bootLoginPage();
-});
-
-document.addEventListener("DOMContentLoaded", () => {
-  if (document.getElementById("login-form")) bootLoginPage();
-});
-
-function bootLoginPage(): void {
-  const form = document.getElementById("login-form") as HTMLFormElement | null;
-  if (!form) return;
-
-  let isRegister = false;
-
-  const toggleBtn = document.getElementById("toggle-mode")!;
-  const switchText = document.getElementById("switch-text")!;
-  const submitBtn = document.getElementById("submit-btn") as HTMLButtonElement;
-  const errorEl = document.getElementById("auth-error") as HTMLElement;
-  const passwordInput = document.getElementById("password") as HTMLInputElement;
-
-  toggleBtn.addEventListener("click", () => {
-    isRegister = !isRegister;
-    submitBtn.textContent = isRegister ? "Create account" : "Sign in";
-    toggleBtn.textContent = isRegister ? "Login" : "Register";
-    switchText.textContent = isRegister ? "Already have an account?" : "Don't have an account?";
-    passwordInput.autocomplete = isRegister ? "new-password" : "current-password";
-    errorEl.style.display = "none";
-  });
-
-  form.addEventListener("submit", async (e) => {
+  other.onclick = () => {
+    creating = !creating;
+    submit.textContent = creating ? "Create account" : "Sign in";
+    other.textContent = creating ? "I already have an account" : "Create an account";
+    $<HTMLInputElement>("[name=password]", form)!.autocomplete = creating ? "new-password" : "current-password";
+    note.textContent = "";
+  };
+  form.onsubmit = async (e) => {
     e.preventDefault();
-    const username = (document.getElementById("username") as HTMLInputElement).value.trim();
-    const password = (document.getElementById("password") as HTMLInputElement).value;
-
-    errorEl.style.display = "none";
-    submitBtn.disabled = true;
-    submitBtn.textContent = isRegister ? "Creating…" : "Signing in…";
-
+    const data = new FormData(form), username = String(data.get("username")).trim(), password = String(data.get("password"));
+    note.textContent = "";
+    submit.disabled = true;
     try {
-      if (isRegister) {
-        await auth.register(username, password);
-        await auth.login(username, password);
-      } else {
-        await auth.login(username, password);
-      }
+      if (creating) await auth.register(username, password);
+      await auth.login(username, password);
       navigate("/library");
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : "Something went wrong";
-      errorEl.textContent = msg;
-      errorEl.style.display = "";
-    } finally {
-      submitBtn.disabled = false;
-      submitBtn.textContent = isRegister ? "Create account" : "Sign in";
+      note.textContent = err instanceof TypeError ? "Couldn’t reach Bookworm." : (err as Error).message;
+      submit.disabled = false;
     }
-  });
+  };
 }

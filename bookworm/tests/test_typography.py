@@ -15,6 +15,7 @@ SRC = Path(__file__).resolve().parents[1] / "frontend" / "src"
 PREFS = SRC / "readerPrefs.ts"
 READER = SRC / "components" / "ReaderEpub.ts"
 SETTINGS = SRC / "pages" / "Settings.ts"
+CONTROLS = SRC / "components" / "TypeControls.ts"
 
 
 def test_shared_prefs_module_is_the_single_source():
@@ -38,9 +39,12 @@ def test_reader_uses_shared_module_not_its_own_defaults():
 
 
 def test_settings_page_has_controls_and_live_preview():
+    controls = CONTROLS.read_text()
+    for control in ('"type-font"', '"size"', '"type-lh"', '"para"', '"type-align"', '"top"', '"bottom"', '"left"', '"right"'):
+        assert control in controls, f"missing control {control}"
+    # One set of rows, drawn both in Settings and inside a book.
     text = SETTINGS.read_text()
-    for control in ("type-font", "type-size", "type-lh", "type-para", "type-align", "type-margin"):
-        assert control in text, f"missing control {control}"
+    assert "typeRows(" in text and "typeRows(" in READER.read_text()
     assert "type-preview" in text, "no preview element"
     assert "type-reset" in text, "no reset control"
 
@@ -71,3 +75,10 @@ def test_justified_text_enables_hyphenation():
     text = PREFS.read_text()
     m = re.search(r'justify.*?hyphens', text, re.S)
     assert m, "justify should turn on hyphens to avoid large word gaps"
+
+
+def test_applying_prefs_does_not_save_them():
+    """Saving announces a change, and applying listens for one: with a save in
+    applyPrefs() opening a book went round until the stack overflowed."""
+    body = re.search(r"function applyPrefs\(\) \{(.*?)\n\}", READER.read_text(), re.S).group(1)
+    assert "savePrefs" not in body

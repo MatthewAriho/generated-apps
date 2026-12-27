@@ -1,186 +1,80 @@
 import { books as booksApi, type Book } from "../api";
+import { $, ACT, button, empty, esc, header, iconButton, plural, press, setView } from "../family";
 import { navigate } from "../router";
-import { showToast } from "./toast";
-import { JUMP_CFI_KEY } from "../components/ReaderEpub";
+import { ANN_PREFIX, JUMP_CFI_KEY } from "../components/ReaderEpub";
 
-// Highlights are written by the reader into localStorage under
-// `bookworm_ann_<bookId>` (see ReaderEpub.ts saveAnnotations). They are
-// device-local — there is no server store for private annotations yet, only
-// SharedHighlight for the social feed. This page reads that same store so it
-// works with the data that already exists, without opening each book.
-const ANN_PREFIX = "bookworm_ann_";
+// The reader keeps highlights in this browser, under ANN_PREFIX and the book's id.
+interface Annotation { cfi: string; color: string; text: string; note: string; image?: string }
+interface Group { bookId: number; book?: Book; annotations: Annotation[] }
 
-interface Annotation {
-  cfi: string;
-  color: string;
-  text: string;
-  note: string;
-  image?: string;
-}
+const COLOURS = ["yellow", "green", "blue", "pink"];
+let groups: Group[] = [];
+let colour = "all";
+let query: string | null = null;
 
-interface BookHighlights {
-  bookId: number;
-  book?: Book;
-  annotations: Annotation[];
-}
-
-const COLOR_SWATCH: Record<string, string> = {
-  yellow: "#ffd200",
-  green: "#50c878",
-  blue: "#64b4f0",
-  pink: "#ff6496",
-};
-
-let groups: BookHighlights[] = [];
-let filterColor: string | "all" = "all";
-let query = "";
-
-function readAllHighlights(): BookHighlights[] {
-  const out: BookHighlights[] = [];
+export function allHighlights(): Group[] {
+  const out: Group[] = [];
   for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key || !key.startsWith(ANN_PREFIX)) continue;
+    const key = localStorage.key(i)!;
+    if (!key.startsWith(ANN_PREFIX)) continue;
     const bookId = Number(key.slice(ANN_PREFIX.length));
-    if (!bookId) continue;
-    let annotations: Annotation[] = [];
     try {
       const parsed = JSON.parse(localStorage.getItem(key) ?? "[]");
-      if (Array.isArray(parsed)) annotations = parsed.filter(a => a && typeof a.text === "string");
-    } catch {}
-    if (annotations.length) out.push({ bookId, annotations });
+      const annotations = Array.isArray(parsed) ? parsed.filter((a) => a && typeof a.text === "string") : [];
+      if (bookId && annotations.length) out.push({ bookId, annotations });
+    } catch { /* not ours to read */ }
   }
   return out;
 }
 
-export function renderHighlights(): string {
-  return `
-    <div class="page-header">
-      <div>
-        <h1 class="page-title">Highlights</h1>
-        <p class="page-subtitle">Every passage you've marked, without opening the book</p>
-      </div>
-    </div>
-
-    <div class="library-toolbar">
-      <input class="input library-search" id="hl-search" type="search" placeholder="Search highlights and notes…" />
-      <select class="input library-sort" id="hl-color">
-        <option value="all">All colours</option>
-        <option value="yellow">Yellow</option>
-        <option value="green">Green</option>
-        <option value="blue">Blue</option>
-        <option value="pink">Pink</option>
-      </select>
-    </div>
-
-    <div id="hl-container">
-      <div class="loading-center"><div class="spinner"></div></div>
-    </div>
-  `;
-}
-
-function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, c =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
-}
-
-function matches(a: Annotation): boolean {
-  if (filterColor !== "all" && a.color !== filterColor) return false;
-  if (!query) return true;
-  const q = query.toLowerCase();
-  return a.text.toLowerCase().includes(q) || (a.note ?? "").toLowerCase().includes(q);
-}
-
-function renderGroups(): void {
-  const el = document.getElementById("hl-container");
-  if (!el) return;
-
-  const visible = groups
-    .map(g => ({ ...g, annotations: g.annotations.filter(matches) }))
-    .filter(g => g.annotations.length > 0);
-
-  const total = visible.reduce((n, g) => n + g.annotations.length, 0);
-
-  if (!groups.length) {
-    el.innerHTML = `
-      <div class="hl-empty">
-        <h3>No highlights yet</h3>
-        <p>Select text while reading and pick a colour — it'll show up here.</p>
-        <button class="btn btn-secondary" id="hl-to-library">Go to Library</button>
-      </div>`;
-    document.getElementById("hl-to-library")?.addEventListener("click", () => navigate("/library"));
-    return;
-  }
-
-  if (!total) {
-    el.innerHTML = `<div class="hl-empty"><h3>No matches</h3><p>Try a different search or colour.</p></div>`;
-    return;
-  }
-
-  el.innerHTML = visible.map(g => {
-    const title = g.book?.title ?? `Book #${g.bookId}`;
-    const author = g.book?.author ? `<span class="hl-book-author">${escapeHtml(g.book.author)}</span>` : "";
-    const items = g.annotations.map(a => `
-      <li class="hl-item" data-book="${g.bookId}" data-cfi="${escapeHtml(a.cfi)}">
-        <span class="hl-swatch" style="background:${COLOR_SWATCH[a.color] ?? COLOR_SWATCH.yellow}"></span>
-        <div class="hl-body">
-          <blockquote class="hl-text">${escapeHtml(a.text)}</blockquote>
-          ${a.note ? `<p class="hl-note">${escapeHtml(a.note)}</p>` : ""}
-          ${a.image ? `<img class="hl-image" src="${escapeHtml(a.image)}" alt="Attached picture" loading="lazy" />` : ""}
-        </div>
-      </li>`).join("");
-    return `
-      <section class="hl-group">
-        <header class="hl-group-header">
-          <div>
-            <h3 class="hl-book-title">${escapeHtml(title)}</h3>
-            ${author}
-          </div>
-          <span class="hl-count">${g.annotations.length}</span>
-        </header>
-        <ul class="hl-list">${items}</ul>
-      </section>`;
-  }).join("");
-
-  // Jump straight to the passage in the reader.
-  el.querySelectorAll(".hl-item").forEach(item => {
-    item.addEventListener("click", () => {
-      const id = (item as HTMLElement).dataset.book;
-      const cfi = (item as HTMLElement).dataset.cfi;
-      if (!id) return;
-      if (cfi) { try { sessionStorage.setItem(JUMP_CFI_KEY, cfi); } catch {} }
-      navigate(`/reader/${id}`);
-    });
-  });
-}
-
-document.addEventListener("page:mounted", async (e: Event) => {
-  const route = (e as CustomEvent).detail;
-  if (route?.name !== "highlights") return;
-
-  groups = readAllHighlights();
-  filterColor = "all";
-  query = "";
-
-  document.getElementById("hl-search")?.addEventListener("input", ev => {
-    query = (ev.target as HTMLInputElement).value.trim();
-    renderGroups();
-  });
-  document.getElementById("hl-color")?.addEventListener("change", ev => {
-    filterColor = (ev.target as HTMLSelectElement).value;
-    renderGroups();
-  });
-
-  // Titles come from the API; render immediately so highlights show even if
-  // the lookup fails (they're stored locally and shouldn't depend on network).
-  renderGroups();
+export async function drawHighlights(): Promise<void> {
+  groups = allHighlights();
+  colour = "all";
+  query = null;
+  frame();
   if (!groups.length) return;
-
   try {
-    const all = await booksApi.list();
-    const byId = new Map(all.map(b => [b.id, b]));
-    groups.forEach(g => { g.book = byId.get(g.bookId); });
-    renderGroups();
-  } catch {
-    showToast("Couldn't load book titles — showing highlights anyway", "error");
+    const byId = new Map((await booksApi.list()).map((b) => [b.id, b]));
+    groups.forEach((g) => { g.book = byId.get(g.bookId); });
+  } catch { /* the passages are here; only the titles are missing */ }
+  if ($("#marks")) list();
+}
+
+function frame(): void {
+  setView(`${query === null ? header("Highlights", groups.length ? iconButton("search", "Search", "find-mark") : "")
+    : `<header class="top band finding"><input class="find" id="find" type="search" aria-label="Search highlights" placeholder="Words in a passage or note" />${iconButton("x", "Close search", "mark-close")}</header>`}
+    <main class="body" id="body"><div id="marks" style="min-height:100%"></div></main>`);
+  const find = $<HTMLInputElement>("#find");
+  if (find) { find.oninput = () => { query = find.value; list(); }; find.focus(); }
+  list();
+}
+ACT["find-mark"] = () => { query = ""; frame(); };
+ACT["mark-close"] = () => { query = null; frame(); };
+ACT.colour = (el) => { colour = el.dataset.v!; press(el); list(); };
+ACT.library = () => navigate("/library");
+
+function list(): void {
+  const el = $("#marks")!;
+  if (!groups.length) {
+    el.innerHTML = empty("No highlights yet", "Hold a finger on some words while reading, then pick a colour.", button("Go to your library", "library"));
+    return;
   }
-});
+  const q = (query ?? "").trim().toLowerCase();
+  const visible = groups.map((g) => ({ ...g, annotations: g.annotations.filter((a) =>
+    (colour === "all" || a.color === colour) && (!q || a.text.toLowerCase().includes(q) || (a.note ?? "").toLowerCase().includes(q))) }))
+    .filter((g) => g.annotations.length);
+  const used = COLOURS.filter((c) => groups.some((g) => g.annotations.some((a) => a.color === c)));
+  el.innerHTML = (used.length > 1 ? `<div class="chips" role="group" aria-label="Colour">${["all", ...used].map((c) =>
+      `<button type="button" data-act="colour" data-v="${c}" aria-pressed="${c === colour}">${c[0].toUpperCase()}${c.slice(1)}</button>`).join("")}</div>` : "")
+    + (visible.length ? visible.map((g) => `<section><h2 class="title">${esc(g.book?.title ?? "A book no longer here")}</h2>
+      <p class="pad muted">${esc(g.book?.author ? `${g.book.author}, ` : "")}${plural(g.annotations.length, "highlight")}</p>
+      <div class="list">${g.annotations.map((a) => `<button type="button" class="item hl ${COLOURS.includes(a.color) ? a.color : ""}" data-act="passage" data-id="${g.bookId}" data-cfi="${esc(a.cfi)}">
+        <div><q>${esc(a.text)}</q>${a.note ? `<p>${esc(a.note)}</p>` : ""}${a.image ? `<img src="${esc(a.image)}" alt="Your picture" loading="lazy" />` : ""}</div></button>`).join("")}</div></section>`).join("")
+      + '<p class="pad muted" style="margin-top:20px;font-size:14px">Highlights are kept on this device only. Exporting your reading data in Settings includes them.</p>'
+      : empty("No match", "Try other words or another colour."));
+}
+// The reader opens at this passage instead of where you left off.
+ACT.passage = (el) => {
+  try { sessionStorage.setItem(JUMP_CFI_KEY, el.dataset.cfi!); } catch { /* opens where you left off */ }
+  navigate(`/reader/${el.dataset.id}`);
+};

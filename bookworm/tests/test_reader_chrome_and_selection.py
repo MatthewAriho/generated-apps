@@ -9,7 +9,7 @@ under the default midnight app theme produced blue bars framing a black page
 (verified in a real browser, Pixel 5 emulation, 2026-08-07). The bottom bar was
 worse: its buttons use `var(--card)` and stayed navy on a sepia bar.
 
-Fix: applyReaderChromeTheme() sets those custom properties (plus `color`, since
+Fix: applyReaderChrome() in readerChrome.ts sets those custom properties (plus `color`, since
 elements that don't declare `color` inherit it from <body>, which was already
 resolved against the app theme) on #reader-page — the common ancestor of every
 bar element.
@@ -31,6 +31,9 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[1] / "frontend" / "src" / "components" / "ReaderEpub.ts"
 
 
+CHROME = SRC.parent / "readerChrome.ts"
+
+
 def _src() -> str:
     assert SRC.is_file(), f"missing {SRC}"
     return SRC.read_text()
@@ -38,30 +41,16 @@ def _src() -> str:
 
 # ── B9 ──────────────────────────────────────────────────────────────────────
 
-def test_reader_chrome_palette_covers_all_reading_themes():
-    text = _src()
-    m = re.search(r"const READER_CHROME[^=]*=\s*\{(.*?)\n\};", text, re.S)
-    assert m, "READER_CHROME palette missing — reader bars would follow the app theme"
-    body = m.group(1)
-    for theme in ("light", "sepia", "dark"):
-        assert re.search(rf"\b{theme}:", body), f"READER_CHROME missing '{theme}' reading theme"
-
-
-def test_reader_chrome_overrides_card_and_surface():
-    """--card drives the control buttons; without it they stay app-themed."""
-    text = _src()
-    m = re.search(r"function applyReaderChromeTheme\(\)\s*\{(.*?)\n\}", text, re.S)
-    assert m, "applyReaderChromeTheme() not found"
-    body = m.group(1)
-    for prop in ("--surface-rgb", "--surface", "--card", "--text"):
-        assert prop in body, (
-            f"applyReaderChromeTheme() no longer sets {prop}; reader bars/buttons "
-            "will fall back to the app theme and clash with the reading surface."
-        )
-    assert re.search(r"\.style\.color\s*=", body), (
-        "applyReaderChromeTheme() must also set `color` — elements that don't "
-        "declare it inherit from <body>, resolved against the APP theme, so a "
-        "light reading theme under a dark app theme gives light-on-light text."
+def test_reader_chrome_sets_every_colour_for_every_paper():
+    """Any colour left out falls back to the app theme and clashes with the page."""
+    text = CHROME.read_text()
+    body = re.search(r"const READER_CHROME[^=]*= \{(.*?)\n\};", text, re.S).group(1)
+    for paper in ("light", "sepia", "dark"):
+        colours = re.search(rf"\b{paper}:\s*\{{(.*?)\}}", body, re.S).group(1)
+        for name in ("--bg", "--surface", "--ink", "--muted", "--line", "--accent", "--on-accent"):
+            assert f'"{name}"' in colours, f"{paper} paper doesn't set {name}"
+    assert "page.style.color =" in text, (
+        "text that declares no colour inherits <body>'s, already resolved against the app theme"
     )
 
 

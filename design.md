@@ -1,13 +1,134 @@
-# PWA Design System
+# Design
 
-Reference document for building PWA apps (FastAPI + vanilla JS/CSS frontend).
-Every app in this project MUST follow these rules.
+How the apps in this repo look and behave. Tally, CineQueue and Bookworm are one
+family: the same type, header, tabs, sheets, settings and messages. What differs
+is each app's colours and the one thing it draws. New apps join the family.
 
-Legacy KivyMD design rules are preserved in `design_kivy.md` for reference.
+`CLAUDE.md` covers routing, deploying and caching. The old KivyMD rules are in
+`design_kivy.md`.
 
 ---
 
-## 1. Golden Rule: Backend Owns Logic
+## 1. What is shared, and what is each app's own
+
+| | Tally | CineQueue | Bookworm |
+|---|---|---|---|
+| Draws | Coins | Film frames | A worm on its way to an apple |
+| For | What is safe to spend | Posters, and cards to swipe | How far through a book you are |
+| Colours | Its own, light and dark | Its own, light and dark | Eight themes, chosen in Settings |
+| Code | `static/family.css`, `family.js` | the same two files | `src/styles/family.css`, `src/family.ts` |
+
+- **`family.css` is one file in three places, and the copies must be identical.**
+  Change one and copy it to the others; Bookworm's `tests/test_design.py` fails
+  if they differ. Anything only one app needs goes in that app's `style.css`.
+- `family.js` is the same in Tally and CineQueue. Bookworm is written in
+  TypeScript, so it has the same pieces in `family.ts`.
+- Each app draws **one** thing, and it always shows something real: an amount, a
+  film, a percentage. It is never decoration.
+
+---
+
+## 2. Colour
+
+Every app sets these, and `family.css` uses nothing else:
+
+| Name | For |
+|---|---|
+| `--bg` | The page, sheets and tab bar |
+| `--surface` | Groups of rows, quiet buttons |
+| `--ink`, `--muted` | Text, and text that matters less |
+| `--line` | Hairlines, and the track behind a choice |
+| `--band` | The header. Its text is white |
+| `--accent`, `--on-accent` | What is chosen or can be tapped, and text on it |
+| `--snack`, `--snack-ink`, `--snack-act` | Messages, their text and their action |
+
+- Text has a contrast of at least 4.5:1 with whatever is behind it, in every theme.
+- Tally and CineQueue follow the phone's light or dark setting. Bookworm has its
+  themes instead: Dark, Midnight, Ocean, Forest, Ember, Lavender, Light and Cream.
+- Never let colour say something alone. Put it in words too.
+- Inside a book, the bars follow the paper (white, sepia, black), not the theme.
+
+---
+
+## 3. Type and size
+
+- Hanken Grotesk, served by the app itself. Nothing loads from another site.
+  Bookworm sets passages from books in Literata.
+- Body text is 16px, a screen's title 22px bold, a sheet's title 24px.
+  **Nothing is smaller than 13px.**
+- Anything you can tap is at least 44px high; rows are 52px and buttons 50px.
+- 20px at the sides of the page. Corners: 14px on groups, 12px on buttons and
+  messages, 10px on fields, 20px on the top of a sheet.
+- Everything fits a 320px wide phone with no sideways scrolling.
+- Icons are drawn as inline SVG with a 1.8px stroke. No emoji, no symbols from a font.
+
+---
+
+## 4. The page
+
+```
+header   60px, --band, title on the left, up to three icon buttons on the right
+body     the only part that scrolls
+tabs     68px, five at most, an icon over a 13px label
+```
+
+- Settings is always the last button in the header (the sliders), never a tab.
+- A page opened from another (Settings, a book) has a back arrow and no tabs, and
+  the phone's back button closes it.
+- Respect `env(safe-area-inset-*)` at the top and the bottom.
+- Search is an icon in the header that opens a field in its place. A screen that
+  is all about searching shows the field from the start.
+
+---
+
+## 5. Pieces
+
+**Rows** (`.group > .rows > .row`). Settings and details are lists of rows: name on
+the left, value on the right. A row that opens something ends in a chevron. A row
+that does something is written in the accent colour. Two to four choices are a
+segmented control in the row; more open a sheet; on and off is a switch.
+Changes are saved as they are made, with no Save button.
+
+**Sheets** (`openSheet`). Details, forms and questions slide up from the bottom, in
+one `<dialog>`, with a title and a close button. Tapping outside, or Back, closes
+it. Never a centred box, and never `alert()`, `confirm()` or `prompt()`.
+
+**Messages** (`snack`). There is one place for them, above the tabs, one message at
+a time and one style. Say what happened; if it can be undone, offer Undo. If it
+failed, say so in words and offer Try again. The four older toasts and bars this
+replaced must not come back.
+
+**Asking first** (`confirmSheet`). Only for what can't be undone, and the button says
+what it does: "Delete book", not "OK". If it can be undone, just do it and offer Undo.
+
+**Buttons.** One filled button at most on a screen or sheet. The rest are quiet.
+
+**Nothing here yet** (`empty`). Say what will be here, with a button that gets it
+started. Loading and failing have their own states; never leave a blank page.
+
+---
+
+## 6. Words
+
+- Say what things are for the person, not how they work: "Book downloads", not
+  "Prowlarr status". Name a service only where someone sets it up.
+- Sentence case. No exclamation marks, no jokes in errors.
+- Whole words: "3 days ago", "24 people sharing", "1 book", "2 books".
+- Never show a number the app doesn't know. Leave it out, or say it isn't known yet.
+
+---
+
+## 7. Before calling a screen done
+
+- [ ] Looked at it at 390px and 320px, in light and dark (or a few of the themes)
+- [ ] Looked at it empty, loading, failed, and with very long names
+- [ ] Every button does something, and what it says it did is true
+- [ ] Works with only a keyboard, and with less motion switched on
+- [ ] Nothing says "undefined", "null" or "NaN"
+
+---
+
+## 8. The backend owns the logic
 
 ALL business logic lives in the **Python FastAPI backend**. The frontend is a thin
 rendering layer — it calls the API and displays results. Never move parsing,
@@ -21,7 +142,7 @@ classification, validation, or data manipulation into JavaScript.
 
 ---
 
-## 2. App Structure
+## 9. App structure
 
 ```
 <app>/
@@ -30,9 +151,12 @@ classification, validation, or data manipulation into JavaScript.
     module.py            # One concern per file
   main.py                # FastAPI app, routes, serves static
   static/
-    index.html           # Single page, all tabs inline
-    app.js               # All frontend logic, fetch calls
-    style.css            # All styles
+    index.html           # One page: #view, #nav, #snack and #sheet
+    family.css           # The shared look, the same file in every app
+    family.js            # The shared pieces: icons, snackbar, sheets, rows
+    fonts/               # Hanken Grotesk, with its licence
+    style.css            # This app's colours and its own pieces
+    app.js               # This app's screens
     sw.js                # Service worker
     manifest.json        # PWA manifest
     icon-192.png         # App icon (any purpose)
@@ -61,399 +185,16 @@ parse request → call `core/` → return JSON.
 
 ---
 
-## 3. Page Structure
+## 10. Service worker
 
-Single `index.html` with tab-based navigation. No client-side routing, no
-framework, no build step.
-
-```html
-<body>
-  <!-- Tab content (one per feature) -->
-  <div class="tab active" id="tab-main">...</div>
-  <div class="tab" id="tab-settings">...</div>
-
-  <!-- Bottom navigation -->
-  <nav class="bottom-nav">
-    <button class="active" onclick="switchTab('main')">...</button>
-    <button onclick="switchTab('settings')">...</button>
-  </nav>
-</body>
-```
-
-Rules:
-- Each tab is a `div.tab` that flexes vertically
-- Only one tab has `.active` at a time
-- Bottom nav is sticky, always visible
-- Tab headers are lightweight inline elements, not fat app bars
+`CLAUDE.md` has the rules and the reasons. In short: the cache's name is stamped
+at each deploy; pages, and scripts without a hash in their name, come from the
+network first; `/api/` is never cached. Every app here shares one address, so
+start cache names with the app's name and only ever delete those.
 
 ---
 
-## 4. Scrollable Content Pattern
-
-Every tab with dynamic content uses this structure:
-
-```html
-<div class="tab" id="tab-name">
-  <!-- Optional: fixed controls at top -->
-  <div class="controls">...</div>
-  <!-- Scrollable area fills remaining space -->
-  <div class="scroll-area">
-    <!-- Cards, lists, etc. -->
-  </div>
-</div>
-```
-
-```css
-.tab { display: none; flex: 1; flex-direction: column; overflow: hidden; }
-.tab.active { display: flex; }
-.scroll-area {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px;
-  -webkit-overflow-scrolling: touch;
-}
-```
-
----
-
-## 5. Card Pattern
-
-Cards group related content. Consistent spacing and radius.
-
-```css
-.card {
-  background: var(--card-bg);
-  border-radius: 10px;
-  padding: 14px;
-  margin-bottom: 10px;
-}
-```
-
-### Card with action row
-
-```html
-<div class="card">
-  <div class="card-title">Title</div>
-  <div class="card-body">Content</div>
-  <div class="card-actions">
-    <button>Edit</button>
-    <button>Delete</button>
-  </div>
-</div>
-```
-
----
-
-## 6. Form Pattern
-
-```css
-input, textarea, select {
-  width: 100%;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 10px 12px;
-  font-size: 14px;
-  outline: none;
-  font-family: inherit;
-}
-textarea { resize: none; }
-```
-
-Rules:
-- All inputs are full-width by default
-- Use `border-radius: 6px` for form elements
-- Use `border-radius: 8-10px` for cards and buttons
-- Password fields use `type="password"`
-- Textareas get explicit `height` (no auto-resize)
-
----
-
-## 7. Button Patterns
-
-```css
-/* Primary action */
-.btn-primary {
-  width: 100%;
-  padding: 12px;
-  border: none;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-  color: #fff;
-  background: var(--primary);
-}
-
-/* Inline button row */
-.btn-row {
-  display: flex;
-  gap: 6px;
-}
-.btn-row button {
-  flex: 1;
-  padding: 10px;
-  border: none;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #fff;
-  cursor: pointer;
-}
-```
-
-Rules:
-- Primary actions are full-width
-- Button groups use flex row with `gap: 6-8px`
-- Each button in a group gets `flex: 1` for equal width
-- Icon buttons use unicode or inline SVG, not icon fonts
-
----
-
-## 8. Color System
-
-Every app defines its palette in CSS custom properties:
-
-```css
-:root {
-  --primary: #...;       /* Main brand color */
-  --primary-dark: #...;  /* Darker variant */
-  --bg: #...;            /* Page background */
-  --card-bg: #...;       /* Card/surface background */
-  --text: #...;          /* Primary text */
-  --text-muted: #...;    /* Secondary/hint text */
-  --success: #...;       /* Positive actions */
-  --error: #...;         /* Negative actions / errors */
-  --nav-bg: #...;        /* Bottom nav background */
-  --border: #...;        /* Input/card borders */
-}
-```
-
-### Semantic usage
-
-| Purpose | Variable |
-|---|---|
-| Primary buttons, active states | `var(--primary)` |
-| Page background | `var(--bg)` |
-| Cards, modals, inputs | `var(--card-bg)` |
-| Body text | `var(--text)` |
-| Captions, hints, timestamps | `var(--text-muted)` |
-| Success states, positive actions | `var(--success)` |
-| Errors, destructive actions | `var(--error)` |
-| Bottom nav, dark chrome | `var(--nav-bg)` |
-
-Theme (dark or light) is per-app. The variable names stay the same.
-
----
-
-## 9. Sizing and Spacing
-
-### Standard values
-
-| Element | Size |
-|---|---|
-| Bottom nav height | `~54px` + safe area |
-| Nav icon | `22px` |
-| Nav label | `9px` |
-| Input height | `~44px` (from padding) |
-| Button height | `~44px` (from padding) |
-| Card padding | `14px` |
-| Card radius | `10px` |
-| Input/button radius | `6-8px` |
-
-### Standard spacing
-
-| Context | Value |
-|---|---|
-| Between cards | `10px` |
-| Inside cards | `8px` |
-| Page padding (scroll-area) | `12px` |
-| Between form fields | `10-12px` |
-| Button group gap | `6-8px` |
-| Between sections | `14-16px` |
-
----
-
-## 10. Bottom Navigation
-
-```css
-.bottom-nav {
-  display: flex;
-  background: var(--nav-bg);
-  padding: 6px 0 max(6px, env(safe-area-inset-bottom));
-  position: sticky;
-  bottom: 0;
-  z-index: 100;
-}
-.bottom-nav button {
-  flex: 1;
-  background: none;
-  border: none;
-  color: rgba(255,255,255,0.45);
-  font-size: 22px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-}
-.bottom-nav button.active { color: #fff; }
-```
-
-Rules:
-- Max 5 tabs
-- Use unicode emoji or simple symbols for icons
-- Active state is full white, inactive is 45% opacity
-- Labels below icons in 9px
-- Respect `env(safe-area-inset-bottom)` for notch phones
-
----
-
-## 11. Modal / Dialog Pattern
-
-```html
-<div class="modal-overlay" onclick="closeModal()">
-  <div class="modal" onclick="event.stopPropagation()">
-    <h3>Title</h3>
-    <input id="modal-input" placeholder="...">
-    <div class="modal-btns">
-      <button class="cancel" onclick="closeModal()">Cancel</button>
-      <button class="confirm">Save</button>
-    </div>
-  </div>
-</div>
-```
-
-```css
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(0,0,0,0.5);
-  z-index: 200;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.modal {
-  background: var(--card-bg);
-  border-radius: 12px;
-  padding: 20px;
-  width: 85%;
-  max-width: 360px;
-}
-```
-
-Rules:
-- Overlay closes on background tap
-- Modal stops propagation
-- Max width 360px for readability
-- Render into a `#modal-root` div, clear on close
-
----
-
-## 12. Chat / Messaging Pattern
-
-For apps with conversational UI:
-
-```css
-.bubble {
-  max-width: 85%;
-  padding: 10px 14px;
-  border-radius: 12px;
-  margin-bottom: 6px;
-  font-size: 14px;
-  line-height: 1.45;
-  white-space: pre-wrap;
-  word-wrap: break-word;
-}
-.bubble.user {
-  background: var(--primary);
-  color: #fff;
-  margin-left: auto;
-  border-top-right-radius: 4px;
-}
-.bubble.assistant {
-  background: #ededee;
-  color: #1a1a1e;
-  border-top-left-radius: 4px;
-}
-```
-
-Input bar sticks to bottom of chat area, not the page bottom.
-
----
-
-## 13. JavaScript Patterns
-
-### API calls
-
-```javascript
-const BASE = "/<app>/api";
-
-async function doThing() {
-  const r = await fetch(BASE + "/endpoint", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ key: "value" }),
-  });
-  const d = await r.json();
-  if (!r.ok) { /* show error */ }
-  else { /* update UI */ }
-}
-```
-
-Rules:
-- `BASE` is always `"/<app>/api"` (prefixed for Funnel routing)
-- Always check `r.ok` before using response
-- Use `async/await`, not `.then()` chains
-- Escape user content with a text-node helper, never `innerHTML` raw input
-
-### Tab switching
-
-```javascript
-function switchTab(name) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-  document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.remove("active"));
-  document.getElementById("tab-" + name).classList.add("active");
-  document.getElementById("nav-" + name).classList.add("active");
-}
-```
-
-### XSS prevention
-
-```javascript
-function esc(s) {
-  const d = document.createElement("div");
-  d.textContent = s;
-  return d.innerHTML;
-}
-```
-
-Use `esc()` whenever inserting user-provided text into HTML.
-
----
-
-## 14. Service Worker
-
-```javascript
-const CACHE_NAME = "<app>-v1";
-const PREFIX = "/<app>";
-const PRECACHE = [
-  PREFIX + "/",
-  PREFIX + "/static/app.js",
-  PREFIX + "/static/style.css",
-];
-```
-
-Rules:
-- Bump `CACHE_NAME` version on every deploy
-- Precache paths must include the app prefix (browser-side URLs)
-- API calls (`/api/`): always network, never cache
-- Static assets: stale-while-revalidate or cache-first
-- `self.skipWaiting()` in install, `self.clients.claim()` in activate
-
----
-
-## 15. PWA Manifest
+## 11. PWA manifest
 
 ```json
 {
@@ -481,15 +222,18 @@ Rules:
 
 ---
 
-## Quick Checklist
+## 12. Talking to the backend
 
-Before every deploy, verify:
+- `BASE` is `"/<app>/api"`, with the prefix, because the browser goes through Funnel.
+- Check `r.ok`, and show the server's own message when it fails.
+- Put anything a person or another service wrote through `esc()` before it goes
+  into HTML.
 
-- [ ] All CSS uses custom properties (no hardcoded colors except in `:root`)
-- [ ] All `fetch()` calls use `BASE` prefix
-- [ ] All user input escaped before HTML insertion
-- [ ] Service worker cache version bumped
-- [ ] Manifest `scope` and `start_url` match app prefix
-- [ ] Separate maskable icons with 80% safe zone inset
-- [ ] `deploy.sh` exists and includes health check
+---
+
+## Before every deploy
+
 - [ ] `python3 -m pytest tests/ -v` passes
+- [ ] `fetch()`, the manifest and the service worker use the app's prefix
+- [ ] `deploy.sh` checks that `/api/health` names the right app
+- [ ] Separate maskable icons, with the drawing inside the middle 80%

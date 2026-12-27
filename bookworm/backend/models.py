@@ -96,6 +96,7 @@ class ReadingProgress(Base):
     book_id = Column(Integer, ForeignKey("books.id"), nullable=False)
     position = Column(String(512), nullable=True)  # CFI for epub, page number for pdf
     percentage = Column(Float, default=0.0)
+    chapter = Column(String(256), nullable=True)  # as the book names it, shown under Keep reading
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", back_populates="reading_progress")

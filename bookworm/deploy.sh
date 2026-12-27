@@ -57,7 +57,7 @@ sudo tailscale funnel --bg --set-path /bookworm http://127.0.0.1:$PORT 2>/dev/nu
 echo ""
 echo "Waiting for server to start..."
 for i in $(seq 1 30); do
-  if curl -sf http://127.0.0.1:$PORT/api/health > /dev/null 2>&1; then
+  if curl -sf http://127.0.0.1:$PORT/api/health 2>/dev/null | grep -Eq '"app": ?"bookworm"'; then
     echo ""
     echo "=== DEPLOYED ==="
     echo "Local:    http://localhost:$PORT/bookworm/"

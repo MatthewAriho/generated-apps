@@ -1,8 +1,8 @@
 /**
  * Single source of truth for reading preferences.
  *
- * These are edited in two places — the in-reader settings sheet and the
- * Typography section on the Settings page — and read by the reader itself.
+ * These are edited in two places, the text settings in a book and the Settings
+ * page, both drawn by components/TypeControls.ts, and read by the reader itself.
  * Keeping the shape, defaults and storage key here stops those three drifting
  * apart (the reader previously inlined its defaults three separate times).
  */
@@ -50,14 +50,13 @@ export const DEFAULT_PREFS: ReaderPrefs = {
 
 /** Font choices offered in the UI. Empty value = leave the book's own fonts. */
 export const FONT_CHOICES: { label: string; value: string }[] = [
-  { label: "Publisher default", value: "" },
+  { label: "The book’s own", value: "" },
   { label: "Serif", value: "Georgia, 'Times New Roman', serif" },
-  { label: "Sans-serif", value: "system-ui, -apple-system, 'Segoe UI', sans-serif" },
-  { label: "Literata (bookish)", value: "Literata, Georgia, serif" },
+  { label: "Plain", value: "system-ui, -apple-system, 'Segoe UI', sans-serif" },
+  { label: "Literata", value: "Literata, Georgia, serif" },
   { label: "Monospace", value: "ui-monospace, 'SF Mono', Menlo, monospace" },
-  // Not a real font — a stack tuned for dyslexia-friendly reading, using
-  // whatever the device has.
-  { label: "OpenDyslexic / high-legibility", value: "'OpenDyslexic', 'Comic Sans MS', Verdana, sans-serif" },
+  // A stack of letterforms that are hard to mix up, from whatever the device has.
+  { label: "Easy to tell apart", value: "'OpenDyslexic', 'Comic Sans MS', Verdana, sans-serif" },
 ];
 
 export function loadPrefs(): ReaderPrefs {
@@ -80,6 +79,13 @@ export function savePrefs(prefs: ReaderPrefs): void {
   // Let an open reader pick up changes made on the Settings page.
   window.dispatchEvent(new CustomEvent("reader-prefs:changed", { detail: prefs }));
 }
+
+/** Paper colours, for the page itself and the preview in Settings. */
+export const PAPER: Record<ReaderTheme, { bg: string; fg: string }> = {
+  light: { bg: "#ffffff", fg: "#2c2c2c" },
+  sepia: { bg: "#f4ecd8", fg: "#4a3728" },
+  dark: { bg: "#0b0b0d", fg: "#cdcdcd" },
+};
 
 /** CSS shared by the reader and the settings preview, so they can't disagree. */
 export function typographyCss(prefs: ReaderPrefs): string {

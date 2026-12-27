@@ -1,12 +1,12 @@
 {
   "name": "Bookworm",
   "short_name": "Bookworm",
-  "description": "Your personal PWA book reader",
+  "description": "Your own library, to read anywhere",
   "start_url": "/bookworm/",
   "display_override": ["fullscreen", "standalone"],
   "display": "standalone",
   "background_color": "#1a1a2e",
-  "theme_color": "#1a1a2e",
+  "theme_color": "#0f3460",
   "scope": "/bookworm/",
   "icons": [
     {

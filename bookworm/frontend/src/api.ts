@@ -1,4 +1,4 @@
-import { getAuthHeaders, setToken } from "./auth";
+import { clearToken, getAuthHeaders, setToken } from "./auth";
 
 const BASE = "/bookworm/api";
 
@@ -22,16 +22,27 @@ async function request<T>(
   if (body && !(body instanceof FormData)) {
     headers["Content-Type"] = "application/json";
   }
-  const res = await fetch(`${BASE}${path}`, {
-    method,
-    headers,
-    body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, {
+      method,
+      headers,
+      keepalive: method !== "GET" && !(body instanceof FormData), // still sent if the app is being closed
+      body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, "Couldn’t reach Bookworm.");
+  }
+  if (res.status === 401) {
+    clearToken();
+    window.location.hash = "/login";
+    throw new ApiError(401, "Sign in again to carry on.");
+  }
   if (!res.ok) {
     let detail = res.statusText;
     try {
       const err = await res.json();
-      detail = err.detail || detail;
+      if (typeof err.detail === "string") detail = err.detail;
     } catch {}
     throw new ApiError(res.status, detail);
   }
@@ -75,6 +86,10 @@ export const auth = {
     return request("POST", "/auth/register", { username, password });
   },
 
+  changePassword(current: string, next: string): Promise<void> {
+    return request("POST", "/users/me/password", { current, new: next });
+  },
+
   me(): Promise<UserInfo> {
     return request("GET", "/users/me");
   },
@@ -95,6 +110,11 @@ export interface Book {
   added_at: string;
   shelf_status: "backlog" | "reading" | "read" | null;
   progress_percentage: number | null;
+  rating: number | null;
+  chapter: string | null;
+  last_read_at: string | null;
+  /** The one to offer first, chosen by the server. */
+  keep_reading: boolean;
 }
 
 export const books = {
@@ -140,29 +160,19 @@ export interface Progress {
   position: string | null;
   percentage: number;
   updated_at: string;
+  /** True on the save that reached the end. */
+  finished?: boolean;
 }
 
 export const progress = {
   get(id: number): Promise<Progress> {
     return request("GET", `/progress/${id}`);
   },
-  update(
-    id: number,
-    position: string,
-    percentage: number,
-    words_read: number,
-    pages_read: number,
-    sessionStart: string | null,
-    sessionEnd: string | null
-  ): Promise<Progress> {
-    return request("POST", `/progress/${id}`, {
-      position,
-      percentage,
-      words_read,
-      pages_read,
-      session_start: sessionStart,
-      session_end: sessionEnd,
-    });
+  update(id: number, data: {
+    position: string; percentage: number; chapter?: string;
+    session_start?: string; session_end?: string;
+  }): Promise<Progress> {
+    return request("POST", `/progress/${id}`, data);
   },
 };
 
@@ -223,6 +233,14 @@ export interface BookshelfQueueItem {
   progress: number;
   error: string | null;
 }
+
+export interface Integrations {
+  prowlarr_url: string;
+  prowlarr_configured: boolean;
+  bookshelf_port: string;
+  bookshelf_configured: boolean;
+}
+export const integrations = (): Promise<Integrations> => request("GET", "/settings/integrations");
 
 export const bookshelf = {
   status(): Promise<BookshelfStatus> {
@@ -425,21 +443,29 @@ export const social = {
   searchUsers(q: string): Promise<SocialUser[]> { return request("GET", `/social/users/search?q=${encodeURIComponent(q)}`); },
 };
 
+/** Minutes from UTC here, so the server's days and weeks turn over at this phone's midnight. */
+const offset = () => `?offset=${-new Date().getTimezoneOffset()}`;
+
+export interface Sitting {
+  book_id: number; book_title: string; day: string; started_at: string; ended_at: string;
+  duration_minutes: number; words_read: number; pages_read: number; wpm: number;
+}
+
 export const analytics = {
   overview(): Promise<AnalyticsOverview> {
-    return request("GET", "/analytics/overview");
+    return request("GET", "/analytics/overview" + offset());
   },
-  speed(): Promise<{ week: string; wpm: number; hours: number }[]> {
-    return request("GET", "/analytics/speed");
+  speed(): Promise<{ week: string; label: string; wpm: number; hours: number }[]> {
+    return request("GET", "/analytics/speed" + offset());
   },
   genres(): Promise<{ genre: string; count: number; percentage: number }[]> {
     return request("GET", "/analytics/genres");
   },
-  sessions(): Promise<unknown[]> {
-    return request("GET", "/analytics/sessions");
+  sessions(): Promise<Sitting[]> {
+    return request("GET", "/analytics/sessions" + offset());
   },
   streak(): Promise<StreakData> {
-    return request("GET", "/analytics/streak");
+    return request("GET", "/analytics/streak" + offset());
   },
   profile(): Promise<ReadingProfile> {
     return request("GET", "/analytics/profile");

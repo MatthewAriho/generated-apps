@@ -1,0 +1,35 @@
+/* The eight themes. Backgrounds, surfaces and text are the ones they always had.
+   --band is the header, --accent marks what's chosen; both stay readable (4.5:1)
+   on whatever they sit on, which tests/test_design.py checks for each theme. */
+:root, [data-theme="midnight"] {
+  --bg: #1a1a2e; --surface: #16213e; --ink: #eaeaea; --muted: #a3a9b8; --line: #333c58;
+  --band: #0f3460; --accent: #f2637a; --on-accent: #1d0308;
+  --snack: #eaeaea; --snack-ink: #1a1a2e; --snack-act: #0f3460; color-scheme: dark; }
+[data-theme="dark"] {
+  --bg: #000000; --surface: #16161a; --ink: #e6e6e6; --muted: #a0a0a8; --line: #2c2c31;
+  --band: #9c2138; --accent: #f0566f; --on-accent: #1d0308;
+  --snack: #e6e6e6; --snack-ink: #0b0b0d; --snack-act: #9c2138; color-scheme: dark; }
+[data-theme="ocean"] {
+  --bg: #0d1b2a; --surface: #1b2838; --ink: #e0f0ff; --muted: #8fb4d0; --line: #2b4055;
+  --band: #0b5c80; --accent: #4fc3f7; --on-accent: #062030;
+  --snack: #e0f0ff; --snack-ink: #0d1b2a; --snack-act: #0b5c80; color-scheme: dark; }
+[data-theme="forest"] {
+  --bg: #1a2e1a; --surface: #1e3a1e; --ink: #e8f5e9; --muted: #95cc98; --line: #35563a;
+  --band: #2c6b30; --accent: #7bcf7f; --on-accent: #0c200d;
+  --snack: #e8f5e9; --snack-ink: #1a2e1a; --snack-act: #2c6b30; color-scheme: dark; }
+[data-theme="ember"] {
+  --bg: #1f1410; --surface: #2c1c14; --ink: #fbe9e7; --muted: #bcaaa4; --line: #4a3329;
+  --band: #a63c17; --accent: #ff7043; --on-accent: #2a0d03;
+  --snack: #fbe9e7; --snack-ink: #1f1410; --snack-act: #a63c17; color-scheme: dark; }
+[data-theme="lavender"] {
+  --bg: #1a1525; --surface: #252038; --ink: #ede7f6; --muted: #aa99cb; --line: #3e3558;
+  --band: #5b3aa6; --accent: #b388ff; --on-accent: #1b0c38;
+  --snack: #ede7f6; --snack-ink: #1a1525; --snack-act: #5b3aa6; color-scheme: dark; }
+[data-theme="light"] {
+  --bg: #f5f5f5; --surface: #ffffff; --ink: #1a1a2e; --muted: #5f5f70; --line: #dcdce2;
+  --band: #c42843; --accent: #c42843; --on-accent: #ffffff;
+  --snack: #1a1a2e; --snack-ink: #f5f5f5; --snack-act: #ff9fae; color-scheme: light; }
+[data-theme="cream"] {
+  --bg: #faf6f0; --surface: #fff3e6; --ink: #3d2b1f; --muted: #75603f; --line: #e2d3bf;
+  --band: #a14d22; --accent: #a14d22; --on-accent: #ffffff;
+  --snack: #3d2b1f; --snack-ink: #faf6f0; --snack-act: #f5b48f; color-scheme: light; }

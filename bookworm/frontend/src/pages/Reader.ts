@@ -1,138 +1,41 @@
 import "../styles/reader.css";
 import { books as booksApi, type Book } from "../api";
-import { navigate } from "../router";
+import { $, button, empty, ACT, iconButton, loading, paintStatusBar, setView } from "../family";
+import type { Route } from "../router";
 import { renderEpubReader, initEpubReader } from "../components/ReaderEpub";
 import { renderPdfReader, initPdfReader } from "../components/ReaderPdf";
+import { applyReaderChrome } from "../components/readerChrome";
 
-export function renderReader(bookId: string): string {
-  return `
-    <div class="reader-page" id="reader-page" data-book-id="${bookId}">
-      <div class="reader-toolbar" id="reader-toolbar">
-        <button class="btn btn-ghost btn-sm" id="reader-back">← Library</button>
-        <div class="reader-title" id="reader-title">Loading…</div>
-        <div class="reader-progress-bar">
-          <div class="reader-progress-fill" id="reader-progress-fill" style="width:0%"></div>
-        </div>
-        <div class="reader-progress-text" id="reader-progress-text">0%</div>
-      </div>
-      <div class="reader-loading" id="reader-body">
-        <div class="spinner"></div>
-        <span id="reader-loading-msg">Fetching book info…</span>
-        <div id="reader-debug-log" style="
-          margin-top:1rem;
-          width:90vw;
-          max-height:40vh;
-          overflow-y:auto;
-          background:#111;
-          color:#0f0;
-          font-family:monospace;
-          font-size:11px;
-          padding:0.5rem;
-          border-radius:6px;
-          text-align:left;
-          display:none;
-        "></div>
-      </div>
-    </div>
-  `;
-}
-
-const DEBUG_LOG_ENABLED = false;
-
-function appendDebugLog(msg: string) {
-  if (!DEBUG_LOG_ENABLED) return;
-  const log = document.getElementById("reader-debug-log");
-  if (!log) return;
-  log.style.display = "block";
-  const line = document.createElement("div");
-  line.textContent = `${new Date().toISOString().slice(11,23)} ${msg}`;
-  log.appendChild(line);
-  log.scrollTop = log.scrollHeight;
-}
-
-document.addEventListener("page:mounted", async (e: Event) => {
-  const route = (e as CustomEvent).detail;
-  if (route?.name !== "reader") return;
-
+export async function drawReader(route: Route): Promise<void> {
   const id = Number(route.id);
-  if (!id) { navigate("/library"); return; }
+  setView(`<div class="reader-page" id="reader-page">
+    <header class="top reader-bar" id="reader-toolbar">${iconButton("back", "Close book", "leave")}<h1 id="reader-title">Opening</h1><span id="reader-tools" style="display:contents"></span></header>
+    <div id="reader-body">${loading()}</div></div>`);
+  applyReaderChrome();
+  paintStatusBar();
 
-  // Full-screen reading mode: hide nav bar (PWA manifest handles true fullscreen)
-  document.body.classList.add("reading-mode");
-
-  function exitReading() {
-    document.body.classList.remove("reading-mode");
-    navigate("/library");
-  }
-
-  document.getElementById("reader-back")?.addEventListener("click", exitReading);
-
-  const setLoadingMsg = (msg: string) => {
-    const el = document.getElementById("reader-loading-msg");
-    if (el) el.textContent = msg;
-    appendDebugLog(msg);
-    console.log(`[reader] ${msg}`);
-  };
-
-  let book: Book;
+  const page = $("#reader-page")!, here = () => page.isConnected;
   try {
-    setLoadingMsg("Fetching book info…");
-    book = await booksApi.get(id);
-    setLoadingMsg(`Got book: "${book.title}" type=${book.file_type}`);
+    const book: Book = await booksApi.get(id);
+    if (!here()) return;
+    $("#reader-title")!.textContent = book.title;
+    const epub = book.file_type === "epub";
+    $("#reader-tools")!.innerHTML = epub
+      ? `<button type="button" class="ib" id="toc-btn" aria-label="Contents"></button><button type="button" class="ib" id="ann-list-btn" aria-label="Highlights"></button><button type="button" class="ib" id="settings-btn" aria-label="Text settings"></button>` : "";
+    $("#reader-body")!.insertAdjacentHTML("beforebegin", epub ? renderEpubReader() : renderPdfReader());
+    await (epub ? initEpubReader(book) : initPdfReader(book));
+    if (!here()) return;
+    $("#reader-body")?.remove();
+    if (!book.shelf_status || book.shelf_status === "backlog") booksApi.updateShelf(id, "reading").catch(() => {});
   } catch (e) {
-    setLoadingMsg(`ERROR fetching book: ${e}`);
-    const body = document.getElementById("reader-body")!;
-    body.innerHTML = `
-      <div class="reader-error">
-        <h3>Book not found</h3>
-        <p>This book may have been deleted.</p>
-        <button class="btn btn-secondary" onclick="location.hash='/library'">Back to Library</button>
-      </div>`;
-    return;
+    console.warn("[reader]", e);
+    if (!here()) return;
+    // Nothing half-drawn underneath, and a bar that stays put.
+    page.querySelectorAll(":scope > :not(#reader-toolbar):not(#reader-body)").forEach((x) => x.remove());
+    $("#reader-tools")!.innerHTML = "";
+    $("#reader-toolbar")!.classList.remove("ui-hidden");
+    $("#reader-body")!.innerHTML = empty("That book didn’t open", (e as Error).message ?? "", button("Try again", "reopen"));
   }
+}
 
-  const titleEl = document.getElementById("reader-title");
-  if (titleEl) titleEl.textContent = book.title;
-
-  const readerPage = document.getElementById("reader-page")!;
-
-  if (book.file_type === "epub") {
-    setLoadingMsg("Mounting epub UI…");
-    const div = document.createElement("div");
-    div.innerHTML = renderEpubReader(book);
-    const loadingDiv = readerPage.querySelector(".reader-loading");
-    // Move debug log into new container before removing loading div
-    const debugLog = document.getElementById("reader-debug-log");
-    if (loadingDiv && debugLog) {
-      // Keep debug log visible by moving it to page level
-      debugLog.style.position = "fixed";
-      debugLog.style.bottom = "60px";
-      debugLog.style.left = "5vw";
-      debugLog.style.zIndex = "999";
-      readerPage.appendChild(debugLog);
-      readerPage.removeChild(loadingDiv);
-    } else if (loadingDiv) {
-      readerPage.removeChild(loadingDiv);
-    }
-    while (div.firstChild) readerPage.appendChild(div.firstChild);
-    setLoadingMsg("Starting epub init…");
-    await initEpubReader(book, setLoadingMsg);
-    // Hide debug log after success
-    const dl = document.getElementById("reader-debug-log");
-    if (dl) setTimeout(() => { dl.style.display = "none"; }, 5000);
-  } else {
-    setLoadingMsg("Mounting PDF UI…");
-    const div = document.createElement("div");
-    div.innerHTML = renderPdfReader(book);
-    const loadingDiv = readerPage.querySelector(".reader-loading");
-    if (loadingDiv) readerPage.removeChild(loadingDiv);
-    while (div.firstChild) readerPage.appendChild(div.firstChild);
-    await initPdfReader(book, setLoadingMsg);
-  }
-
-  try {
-    if (!book.shelf_status || book.shelf_status === "backlog") {
-      await booksApi.updateShelf(id, "reading");
-    }
-  } catch {}
-});
+ACT.reopen = () => drawReader({ name: "reader", id: window.location.hash.split("/").pop() });

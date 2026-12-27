@@ -84,9 +84,9 @@ def test_pages_mode_repaints_viewer_container():
     m = re.search(r"function applyCustomPageStyles\([^)]*\)\s*\{(.*?)\n\}", text, re.S)
     assert m, "applyCustomPageStyles() not found"
     body = m.group(1)
-    assert "epub-viewer" in body and "containerBg" in body, (
+    assert "epub-viewer" in body and "background" in body, (
         "applyCustomPageStyles() no longer repaints the #epub-viewer container "
-        "with containerBg. In pages mode applyRenditionTheme() never runs "
+        "background. In pages mode applyRenditionTheme() never runs "
         "(no rendition), so the container will keep the OLD theme colour while "
         "the text area switches — the two-tone reader bug."
     )

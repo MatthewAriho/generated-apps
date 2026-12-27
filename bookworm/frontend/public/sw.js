@@ -1,3 +1,4 @@
+// Every app here shares one address, and so one cache store: touch only our own.
 const CACHE_NAME = "bookworm-1788118755";
 const STATIC_ASSETS = ["/bookworm/", "/bookworm/index.html"];
 
@@ -11,7 +12,7 @@ self.addEventListener("install", (event) => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith("bookworm-") && k !== CACHE_NAME).map((k) => caches.delete(k)))
     )
   );
   self.clients.claim();
@@ -21,7 +22,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("message", (event) => {
   if (event.data === "clear-cache") {
     caches.keys().then((keys) =>
-      Promise.all(keys.map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => k.startsWith("bookworm-")).map((k) => caches.delete(k)))
     ).then(() => {
       self.clients.matchAll().then((clients) =>
         clients.forEach((c) => c.postMessage("cache-cleared"))
