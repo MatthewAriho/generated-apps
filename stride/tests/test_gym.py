@@ -1,4 +1,5 @@
 import io
+import json
 import sys
 from datetime import date, timedelta
 from pathlib import Path
@@ -8,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main  # noqa: E402
-from core import gym, gymread, gymsheet, lifts, muscles  # noqa: E402
+from core import gym, gymread, gymsheet, liftlog, lifts, muscles  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -137,8 +138,10 @@ def test_a_training_spreadsheet():
     bench = a["days"][1]["weekly"][2][0]["sets"][0]
     assert (bench["load"], bench["unit"]) == (47.5, "kg")
     assert [(x["date"], [lifts.write(e["sets"]) for e in x["exercises"]]) for x in got["logged"]] == [
-        ("2026-01-05", ["200x3(7)/180x5(7.5)/x5(7.5)/x5(7.5)", "60x10/x10/x10"]), ("2026-01-08", ["100x4(8)/x4(8)"])]
-    assert [d["day"] for d in b["days"]] == [0, 2] and lifts.scheme(b["days"][1]["weekly"][2][0]["sets"]) == "2 × 5, RPE 6.5" and got["undated"] == 1
+        ("2026-01-05", ["200x3(7)/180x5(7.5)/x5(7.5)/x5(7.5)", "60x10/x10/x10"]), ("2026-01-08", ["100x4(8)/x4(8)"]), ("2026-01-19", ["200x6(8)"])]  # Block 1 follows on
+    assert [d["day"] for d in b["days"]] == [0, 2] and lifts.scheme(b["days"][1]["weekly"][2][0]["sets"]) == "2 × 5, RPE 6.5" and got["undated"] == 0
+    assert gymsheet.read(book({"Block 1": ES}))["undated"] == 1
+    assert gymsheet.read(book({"Block 1": ES}), date(2025, 3, 5))["logged"][0]["date"] == "2025-03-03"
     with pytest.raises(ValueError):
         gymsheet.read(b"not a workbook")
 
@@ -273,7 +276,7 @@ def test_the_running_plan_gym_day_goes_with_the_workout(web):
 def test_a_spreadsheet_brings_its_plan_and_history(web):
     r = web.post("/api/gym/file", content=book({"2026.01.05 Meso I": MESO})).json()
     assert r["logged"] == 2 and r["tabs"][0]["weeks"] == 2
-    assert web.post("/api/gym/save", json={"tab": 0, "start": "2026-01-07"}).json() == {"added": 2}
+    assert web.post("/api/gym/save", json={"tab": 0, "start": "2026-01-07"}).json() == {"added": 2, "updated": 0}
     g = web.get("/api/gym?week=2").json()
     assert g["week"] == 2 and g["dates"] == "12 to 18 January" and [d["day"] for d in g["days"]] == ["Mon", "Thu"]
     assert web.post("/api/gym/file", content=b"x").status_code == 400
@@ -284,3 +287,82 @@ def test_an_older_database_gets_the_new_table(tmp_path):
     with s._db() as db:
         db.execute("DROP TABLE workouts")
     assert Store(tmp_path).workouts() == []
+
+
+# ── old logs ──
+@pytest.mark.parametrize("line, day", [("16 Oct", "2025-10-16"), ("16/10/23", "2023-10-16"), ("Mon 16/10", "2023-10-16"), ("2024-10-16 Push", "2024-10-16"), ("October 16th, 2024", "2024-10-16"),
+                                       ("16th of october", "2025-10-16"), ("3/1/26", "2026-01-03")])
+def test_the_ways_a_day_is_written(line, day):
+    got = gymread.read(f"{line}\nSquat 100x5(8)\n", "lb", TODAY)
+    assert [x["date"] for x in got["logged"]] == [day] and not got["logged"][0]["guessed"]
+
+
+def test_the_month_can_come_first():
+    got = gymread.read("1/3/26\nSquat 100x5(8)\n1/20/26\nSquat 100x5(8)\n", "lb", TODAY)
+    assert [x["date"] for x in got["logged"]] == ["2026-01-03", "2026-01-20"]
+
+
+def test_days_without_a_date_are_worked_out():
+    """They were dropped without a word."""
+    text = "Week 1\nMonday\nSquat 100x5(8)\nWednesday\nBench 80x5(8)\nWeek 2\nMonday\nSquat 105x5(8)\n"
+    got = gymread.read(text, "lb", TODAY)
+    assert got["undated"] == 3 and got["logged"] == [] and all("Week" not in n for d in got["programme"]["days"] for n in names(d))
+    days = lambda t, **k: [x["date"] for x in gymread.read(t, "lb", TODAY, **k)["logged"]]  # noqa: E731
+    assert days(text, first=date(2025, 6, 2)) == ["2025-06-02", "2025-06-04", "2025-06-09"]
+    lead = "Monday\nSquat 100x5(8)\nWednesday 11th June 2025\nBench 80x5(8)\nFriday\nRow 80x5(8)\n"
+    assert days(lead) == ["2025-06-09", "2025-06-11", "2025-06-13"]
+    newest_first = "Friday 13 June 2025\nRow 80x5(8)\nWednesday\nBench 80x5(8)\nMonday 9 June 2025\nSquat 100x5(8)\nFriday\nRow 75x5(8)\n"
+    assert days(newest_first) == ["2025-06-13", "2025-06-11", "2025-06-09", "2025-06-06"]
+    assert days("Day 1\nSquat 100x5(8)\nDay 2\nRow 80x5(8)\n", first=date(2025, 6, 3)) == ["2025-06-03", "2025-06-05"]
+
+
+@pytest.mark.parametrize("wrote, means", [("255x5x3", "255x5/x5/x5"), ("3x5x255", "255x5/x5/x5"), ("185x5 @8/x5 @8.5", "185x5(8)/x5(8.5)"), ("BWx10/x8", "10/8"), ("100kg x 5", "100x5")])
+def test_other_ways_to_write_sets(wrote, means):
+    assert lifts.write(lifts.written(wrote)[0]) == means and lifts.is_log(f"Pull up {wrote}")
+
+
+def old(web, text, **more):
+    r = web.post("/api/gym/check", json={"text": text, "old": True, **more})
+    return r.json() if r.status_code != 200 else (r.json(), web.post("/api/gym/save", json={"plan": False}).json())[1]
+
+
+def test_old_notes_leave_the_plan_alone_and_can_be_undone(web):
+    add(web)
+    before = web.get("/api/gym/past").json()["months"]
+    plan_was = web.get("/api/gym").json()["days"]
+    more = "Monday 2nd Mar 2026\nBack squat 200x5(8)\nMonday 9 June 2025\nCurl 30x10(8)\n"
+    assert old(web, more) == {"added": 1, "updated": 1} and old(web, more) == {"added": 0, "updated": 0}
+    assert web.get("/api/gym").json()["days"] == plan_was and web.get("/api/gym").json()["past"] == 3
+    old(web, "Monday 16 June 2025\nCurl 30x10(8)\n")
+    assert web.post("/api/gym/unimport").status_code == 200 and web.get("/api/gym").json()["past"] == 3
+    assert web.post("/api/gym/unimport").status_code == 400
+    assert "no finished sets" in old(web, "Monday\nCurl 3x12\n")["detail"] and len(before) == 1
+    assert web.post("/api/gym/check", json={"text": more, "first": "2999-01-01"}).status_code == 400
+
+
+def test_undo_puts_back_what_was_replaced(web):
+    old(web, "Monday 9 June 2025\nCurl 30x10(8)\n")
+    old(web, "Monday 9 June 2025\nCurl 35x10(8)\nRow 50x5(8)\n")
+    web.post("/api/gym/unimport")
+    assert web.get("/api/gym/lift?name=curl").json()["times"][0]["sets"] == "30 lb for 10" and web.get("/api/gym").json()["past"] == 1
+
+
+def test_what_was_logged_here_is_never_replaced(web):
+    wid = web.post("/api/gym/start", json={}).json()["id"]
+    do(web, wid, {"add_exercise": "curl"}, {"e": 0, "s": 0, "w": 40, "r": 9, "done": True})
+    web.post(f"/api/gym/workouts/{wid}/finish")
+    assert old(web, f"{date.today()}\nCurl 30x10(8)\n") == {"added": 0, "updated": 0}
+
+
+def test_liftlog_history_comes_across(web, tmp_path, monkeypatch):
+    monkeypatch.setenv("LIFTLOG_DATA", str(tmp_path))
+    assert web.get("/api/gym/past").json()["liftlog"] is False and web.post("/api/gym/liftlog").status_code == 400
+    one = {"exercise": "Squat", "date": "2025-02-03", "weight": 100.0, "reps": 5, "unit": "kg", "rpe": 8, "date_is_estimated": True}
+    f = tmp_path / "liftlog_sets.json"
+    f.write_text(json.dumps({"meta": {"schema": 1}, "sets": [one]}))
+    assert "old version" in web.post("/api/gym/liftlog").json()["detail"]
+    f.write_text(json.dumps({"meta": {"schema": 2}, "sets": [one, {**one, "exercise": "Bench", "unit": "lb"}, one, {"odd": 1}]}))
+    found = web.post("/api/gym/liftlog").json()
+    assert found["logged"] == 1 and found["guessed"] == 1 and found["look"][0]["exercises"] == [{"name": "Squat", "sets": "100 kg for 5, 5"}, {"name": "Bench", "sets": "100 lb for 5"}]
+    assert web.post("/api/gym/save", json={"plan": False}).json()["added"] == 1
+    assert web.get("/api/gym/lift?name=squat").json()["times"][0]["sets"] == "220.5 lb for 5, 5"

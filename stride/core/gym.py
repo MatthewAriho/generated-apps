@@ -289,7 +289,7 @@ def day_view(p, i, week, history, unit, today=None) -> dict:
 def home(p, history, going, unit, week=None, today=None) -> dict:
     today = today or date.today()
     out = {"unit": unit, "going": {"id": going["id"], "title": going["title"], "sets": sum(bool(s.get("done")) for e in going["exercises"] for s in e["sets"])} if going else None,
-           "recent": [recent(w, unit, today) for w in history[:30]], "none": not p}
+           "recent": [recent(w, unit, today) for w in history[:5]], "past": len(history), "none": not p}
     if not p:
         return out
     now = week_now(p, today)
@@ -318,6 +318,23 @@ def recent(w, unit, today):
     lifted = sum(convert(s["aw"], s["au"], unit) * s["ar"] for s in sets if s.get("aw"))
     return {"id": w["id"], "title": w["title"], "when": day_words(date.fromisoformat(w["date"]), today, True),
             "sub": ", ".join(x for x in (plural(len(sets), "set"), f"{round(lifted):,} {unit} lifted" if lifted else "") if x)}
+
+
+def past(history, unit, today=None) -> list[dict]:
+    """Every workout, by month."""
+    today, out = today or date.today(), []
+    for w in history:
+        d = date.fromisoformat(w["date"])
+        label = f"{d:%B}" + (f" {d.year}" if d.year != today.year else "")
+        if not out or out[-1]["label"] != label:
+            out.append({"label": label, "workouts": []})
+        out[-1]["workouts"].append({**recent(w, unit, today), "names": ", ".join(e["name"] for e in w["exercises"][:3])})
+    return out
+
+
+def shares(a, b) -> bool:
+    """Two records of one day are the same workout when they have an exercise in common."""
+    return bool({key(e) for e in a["exercises"]} & {key(e) for e in b["exercises"]})
 
 
 # ── getting stronger ──
@@ -384,8 +401,12 @@ def summary(found, unit) -> dict:
                 rows.append({"name": e["name"], "plan": lifts.scheme(e["sets"]) or "No sets written, kept as planned", "load": f"{num(heavy)} {u}" if heavy else ""})
             days.append({"title": gymread.label(d), "day": gymread.DAYS[d["day"]] if d["day"] is not None else "", "week": first if d["weekly"] and p["weeks"] > 1 else None, "exercises": rows})
         tabs.append({"name": t["name"], "weeks": p["weeks"], "start": p["start"], "unit": p["unit"], "days": days, "exercises": sum(len(d["exercises"]) for d in days)})
-    dates = sorted(x["date"] for x in found["logged"])
-    return {"tabs": tabs, "ask": found.get("ask", []), "skipped": found.get("skipped", [])[:10], "undated": found.get("undated", 0), "logged": len(set(dates)),
+    dates, logs = sorted(x["date"] for x in found["logged"]), sorted(found["logged"], key=lambda x: x["date"])
+    own = found["tabs"][0]["programme"]["unit"] if tabs else unit
+    look = [{"when": f"{date.fromisoformat(x['date']):%a} {pretty(x['date'])}", "title": x["title"], "guessed": x.get("guessed", False), "exercises": [
+        {"name": e["name"], "sets": short([logged_set(s, own) for s in e["sets"] if not s["warm"]] or [logged_set(s, own) for s in e["sets"]], own if not e["sets"][0].get("unit") else e["sets"][0]["unit"])}
+        for e in x["exercises"] if e["sets"]]} for x in (logs if len(logs) <= 6 else logs[:2] + logs[-3:])]
+    return {"look": look, "guessed": sum(x.get("guessed", False) for x in logs), "sets": sum(len(e["sets"]) for x in logs for e in x["exercises"]), "tabs": tabs, "ask": found.get("ask", []), "skipped": found.get("skipped", [])[:10], "undated": found.get("undated", 0), "logged": len(set(dates)),
             "from": pretty(dates[0]) if dates else "", "to": pretty(dates[-1]) if dates else ""}
 
 
@@ -406,7 +427,7 @@ def with_seeds(p):
 
 def as_history(found) -> list[dict]:
     """What was already lifted, as finished workouts: one for each day."""
-    unit, by_day = found["tabs"][0]["programme"]["unit"], {}
+    unit, by_day = found["tabs"][0]["programme"]["unit"] if found["tabs"] else "lb", {}
     for x in found["logged"]:
         w = by_day.setdefault(x["date"], {"date": x["date"], "title": x["title"], "exercises": []})
         w["title"] = w["title"] or x["title"]

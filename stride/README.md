@@ -19,7 +19,7 @@ one is there that day or a day either side; your own ticks win.
 **Gym** reads a plan from pasted notes (`core/gymread.py`: "Back squat 255x5(8)/x5(9)" is
 weight x reps with RPE, a missing weight is the one before) or tables, or from a training
 spreadsheet (`core/gymsheet.py`, the two layouts LiftLog reads). What was already lifted
-comes in as history. `core/gym.py` picks the weights: percentages of today's top set, or
+comes in as history, also from LiftLog's own file when it's on the same NAS (`core/liftlog.py`). `core/gym.py` picks the weights: percentages of today's top set, or
 a little more once every set reached the top of its range. Changes wait on the phone
 until the server has them. Weights keep the unit they were lifted in.
 

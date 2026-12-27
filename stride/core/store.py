@@ -149,13 +149,23 @@ class Store:
         with self._db() as db:
             return db.execute("DELETE FROM workouts WHERE id = ?", (wid,)).rowcount
 
-    def import_workouts(self, ws) -> int:
-        """One for each day. Bringing a newer copy in replaces the older one; what was logged here stays."""
+    def import_workouts(self, ws, same) -> dict:
+        """Adds old workouts, and gives what's needed to undo it. A newer copy replaces the older
+        one; `same` says if two are copies. What was logged in Stride always stays."""
+        added, removed, new = [], [], 0
         with self._db() as db:
-            had = {r[0] for r in db.execute("SELECT date FROM workouts WHERE imported = 1")}
-            mine = {r[0] for r in db.execute("SELECT date FROM workouts WHERE imported = 0 AND done IS NOT NULL")}
-            ws = [w for w in ws if w["date"] not in mine]
-            db.executemany("DELETE FROM workouts WHERE imported = 1 AND date = ?", [(w["date"],) for w in ws])
-            db.executemany("INSERT INTO workouts (date, title, done, imported, exercises) VALUES (?, ?, ?, 1, ?)",
-                           [(w["date"], w["title"], w["date"], json.dumps(w["exercises"])) for w in ws])
-            return len([w for w in ws if w["date"] not in had])
+            db.execute("BEGIN IMMEDIATE")
+            rows = [{**dict(r), "exercises": json.loads(r["exercises"])} for r in db.execute("SELECT * FROM workouts WHERE done IS NOT NULL")]
+            by_day = {}
+            for r in rows:
+                by_day.setdefault(r["date"], []).append(r)
+            for w in ws:
+                old = [r for r in by_day.get(w["date"], []) if same(r, w)]
+                if any(not r["imported"] or r["exercises"] == w["exercises"] for r in old):
+                    continue
+                db.executemany("DELETE FROM workouts WHERE id = ?", [(r["id"],) for r in old])
+                removed += old
+                new += not old
+                added.append(db.execute("INSERT INTO workouts (date, title, done, imported, exercises) VALUES (?, ?, ?, 1, ?)",
+                                        (w["date"], w["title"], w["date"], json.dumps(w["exercises"]))).lastrowid)
+        return {"added": added, "removed": removed, "new": new}

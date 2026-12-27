@@ -199,14 +199,15 @@ def _tab(grid, name, start):
     return programme, logged
 
 
-def read(data: bytes) -> dict:
-    """{"tabs": [{"name", "programme"}], "logged": [...], "undated": how many tabs had no date}."""
+def read(data: bytes, first=None) -> dict:
+    """{"tabs": [{"name", "programme"}], "logged": [...], "undated": how many workouts have no
+    date}. `first` is when the first tab without a date started; the ones after it follow on."""
     try:
         import openpyxl
         book = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     except (zipfile.BadZipFile, KeyError, ValueError, OSError):
         raise ValueError("That doesn’t open as an Excel workbook. In Google Sheets, use Download, then Microsoft Excel.")
-    tabs, logged, undated, before = [], [], 0, None
+    tabs, logged, undated, before, follows = [], [], 0, None, None
     for name in book.sheetnames:
         if NOT_TRAINING.search(name.strip()):
             continue
@@ -218,12 +219,17 @@ def read(data: bytes) -> dict:
                 when = later if later >= before else when
             except ValueError:
                 pass
-        got = _tab(grid, name, when)
+        start = when or follows or first
+        got = _tab(grid, name, start)
         if not got:
             continue
         before = when or before
+        if start:
+            follows = date.fromisoformat(got[0]["start"]) + timedelta(days=7 * got[0]["weeks"])
         tabs.append({"name": name, "programme": got[0]})
-        undated += bool(got[1]) and not when
+        undated += 0 if start else len(got[1])
+        for x in got[1]:
+            x["guessed"] = not when
         logged += [x for x in got[1] if x["date"]]
     if not tabs:
         raise ValueError("I couldn’t find a training plan in that workbook. It needs columns for exercise, sets and reps.")

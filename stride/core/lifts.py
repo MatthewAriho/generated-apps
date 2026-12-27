@@ -52,8 +52,9 @@ def one_rep_max(w, reps, rpe=None):
 
 
 # ── sets as written in notes: 255x5(8)/x5(9) ──
-_SET = re.compile(r"^(?:(\d+(?:\.\d+)?)?\s*(?:lbs?|kg)?\s*[x×*]\s*)?(\d+)\s*(?:\(([^)\s]{1,6})\))?\s*[A-Za-z]?$", re.I)
-_LINE = re.compile(r"^(.*?[A-Za-z).])\s*:?\s+((?:\d+(?:\.\d+)?\s*(?:lbs?|kg)?\s*[x×*]\s*\d+|\d+\s*\(\d|\d+(?:\s*/\s*\d+)+).*)$", re.I)
+# Also "255x5x3" (three sets), "3x5x255", "255x5 @8" and "BWx10".
+_SET = re.compile(r"^(?:(bw|body ?weight|\d+(?:\.\d+)?)?\s*(?:lbs?|kgs?)?\s*[x×*]\s*)?(\d+)(?:\s*[x×*]\s*(\d+(?:\.\d+)?)\s*(?:lbs?|kgs?)?)?\s*(?:\(([^)\s]{1,6})\)|@\s*(?:RPE\s*)?(\d+(?:\.\d+)?))?\s*[A-Za-z]?$", re.I)
+_LINE = re.compile(r"^(.*?[A-Za-z).])\s*:?\s+((?:(?:bw|body ?weight|\d+(?:\.\d+)?)\s*(?:lbs?|kgs?)?\s*[x×*]\s*\d+|\d+\s*\(\d|\d+(?:\s*/\s*\d+)+).*)$", re.I)
 
 
 def _parts(text):
@@ -70,16 +71,21 @@ def written(text) -> tuple[list[dict], list[tuple[str, int]]]:
             m = _SET.match(p)
             if not m:
                 raise ValueError(f"I couldn’t read “{p}”.")
-            if m[1]:
-                w = float(m[1])
+            has_w, times, reps, body = re.search(r"[x×*]", p, re.I), 1, int(m[2]), bool(m[1]) and not m[1][0].isdigit()
+            if m[3] and m[1] and not body and float(m[1]) <= 12 and float(m[3]) > 20:  # sets x reps x weight
+                times, w = int(float(m[1])), float(m[3])
+            else:
+                times = min(20, int(float(m[3] or 1))) or 1
+                w = None if body else float(m[1]) if m[1] else w
             rpe = None
-            if m[3]:
-                n = re.search(r"\d+(?:\.\d+)?", m[3])
+            if m[4]:
+                n = re.search(r"\d+(?:\.\d+)?", m[4])
                 rpe = float(n[0]) if n and 0 < float(n[0]) <= 10 else None
-                if not re.fullmatch(r"\s*(?:RPE\s*)?\d+(?:\.\d+)?\s*", m[3], re.I) or rpe is None:
+                if not re.fullmatch(r"\s*(?:RPE\s*)?\d+(?:\.\d+)?\s*", m[4], re.I) or rpe is None:
                     ask.append((p, len(sets)))
-            has_w = re.search(r"[x×*]", p, re.I)
-            sets.append({"w": w if has_w else None, "reps": int(m[2]), "rpe": rpe, "warm": len(groups) > 1 and g < len(groups) - 1})
+            elif m[5] and 0 < float(m[5]) <= 10:
+                rpe = float(m[5])
+            sets += [{"w": w if has_w else None, "reps": reps, "rpe": rpe, "warm": len(groups) > 1 and g < len(groups) - 1} for _ in range(times)]
     heavy = max((s["w"] or 0 for s in sets), default=0)
     first = next((i for i, s in enumerate(sets) if s["rpe"]), None)
     climbing = len(sets) > 2 and all((a["w"] or 0) < (b["w"] or 0) for a, b in zip(sets, sets[1:]))
@@ -99,7 +105,8 @@ def is_log(text):
     if not all(_SET.match(p) for p in parts):
         return None
     lead = re.match(r"(\d+(?:\.\d+)?)\s*(?:lbs?|kg)?\s*[x×*]", m[2], re.I)
-    if len(parts) == 1 and lead and float(lead[1]) <= 12 and "(" not in m[2]:
+    heavy = re.search(r"[x×*]\s*(\d+(?:\.\d+)?)\s*(?:lbs?|kgs?)?\s*$", parts[0], re.I)
+    if len(parts) == 1 and lead and float(lead[1]) <= 12 and "(" not in m[2] and not (len(re.findall(r"[x×*]", parts[0], re.I)) == 2 and float(heavy[1]) > 20):
         return None
     return m[1].strip(), m[2]
 

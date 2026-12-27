@@ -62,12 +62,22 @@ def _cell(lift, cell, unit):
     return exercises(before or lift, cell[m.start():], "", unit, note)
 
 
-def notes_date(text, today):
-    """"Monday 16th Oct" is the latest one that was really a Monday."""
+def notes_date(text, today, month_first=False):
+    """"Monday 16th Oct" is the latest one that was really a Monday. Also "16/10/23"."""
     m = re.match(rf"({_DAY})\b", text, re.I)
-    rest = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", text[m.end():]) if m else text
-    found = month_day(rest, today)
-    if not found or re.search(r"\d{4}", rest):
+    rest = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", text[m.end():] if m else text, flags=re.I)
+    year = re.search(r"\b\d{4}\b", rest)
+    n = re.search(r"(?<![\d/.-])(\d{1,2})([/.-])(\d{1,2})(?:\2(\d{4}|\d{2}))?(?![\d/.-])", rest)
+    found = None
+    if n:
+        d, mo = (int(n[3]), int(n[1])) if (month_first or int(n[3]) > 12) and int(n[1]) <= 12 else (int(n[1]), int(n[3]))
+        year = n[4]
+        try:
+            found = date(int(year) + (2000 if len(year) == 2 else 0) if year else today.year, mo, d)
+        except ValueError:
+            return None
+    found = found or month_day(rest.title(), today)
+    if not found or year:
         return found
     for back in range(0, 12):
         try:
@@ -77,6 +87,16 @@ def notes_date(text, today):
         if d <= today and (not m or d.weekday() == day_of(text)):
             return d
     return None
+
+
+_DATE = re.compile(r"(\d{4}-\d\d-\d\d|\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?(?![\d%])|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?[A-Za-z]{3,9}\.?(?:,?\s+\d{4})?\b|[A-Za-z]{3,9}\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4})?)\s*[:–-]*\s*(.*)$")
+
+
+def _dated(line, today, month_first):
+    """(day, title, date) when a line starts with a date alone, as "16 Oct" or "16/10/23 Push"."""
+    m = _DATE.match(line) if len(line) < 60 else None
+    when = notes_date(m[1].replace(" of ", " "), today, month_first) if m else None
+    return (when.weekday(), m[2][:1].upper() + m[2][1:], when) if when else None
 
 
 def _join(text):
@@ -91,22 +111,22 @@ def _join(text):
     return "\n".join(out)
 
 
-def _heading(line, today):
+def _heading(line, today, month_first=False):
     """(day, title, date) if this line starts a day."""
     if len(line) > 60 or line.endswith(".") or _XY.search(line):
         return None
     m = re.match(rf"({_DAY})\b\s*(.*)$", line, re.I)
     if m:
-        when = notes_date(line, today)
+        when = notes_date(line, today, month_first)
         title = "" if when else re.sub(r"\s*\(.*?\)", "", m[2]).strip(" :–-,")
         return day_of(line), title[:1].upper() + title[1:], when
     m = re.match(r"((?:day|workout|session)\s*[\dA-Z]\b)\s*[:–-]*\s*(.*)$", line, re.I)
     return (None, m[2].strip() or m[1].capitalize(), None) if m else None
 
 
-def read(text, unit="lb", today=None, fixes=None, force=False) -> dict:
-    """{"programme", "logged": [{"date", "title", "exercises"}], "ask", "skipped"}. Raises
-    ValueError. `fixes` answers questions in `ask` by their place: {0: 9.0}. With `force`, `unit` is
+def read(text, unit="lb", today=None, fixes=None, force=False, first=None) -> dict:
+    """{"programme", "logged": [{"date", "title", "exercises"}], "ask", "skipped",
+    "undated"}. Raises ValueError. `first` is the day of the first workout, for notes that never say. `fixes` answers questions in `ask` by their place: {0: 9.0}. With `force`, `unit` is
     certain; otherwise the text can say."""
     today = today or date.today()
     text = _join(text)
@@ -118,7 +138,10 @@ def read(text, unit="lb", today=None, fixes=None, force=False) -> dict:
     now = head = name = None
     start = None
     first_line, closed = True, False
-    for row in table_rows(text, TABLES + PLAN_TABLES):
+    # 4/16 can only be April: then every date here has the month first.
+    month_first = any(int(b) > 12 and int(a) <= 12 for a, b in re.findall(r"^\D{0,12}(\d{1,2})[/.-](\d{1,2})\b", text, re.M))
+    rows = table_rows(text, TABLES + PLAN_TABLES)
+    for at, row in enumerate(rows):
         if any(is_head(row) for is_head, _ in PLAN_TABLES) and not _is_block(row) and not _is_list(row):
             now, head, closed = None, None, True  # the running part of the document
             continue
@@ -151,7 +174,9 @@ def read(text, unit="lb", today=None, fixes=None, force=False) -> dict:
         if len(row) > 1:
             continue
         line = row[0]
-        got = _heading(line, today)
+        got = _heading(line, today, month_first)
+        if not got and any(len(r) == 1 and lifts.is_log(r[0]) for r in rows[at + 1:at + 3]):
+            got = _dated(line, today, month_first)
         if got:
             closed = False
             now = {"day": got[0], "title": got[1], "date": got[2], "lines": [], "weekly": {}}
@@ -185,14 +210,16 @@ def read(text, unit="lb", today=None, fixes=None, force=False) -> dict:
             now["lines"].append(("plan", exercises(m[1], m[2], m[2], unit, extra[1] if extra and "~" not in extra[1] else "")))
         elif _XY.search(line):
             skipped.append(line)
+        elif re.match(r"(week|phase|block|cycle|deload|rest)\b", line, re.I):
+            continue
         elif len(line.split()) <= 5 and re.fullmatch(r"[A-Za-z][\w' -]+", line):
             now["lines"].append(("name", line))
-    out, logged = _days(days, today)
+    out, logged, undated = _days(days, today, first)
     if not any(d["exercises"] or d["weekly"] for d in out):
         raise ValueError("I couldn’t find any exercises in that. It needs days with exercises under them, like “Monday” and then “Back squat 255x5(8)/x5(9)” or “Back squat 3×5”.")
     weeks = max([1] + [w for d in out for w in d["weekly"]])
     return {"programme": {"name": name or "", "unit": unit, "weeks": weeks, "start": start.isoformat() if start else None, "rules": rules, "days": out},
-            "logged": logged, "ask": ask, "skipped": skipped}
+            "logged": logged, "ask": ask, "skipped": skipped, "undated": undated}
 
 
 def _rules(text) -> list[dict]:
@@ -207,9 +234,35 @@ def _rules(text) -> list[dict]:
     return out
 
 
-def _days(days, today):
+def when_done(days, today, first=None) -> list:
+    """The date of each day in the notes. Ones without their own follow on from the one before, or
+    lead up to the one after. None for all of them when no day has one and `first` isn't given."""
+    known = [d["date"] for d in days if d["date"]]
+    if not known and first and days:
+        # The first one, or the same week if that day has another name.
+        days = [{**days[0], "date": first if days[0]["day"] is None else first + timedelta(days=(days[0]["day"] - first.weekday()) % 7)}] + days[1:]
+        known = [days[0]["date"]]
+    if not known:
+        return [None] * len(days)
+    turned = sum(a > b for a, b in zip(known, known[1:])) > sum(a < b for a, b in zip(known, known[1:]))  # the newest at the top
+    if turned:
+        days = days[::-1]
+    out = [d["date"] for d in days]
+    for i in range(1, len(days)):
+        if not out[i] and out[i - 1]:
+            out[i] = out[i - 1] + timedelta(days=2 if days[i]["day"] is None else (days[i]["day"] - out[i - 1].weekday()) % 7 or 7)
+    for i in range(len(days) - 2, -1, -1):
+        if not out[i]:
+            out[i] = out[i + 1] - timedelta(days=2 if days[i]["day"] is None else (out[i + 1].weekday() - days[i]["day"]) % 7 or 7)
+    return out[::-1] if turned else out
+
+
+def _days(days, today, first=None):
     """Days with something in them. Notes repeat the same day week after week: the latest is the plan, and all are history."""
-    out, logged, last = [], [], None
+    out, logged = [], []
+    did = [d for d in days if any(x[0] == "log" for x in d["lines"])]
+    dates = when_done(did, today, first)
+    whens = {id(d): w for d, w in zip(did, dates)}
     for d in days:
         logs = [x for x in d["lines"] if x[0] == "log"]
         done, plan = [], []
@@ -224,13 +277,10 @@ def _days(days, today):
                     plan.append({"name": x[1], "note": "", "sets": done[-1]["sets"]})
             elif logs:
                 plan.append({"name": x[1], "note": "", "sets": []})
-        if d["date"]:
-            last = d["date"]
-        elif logs and last and d["day"] is not None:
-            last += timedelta(days=(d["day"] - last.weekday()) % 7 or 7)
         if logs:
-            if last and last <= today:
-                logged.append({"date": last.isoformat(), "title": d["title"], "exercises": done})
+            when = whens[id(d)]
+            if when and when <= today:
+                logged.append({"date": when.isoformat(), "title": d["title"], "guessed": not d["date"], "exercises": done})
             for p in plan:  # what was lifted is where to start from
                 p["sets"] = [s if "lo" in s else {"reps": str(s["reps"]), "lo": s["reps"], "hi": s["reps"], "seed": s["w"],
                                                   **({"warm": True} if s["warm"] else {})} for s in p["sets"] if "lo" in s or s["reps"]]
@@ -251,7 +301,7 @@ def _days(days, today):
             out[same]["weekly"].update(d["weekly"])
             out[same]["title"] = out[same]["title"] or d["title"]
     out.sort(key=lambda d: 9 if d["day"] is None else d["day"])
-    return out, logged
+    return out, logged, sum(w is None for w in dates)
 
 
 def label(day) -> str:

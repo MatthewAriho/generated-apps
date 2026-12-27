@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import csv_import, gym, gymread, gymsheet, lifts, plan, runs, sessions, strava, track
+from core import csv_import, gym, gymread, gymsheet, liftlog, lifts, plan, runs, sessions, strava, track
 from core.store import Store
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -467,11 +467,11 @@ def gym_progress():
     return gym.progress(store().workouts(), _unit())
 
 
-def _read_gym(text, unit, fixes=None) -> dict:
+def _read_gym(text, unit, fixes=None, first=None) -> dict:
     if not isinstance(text, str) or not text.strip():
         raise HTTPException(400, "Paste your plan first.")
     try:
-        got = gymread.read(text[:200000], unit if unit in lifts.UNITS else _unit(), fixes=fixes, force=unit in lifts.UNITS)
+        got = gymread.read(text[:200000], unit if unit in lifts.UNITS else _unit(), fixes=fixes, force=unit in lifts.UNITS, first=first)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {**got, "tabs": [{"name": got["programme"]["name"], "programme": got["programme"]}]}
@@ -480,22 +480,49 @@ def _read_gym(text, unit, fixes=None) -> dict:
 @_app.post("/api/gym/check")
 async def check_gym(request: Request):
     body = await _body(request)
-    got = _read_gym(body.get("text"), body.get("unit"))
-    store().put("gym_waiting", {"text": body["text"], "unit": got["programme"]["unit"]})
+    first = _first(body)
+    got = _read_gym(body.get("text"), body.get("unit"), first=first)
+    store().put("gym_waiting", {"text": body["text"], "unit": got["programme"]["unit"], "first": first and first.isoformat()})
+    return _found(got, body.get("old") is True)
+
+
+def _first(body):
+    try:
+        first = date.fromisoformat(body["first"]) if body.get("first") else None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "That date doesn’t look right.")
+    if first and first > date.today():
+        raise HTTPException(400, "That day hasn’t been yet.")
+    return first
+
+
+def _found(got, old) -> dict:
+    if old and not got["logged"] and not got.get("undated"):
+        raise HTTPException(400, "There are no finished sets in that. They look like “Back squat 255x5(8)/x5(9)” under a day.")
     return gym.summary(got, _unit())
 
 
-@_app.post("/api/gym/file")
-async def check_gym_file(request: Request):
-    data = await request.body()
-    if len(data) > MAX_FILE:
-        raise HTTPException(400, "That file is too big. The most is 30 MB.")
+@_app.post("/api/gym/liftlog")
+def check_liftlog():
     try:
-        got = await run_in_threadpool(gymsheet.read, data)
+        got = liftlog.read()
     except ValueError as e:
         raise HTTPException(400, str(e))
     store().put("gym_waiting", got)
     return gym.summary(got, _unit())
+
+
+@_app.post("/api/gym/file")
+async def check_gym_file(request: Request, first: str = "", old: bool = False):
+    data, start = await request.body(), _first({"first": first})
+    if len(data) > MAX_FILE:
+        raise HTTPException(400, "That file is too big. The most is 30 MB.")
+    try:
+        got = await run_in_threadpool(gymsheet.read, data, start)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store().put("gym_waiting", got)
+    return _found(got, old)
 
 
 @_app.post("/api/gym/save")
@@ -512,9 +539,9 @@ async def save_gym(request: Request):
     except (AttributeError, TypeError, ValueError):
         raise HTTPException(400, "That date or RPE doesn’t look right.")
     if "text" in got:
-        got = _read_gym(got["text"], got["unit"], fixes)
-    tab, added = body.get("tab", 0), 0
-    if type(tab) is not int or not 0 <= tab < len(got["tabs"]):
+        got = _read_gym(got["text"], got["unit"], fixes, date.fromisoformat(got["first"]) if got.get("first") else None)
+    tab, did = body.get("tab", 0), {"added": [], "removed": [], "new": 0}
+    if body.get("plan", True) and (type(tab) is not int or not 0 <= tab < len(got["tabs"])):
         raise HTTPException(400, "Choose which part to use.")
     if body.get("plan", True):
         p = gym.with_seeds(got["tabs"][tab]["programme"])
@@ -526,9 +553,29 @@ async def save_gym(request: Request):
         store().put("gym_count", p["id"])
         store().put("gym", p)
     if body.get("history", True) and got["logged"]:
-        added = store().import_workouts(gym.as_history(got))
+        did = await run_in_threadpool(store().import_workouts, gym.as_history(got), gym.shares)
+        store().put("gym_import", did)
     store().put("gym_waiting", None)
-    return {"added": added}
+    return {"added": did["new"], "updated": len(did["added"]) - did["new"]}
+
+
+@_app.post("/api/gym/unimport")
+def undo_import():
+    """Takes out what was just brought in, and puts back what it replaced."""
+    did = store().get("gym_import")
+    if not did:
+        raise HTTPException(400, "There’s nothing to undo.")
+    for wid in did["added"]:
+        store().delete_workout(wid)
+    for w in did["removed"]:
+        store().add_workout(w)
+    store().put("gym_import", None)
+    return {"ok": True}
+
+
+@_app.get("/api/gym/past")
+def past_workouts():
+    return {"months": gym.past(store().workouts(), _unit()), "liftlog": bool(liftlog.find())}
 
 
 @_app.post("/api/gym/restart")
