@@ -33,7 +33,7 @@ from core.friends import (
 )
 from core.synology_client import SynologyClient, nas_ip_from_plex_url
 from core.radarr_activity import (
-    build_activity, explain_radarr_error, filter_activity, sort_activity,
+    build_activity, describe, explain_radarr_error, filter_activity, sort_activity,
     summarise,
 )
 from core.radarr_client import RadarrClient
@@ -109,7 +109,11 @@ _app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
 
 class StripPrefixMiddleware:
-    """ASGI middleware that strips a path prefix before dispatching."""
+    """ASGI middleware that strips a path prefix before dispatching.
+
+    root_path is left alone: Starlette expects it to still be part of the path,
+    and with it set every file under /static answered 404 at /cinequeue/static.
+    """
     def __init__(self, app, prefix: str):
         self.app = app
         self.prefix = prefix
@@ -120,7 +124,6 @@ class StripPrefixMiddleware:
             if path.startswith(self.prefix):
                 scope = dict(scope)
                 scope["path"] = path[len(self.prefix):] or "/"
-                scope["root_path"] = scope.get("root_path", "") + self.prefix
         await self.app(scope, receive, send)
 
 
@@ -494,9 +497,12 @@ def _film_by_key(key):
 @_app.get("/api/suggest")
 def get_suggestions(background_tasks: BackgroundTasks, n: int = 8, holding: str = ""):
     """The next cards. `holding` lists keys already on screen, comma separated."""
-    cards = _suggester.deck(_plex_movies, _lb_movies, max(1, min(n, 20)),
-                            [k for k in holding.split(",") if k])
+    held = [k for k in holding.split(",") if k]
     has_key = bool(Settings.get("tmdb_key"))
+    n = max(1, min(n, 20))
+    if has_key and _suggester.first_run:
+        n = max(0, 3 - len(held))       # just a few films you own until the new ones arrive
+    cards = _suggester.deck(_plex_movies, _lb_movies, n, held)
     starting = has_key and _suggester.needs_refresh()
     if starting:
         background_tasks.add_task(_refresh_suggestions)
@@ -903,6 +909,7 @@ def radarr_activity(
     items = build_activity(queue_records, history_records, get_queue(), queue_known)
     known = Finder([m for m in _plex_movies + _lb_movies if m.get("poster_url")])
     for item in items:
+        item["note"] = describe(item)
         if not item["poster_url"]:
             item["poster_url"] = (known.find(item) or {}).get("poster_url", "")
     facets = summarise(items)

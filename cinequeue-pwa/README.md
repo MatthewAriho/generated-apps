@@ -12,6 +12,10 @@ watchlists can be seeded from Letterboxd. Business logic lives in `core/`;
 ## Stack
 
 - **Backend:** FastAPI (`main.py`, `core/`).
+- **Suggest:** `core/suggest.py` finds films on TMDB and `core/taste.py` orders them
+  by what you've watched, saved and passed on. Swipes are kept in `cinequeue_decisions.json`.
+- **Design:** `static/family.css` and `family.js` are shared with Tally and Bookworm;
+  `static/style.css` holds CineQueue's own colours and screens.
 - **Integrations:** Radarr (queue/downloads), Letterboxd (watchlist import).
 - **Frontend:** vanilla-JS PWA (`static/`), installable.
 

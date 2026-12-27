@@ -12,7 +12,7 @@ import main  # noqa: E402
 from core import connections, download_queue as dq, stats  # noqa: E402
 from core.cache import MovieCache  # noqa: E402
 from core.matching import Finder  # noqa: E402
-from core.radarr_activity import build_activity  # noqa: E402
+from core.radarr_activity import build_activity, describe  # noqa: E402
 from core.settings import Settings  # noqa: E402
 from core.tmdb import PosterCache, enrich_movies, find_intersection, poster_allowed  # noqa: E402
 from core.tmdb_api import TMDB, TMDBError, find_film, pick_match  # noqa: E402
@@ -284,3 +284,31 @@ def test_finder_agrees_with_ids_then_titles():
     assert f.find({"title": "Dune", "year": 2021}) is b
     assert f.find({"title": "Dune", "year": 2021, "tmdb_id": 9}) is b
     assert f.find({"title": "Nope"}) is None
+
+
+@pytest.mark.parametrize("item,want", [
+    ({"status": "stuck", "progress": 4, "messages": ["The download is stalled with no connections"]},
+     "Stuck, no one is sharing it"),
+    ({"status": "stuck", "progress": 100, "messages": ["No files found are eligible"]},
+     "Downloaded, but Radarr can’t add it"),
+    ({"status": "downloading", "size": 87e9, "time_left": "1.02:03:04"}, "87 GB, 1 day 2 h left"),
+    ({"status": "downloading", "size": 2.4e9, "time_left": "00:12:04"}, "2.4 GB, 12 min left"),
+    ({"status": "queued", "size": 24e9}, "Queued, 24 GB"),
+    ({"status": "downloading"}, "Starting")])
+def test_download_notes_are_plain_words(item, want):
+    base = {"progress": 0, "messages": [], "size": 0, "time_left": "", "source": "queue"}
+    assert describe({**base, **item}) == want
+
+
+@pytest.mark.parametrize("prefix", ["", "/cinequeue"])
+def test_the_page_and_everything_it_loads_are_served(prefix):
+    """With and without the prefix, since Tailscale strips it and a browser on
+    the home network doesn't. Includes what the service worker saves up front."""
+    import re
+    web = TestClient(main.app)
+    page = web.get(f"{prefix}/").text
+    urls = re.findall(r'(?:src|href)="/cinequeue(/[^"]+)"', page)
+    urls += re.findall(r'"/cinequeue(/[^"]+\.\w+)"', web.get(f"{prefix}/sw.js").text)
+    assert len(urls) > 8
+    for u in urls:
+        assert web.get(prefix + u).status_code == 200, u

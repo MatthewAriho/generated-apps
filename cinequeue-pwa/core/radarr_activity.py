@@ -20,6 +20,7 @@ isn't a value in any single one of them. That case is why "Children of Dune"
 looked complete in qBittorrent while never appearing in Plex, so it gets its own
 status rather than being folded into "downloading".
 """
+import re
 from datetime import datetime, timedelta, timezone
 
 from .download_queue import is_release_of
@@ -402,6 +403,40 @@ def summarise(items):
         "qualities": sorted({i["quality"] for i in items if i["quality"]}),
         "protocols": sorted({i["protocol"] for i in items if i["protocol"]}),
     }
+
+
+def _time_left(raw):
+    """Radarr's "1.02:03:04" as "1 day 2 h"."""
+    m = re.match(r"(?:(\d+)\.)?(\d+):(\d+):", str(raw or ""))
+    if not m:
+        return ""
+    days, hours, minutes = (int(x or 0) for x in m.groups())
+    if days:
+        return f"{days} day{'s' if days > 1 else ''} {hours} h left"
+    if hours:
+        return f"{hours} h {minutes} min left"
+    return f"{minutes} min left" if minutes else "Almost done"
+
+
+def _size(n):
+    return "" if not n else (f"{n / 1e9:.0f} GB" if n >= 1e10 else
+                             f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB")
+
+
+def describe(item):
+    """One line saying what is going on, in words rather than Radarr's codes."""
+    status, first = item["status"], (item["messages"] or [""])[0]
+    if status in ("stuck", "failed"):
+        if "stalled" in first.lower():
+            return "Stuck, no one is sharing it"
+        if status == "stuck" and item["source"] == "queue" and item["progress"] >= 100:
+            return "Downloaded, but Radarr can’t add it"
+        return first or ("It failed" if status == "failed" else "Needs a look")
+    parts = {"queued": ["Queued"], "importing": ["Adding it to Plex"]}.get(status, [])
+    parts.append(_size(item["size"]))
+    if status == "downloading":
+        parts.append(_time_left(item["time_left"]))
+    return ", ".join(p for p in parts if p) or ("Starting" if status == "downloading" else "")
 
 
 def explain_radarr_error(exc, url):

@@ -12,7 +12,7 @@
 // Now: code and markup are network-first (fresh whenever online, cached copy
 // when not), and only static assets that change name when they change content
 // are cache-first.
-const CACHE_VERSION = "cinequeue-v11";
+const CACHE_VERSION = "cinequeue-v12";
 
 // Only genuinely static assets are pre-cached. The shell and code are fetched
 // fresh, so they can't be served stale after a deploy.
@@ -22,6 +22,7 @@ const PRECACHE = [
   "/cinequeue/static/icon-192-maskable.png",
   "/cinequeue/static/icon-512-maskable.png",
   "/cinequeue/manifest.json",
+  "/cinequeue/static/fonts/hanken-grotesk-latin-wght-normal.woff2",
 ];
 
 self.addEventListener("install", (e) => {
@@ -68,17 +69,17 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(
       fetch(e.request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_VERSION).then((c) => c.put(e.request, copy));
+          // An error page must not replace the last good copy.
+          if (response.ok) {
+            const copy = response.clone();
+            caches.open(CACHE_VERSION).then((c) => c.put(e.request, copy));
+          }
           return response;
         })
-        .catch(() =>
-          caches.match(e.request).then(
-            (cached) =>
-              cached ||
-              caches.match("/cinequeue/") ||
-              new Response("Offline", { status: 503, statusText: "Offline" })
-          )
+        .catch(async () =>
+          (await caches.match(e.request)) ||
+          (e.request.mode === "navigate" && (await caches.match("/cinequeue/"))) ||
+          new Response("Offline", { status: 503, statusText: "Offline" })
         )
     );
     return;

@@ -154,6 +154,11 @@ class Suggester:
     def building(self):
         return self._busy.locked()
 
+    @property
+    def first_run(self):
+        """Nothing gathered yet, and no reason to think it won't be."""
+        return not self._pool and not self.error
+
     def needs_refresh(self):
         # A small pool can stay small, so don't rebuild on every request either.
         if self.building or time.time() - max(self._failed_at, self._built_at) < RETRY_AFTER:

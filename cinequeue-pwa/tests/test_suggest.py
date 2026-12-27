@@ -170,6 +170,13 @@ def test_the_deck_is_not_one_director_in_a_row():
     assert all(a != b for a, b in zip(names, names[1:]))
 
 
+def test_first_visit_is_not_filled_with_films_you_own(world):
+    main._plex_movies.extend(fake_tmdb.library_film(4000 + i) for i in range(10))
+    d = client.get("/api/suggest?n=8").json()
+    assert d["building"] and len(d["cards"]) == 3
+    assert client.get("/api/suggest?n=8&holding=a,b,c").json()["cards"]
+
+
 def test_no_key_and_no_network_are_explained_and_library_still_works(world, monkeypatch):
     monkeypatch.setattr(Settings, "_data", {})
     d = client.get("/api/suggest").json()

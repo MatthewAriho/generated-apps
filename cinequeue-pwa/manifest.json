@@ -4,8 +4,8 @@
   "start_url": "/cinequeue/",
   "scope": "/cinequeue/",
   "display": "standalone",
-  "background_color": "#12121a",
-  "theme_color": "#12121a",
+  "background_color": "#b8293a",
+  "theme_color": "#b8293a",
   "icons": [
     {
       "src": "/cinequeue/static/icon-192.png",
