@@ -308,5 +308,56 @@ def chart(s, show="pace") -> dict | None:
     for i, x in enumerate(secs):
         one = [f"{at(t, d, x) / 1000:.2f} km", clock(x), "Standing" if v[i] < 0.4 else f"{v[i] * 3.6:.1f} km/h" if speedy else f"{clock(1000 / v[i])} per km"]
         say.append(one + [f"{beat[i]:.0f}" if beat[i] else "", f"{high[i]:.0f} m" if high[i] is not None else ""])
-    return {"show": "speed" if speedy else "pace", "lines": lines, "along": along, "say": say,
+    return {"map": route(s, d, t, secs), "show": "speed" if speedy else "pace", "lines": lines, "along": along, "say": say,
             "where": lambda x: round((x if speedy else at(t, d, x)) / end, 4)}
+
+
+# ── the map ──
+MAP = (350, 220, 26)  # width, height and the room around the route
+SHADES = 5
+
+
+def route(s, d, t, secs) -> dict | None:
+    """The shape of the run, in pieces shaded by pace (0 slowest). `at` is where each point of the
+    chart is on it. None without one, as on a treadmill."""
+    places, times = s.get("route") or [], s.get("time") or []
+    if len(places) < 10 or len(places) != len(times):
+        return None
+    known = sorted({b - times[0]: p for p, b in zip(places, times) if b is not None}.items())
+    clocks, xs, ys = [k for k, _ in known], [p[0] for _, p in known], [p[1] for _, p in known]
+    wide, high, room = MAP
+    across, up = max(xs) - min(xs), max(ys) - min(ys)
+    if max(across, up) < 50:
+        return None
+    scale = min((wide - 2 * room) / max(across, 1), (high - 2 * room) / max(up, 1))
+    left, low = (wide - across * scale) / 2 - min(xs) * scale, (high - up * scale) / 2 - min(ys) * scale
+
+    def place(sec):
+        return [round(left + at(clocks, xs, sec) * scale, 1), round(high - low - at(clocks, ys, sec) * scale, 1)]
+    # Even steps of distance, so standing still doesn't pile up points.
+    n = min(600, max(60, int(d[-1] / 10)))
+    marks = [at(d, t, d[-1] * i / n) for i in range(n + 1)]
+    speed = []
+    for a, b in zip(marks, marks[1:]):
+        mid = (a + b) / 2
+        a, b = max(0, min(a, mid - 12)), min(t[-1], max(b, mid + 12))
+        speed.append((at(t, d, b) - at(t, d, a)) / (b - a))
+    order = sorted(speed)
+    lo, hi = order[int(n * 0.05)], order[int(n * 0.95)]
+    # On a steady run small wobbles shouldn't get the whole range of colours.
+    least = 0.2 * order[n // 2]
+    if hi - lo < least:
+        lo, hi = (lo + hi - least) / 2, (lo + hi + least) / 2
+    pieces = []
+    for i, v in enumerate(speed):
+        shade = max(0, min(SHADES - 1, int((v - lo) / (hi - lo) * SHADES)))
+        if not pieces or pieces[-1]["shade"] != shade:
+            pieces.append({"shade": shade, "line": [place(marks[i])]})
+        pieces[-1]["line"].append(place(marks[i + 1]))
+    every = next(k for k in (1, 2, 5, 10, 20, 50) if d[-1] / 1000 / k <= 8 or k == 50)
+    signs = []
+    for k in range(every, int(d[-1] / 1000) + 1, every):
+        x, y = place(at(d, t, k * 1000))
+        if all(math.hypot(x - a["x"], y - a["y"]) > 22 for a in signs):  # laps would stack them up
+            signs.append({"x": x, "y": y, "km": k})
+    return {"wide": wide, "high": high, "pieces": pieces, "signs": signs, "at": [place(x) for x in secs]}

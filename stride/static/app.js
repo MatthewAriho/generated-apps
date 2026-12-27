@@ -281,7 +281,7 @@ SCREENS.run = {
     const r = one;
     setView(`${band(r.name, "", { pushed: true })}<main class="body long" id="body"><section class="head"><div class="in"><p class="huge">${r.km} km</p><p class="soft">${esc(r.day)}</p>
         ${r.facts ? `<div class="facts">${r.facts.map(([k, v]) => `<span><strong>${v}</strong><span class="soft">${k}</span></span>`).join("")}</div>` : ""}</div></section>${!r.facts ? '<p class="note pad">Loading the splits</p>' : `
-      ${r.chart ? plot(r.chart) : ""}<div class="pad">
+      ${r.chart?.map ? routeMap(r.chart.map) : ""}${r.chart ? plot(r.chart) : ""}<div class="pad">
         ${r.choices.length ? `<h2>Splits</h2><div class="picks" role="group" aria-label="Splits">${r.choices.map(([v, t]) => `<button data-act="by" data-v="${v}" aria-pressed="${v === r.by}">${t}</button>`).join("")}</div>` : ""}
         ${r.title ? `<h2>${esc(r.title)}</h2>` : ""}
         ${r.summary?.length ? `<div class="rows">${r.summary.map((x) => `<div class="row line"><span class="name">${x.name}<span class="sub">${x.sub}</span></span><strong>${x.pace}<span class="sub">per km</span></strong></div>`).join("")}</div>` : ""}

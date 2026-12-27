@@ -228,6 +228,22 @@ def test_runs_in_another_order(web):
     assert (order("new"), order("fast"), order("long")) == (["3", "2", "1"], ["1", "3", "2"], ["2", "1", "3"])
 
 
+def test_the_route_is_shaded_by_pace():
+    s = felt([(600, 2.5), (600, 4), (600, 2.5)], .05)
+    n = len(s["time"])
+    s["route"] = [[round(d / 5), i % 3] for i, d in enumerate(s["distance"])]
+    for show in ("pace", "speed"):
+        m = parts.chart(s, show)["map"]
+        assert [m["pieces"][0]["shade"], m["pieces"][len(m["pieces"]) // 2]["shade"], m["pieces"][-1]["shade"]] == [0, 4, 0]
+        assert len(m["at"]) == 240 and all(0 <= x <= m["wide"] and 0 <= y <= m["high"] for x, y in m["at"] + [p for q in m["pieces"] for p in q["line"]])
+        assert all(a["line"][-1] == b["line"][0] for a, b in zip(m["pieces"], m["pieces"][1:]))
+        assert [x["km"] for x in m["signs"]] == [1, 2, 3, 4, 5]
+    calm = {**felt([(1800, 3)], .01), "route": s["route"]}
+    assert {p["shade"] for p in parts.chart(calm)["map"]["pieces"]} <= {1, 2, 3}  # hardly changes, so hardly any colours
+    for odd in ([], [[0, 0]] * n, s["route"][:9], s["route"][:-1]):  # a treadmill, or a broken record
+        assert parts.chart({**s, "route": odd})["map"] is None
+
+
 def test_the_route_never_says_where_it_was():
     got = strava.shape([[51.5, -0.12], [51.501, -0.12], [51.501, -0.118]])
     assert got == [[0, 0], [0, 111], [139, 111]] and strava.shape([]) == []

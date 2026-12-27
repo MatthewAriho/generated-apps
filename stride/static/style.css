@@ -93,6 +93,18 @@ body { font-variant-numeric: tabular-nums; }
 .picks button { flex: none; height: 44px; padding: 0 16px; border-radius: 22px; background: var(--surface); font-size: 15px; font-weight: 600; white-space: nowrap; }
 .picks [aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
 
+/* The route, darker where it was faster (lighter in dark mode) */
+:root { --shade0: #db9a7b; --shade1: #cb7a55; --shade2: #b85830; --shade3: #90370f; --shade4: #5e1e04; }
+:root[data-theme=dark] { --shade0: #8a4c30; --shade1: #a9613f; --shade2: #cb7d57; --shade3: #ea9f79; --shade4: #ffcdb3; }
+.map { display: block; width: 100%; margin-top: 14px; border-radius: 14px; background: var(--surface); }
+.map path { fill: none; stroke-width: 7; stroke-linejoin: round; stroke-linecap: round; }
+.map .picked { stroke: var(--ink); stroke-width: 14; }
+.map circle { fill: var(--bg); stroke: var(--muted); stroke-width: 2; } .map text { text-anchor: middle; font-size: 13px; font-weight: 700; fill: var(--ink); }
+.map .me { fill: var(--ink); stroke: var(--bg); stroke-width: 3; }
+.shade0 { stroke: var(--shade0); background: var(--shade0); } .shade1 { stroke: var(--shade1); background: var(--shade1); } .shade2 { stroke: var(--shade2); background: var(--shade2); }
+.shade3 { stroke: var(--shade3); background: var(--shade3); } .shade4 { stroke: var(--shade4); background: var(--shade4); }
+.key { display: flex; align-items: center; gap: 8px; margin-top: 8px; } .key span { display: flex; gap: 2px; } .key i { width: 22px; height: 10px; border-radius: 3px; }
+
 /* One run's chart: it stays in view while the splits go by under it */
 .plot { background: var(--bg); padding-bottom: 6px; } .plot + .pad { margin-top: 10px; }
 .read { height: 60px; padding: 8px 20px 0; display: flex; flex-direction: column; justify-content: center; font-size: 15px; line-height: 1.3; color: var(--muted); }

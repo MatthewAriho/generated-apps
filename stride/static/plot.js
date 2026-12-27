@@ -13,6 +13,14 @@ function plot(c) {
     <div class="pad">${seg("Chart", "show", [["pace", "Pace by distance"], ["speed", "Speed by time"]], c.show)}</div>`;
 }
 
+const trace = (ps) => `M${ps.map((p) => p.join(" ")).join("L")}`;
+function routeMap(m) {
+  return `<div class="pad"><svg class="map" id="map" viewBox="0 0 ${m.wide} ${m.high}" role="img" aria-label="The shape of your route, shaded by pace">
+      <path class="picked" id="picked"/>${m.pieces.map((p) => `<path class="shade${p.shade}" d="${trace(p.line)}"/>`).join("")}
+      ${m.signs.map((s) => `<g transform="translate(${s.x} ${s.y})"><circle r="10"/><text y="4.7">${s.km}</text></g>`).join("")}<circle class="me" id="me" r="8" hidden/></svg>
+    <p class="key sub">Slower<span>${[0, 1, 2, 3, 4].map((n) => `<i class="shade${n}"></i>`).join("")}</span>Faster</p></div>`;
+}
+
 function panel(l) {
   const h = PLOT.tall[l.key], n = l.y.length - 1, y = (v) => ((1 - v) * h).toFixed(1);
   let d = "", up = true;
@@ -33,6 +41,7 @@ function startPlot(r) {
     box.setAttribute("aria-valuenow", now);
     box.setAttribute("aria-valuetext", words(now).join(", "));
     cursor.hidden = false;
+    if (c.map) { const me = $("#me"); me.removeAttribute("hidden"); me.setAttribute("cx", c.map.at[now][0]); me.setAttribute("cy", c.map.at[now][1]); }
     cursor.style.left = x(now / last);
     box.querySelectorAll(".dot").forEach((dot) => {
       const v = c.lines.find((l) => l.key === dot.dataset.key).y[now];
@@ -49,7 +58,13 @@ function startPlot(r) {
     const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 12, PageDown: -12, Home: -last, End: last }[e.key];
     if (by) { e.preventDefault(); move(now + by); }
   });
+  // A tap on the route goes to the nearest moment of the run.
+  $("#map")?.addEventListener("click", (e) => {
+    const b = $("#map").getBoundingClientRect(), k = c.map.wide / b.width, far = c.map.at.map(([px, py]) => Math.hypot(px - (e.clientX - b.left) * k, py - (e.clientY - b.top) * k));
+    move(far.indexOf(Math.min(...far)));
+  });
   r.mark = (b) => {
+    if (c.map) $("#picked").setAttribute("d", b ? trace(c.map.at.slice(Math.floor(b.from * last), Math.ceil(b.to * last) + 1)) : "");
     const m = $("#marked");
     m.hidden = !b;
     if (b) { m.style.left = x(b.from); m.style.width = `calc(${((b.to - b.from) * 100).toFixed(2)}% - ${((b.to - b.from) * (PLOT.left + PLOT.right)).toFixed(1)}px)`; }
