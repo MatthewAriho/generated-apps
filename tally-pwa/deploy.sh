@@ -35,20 +35,9 @@ sed -i "s/const BUILD_ID = \"[^\"]*\";/const BUILD_ID = \"$BUILD\";/" static/sw.
 echo "Ensuring dependencies..."
 python3 -m pip install -q -r requirements.txt
 
-# Stop the running copy, whichever folder it was started from. This used to look
-# for "--port=8310" while starting "--port 8310", so the old one never stopped,
-# the new one couldn't have the port, and the old one answered the health check.
-running() { pgrep -f "uvicorn main:app.*--port[= ]$PORT( |\$)" || true; }
+# Stop the running copy, whichever folder or container it was started from.
 echo "Stopping the previous copy..."
-for i in $(seq 1 15); do
-  PIDS="$(running)"
-  if [ -z "$PIDS" ]; then break; fi
-  SIGNAL=TERM; if [ "$i" -gt 8 ]; then SIGNAL=KILL; fi
-  # Someone else's (started with sudo, say) needs sudo to stop.
-  kill -$SIGNAL $PIDS 2>/dev/null || sudo kill -$SIGNAL $PIDS 2>/dev/null || true
-  sleep 1
-done
-if [ -n "$(running)" ]; then echo "ERROR: the previous copy won't stop: process $(running)"; exit 1; fi
+sudo "$(command -v python3)" stop_running.py "$PORT" "$DATA_DIR"
 
 echo "Starting uvicorn on port $PORT (data: $DATA_DIR)..."
 TALLY_DATA_DIR="$DATA_DIR" TALLY_BUILD="$BUILD" nohup python3 -m uvicorn main:app \

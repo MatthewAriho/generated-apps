@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -148,16 +149,18 @@ def test_tally_new_copy_replaces_the_running_one(nas):
         if s.connect_ex(("127.0.0.1", 8310)) == 0:
             pytest.skip("Tally is running here")
     pytest.importorskip("fastapi")
-    for tool in ("pgrep", "curl"):
-        if not shutil.which(tool):
-            pytest.skip(f"no {tool}")
+    if not shutil.which("curl"):
+        pytest.skip("no curl")
+
+    sys.path.insert(0, str(REPO / "tally-pwa"))
+    import stop_running
 
     def folder():
-        pid = subprocess.run(["pgrep", "-f", "uvicorn main:app.*--port 8310"], stdout=subprocess.PIPE).stdout.split()
-        assert len(pid) == 1
-        return Path(os.readlink(f"/proc/{int(pid[0])}/cwd")), int(pid[0])
+        pid, = stop_running.listeners(8310)
+        return Path(os.readlink(f"/proc/{pid}/cwd")), pid
 
-    nas.fake("pip", "exit 0")
+    nas.fake("pgrep", "exit 127")  # not every NAS has it, and it used to matter
+    nas.fake("pkill", "exit 127")
     old, new = nas.copy("tally-pwa", "old"), nas.copy("tally-pwa", "new")
     pid = None
     try:
@@ -169,12 +172,42 @@ def test_tally_new_copy_replaces_the_running_one(nas):
         nas.deploy(new)
         where, pid = folder()
         assert where == new and db.stat().st_ino == made
+
+        # One that kept its data elsewhere: what was in use stays in use, the other is kept.
+        os.kill(pid, 15)
+        time.sleep(1)
+        elsewhere = nas.home / "elsewhere"
+        elsewhere.mkdir()
+        subprocess.Popen([sys.executable, "-m", "uvicorn", "main:app", "--port", "8310"], cwd=str(old),
+                         env={**os.environ, "TALLY_DATA_DIR": str(elsewhere)}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(40):
+            time.sleep(0.25)
+            if stop_running.listeners(8310):
+                break
+        urllib.request.urlopen("http://127.0.0.1:8310/api/dashboard").read()
+        with sqlite3.connect(str(elsewhere / "tally.db")) as c:
+            c.execute("CREATE TABLE the_live_one (x)")
+        nas.deploy(new)
+        where, pid = folder()
+        assert where == new
+        with sqlite3.connect(str(db)) as c:
+            assert c.execute("SELECT 1 FROM sqlite_master WHERE name = 'the_live_one'").fetchone()
+        assert len(list(db.parent.glob("tally-before-*.db"))) == 1
     finally:
         if pid is None:
             try:
                 pid = folder()[1]
-            except AssertionError:
+            except ValueError:
                 pass
         if pid:
             os.kill(pid, 15)
             time.sleep(0.5)
+
+
+def test_tally_knows_a_copy_in_docker():
+    sys.path.insert(0, str(REPO / "tally-pwa"))
+    from stop_running import container_of
+    box = "ab" * 32
+    assert container_of(f"4:memory:/docker/{box}\n") == box
+    assert container_of(f"0::/system.slice/docker-{box}.scope\n") == box
+    assert container_of("0::/user.slice/session-1.scope\n") is None

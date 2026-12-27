@@ -83,6 +83,7 @@ A new clone or another branch must start with everything the last one had.
 - `deploy.sh` must stop the running copy *whichever folder it came from*, and check
   that the copy answering `/api/health` is the one it just started. Tally's looked
   for `--port=8310` while starting `--port 8310`, so redeploys silently kept the old one.
+  Find it by who holds the port (`tally-pwa/stop_running.py`), not with `pgrep`.
 - `tests/test_deploys.py` runs all three scripts from one folder and then another.
 
 ## Testing
