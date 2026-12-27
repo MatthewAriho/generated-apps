@@ -1,7 +1,7 @@
 # Design
 
-How the apps in this repo look and behave. Tally, CineQueue and Bookworm are one
-family: the same type, header, tabs, sheets, settings and messages. What differs
+How the apps in this repo look and behave. Tally, CineQueue, Bookworm and Stride are
+one family: the same type, header, tabs, sheets, settings and messages. What differs
 is each app's colours and the one thing it draws. New apps join the family.
 
 `CLAUDE.md` covers routing, deploying and caching. The old KivyMD rules are in
@@ -11,17 +11,17 @@ is each app's colours and the one thing it draws. New apps join the family.
 
 ## 1. What is shared, and what is each app's own
 
-| | Tally | CineQueue | Bookworm |
-|---|---|---|---|
-| Draws | Coins | Film frames | A worm on its way to an apple |
-| For | What is safe to spend | Posters, and cards to swipe | How far through a book you are |
-| Colours | Its own, light and dark | Its own, light and dark | Eight themes, chosen in Settings |
-| Code | `static/family.css`, `family.js` | the same two files | `src/styles/family.css`, `src/family.ts` |
+| | Tally | CineQueue | Bookworm | Stride |
+|---|---|---|---|---|
+| Draws | Coins | Film frames | A worm on its way to an apple | A running track, one lap for the whole session |
+| For | What is safe to spend | Posters, and cards to swipe | How far through a book you are | When to switch, and whether you're getting faster |
+| Colours | Its own, light and dark | Its own, light and dark | Eight themes, chosen in Settings | Its own, light and dark |
+| Code | `static/family.css`, `family.js` | the same two files | `src/styles/family.css`, `src/family.ts` | the same two files as Tally |
 
-- **`family.css` is one file in three places, and the copies must be identical.**
+- **`family.css` is one file in four places, and the copies must be identical.**
   Change one and copy it to the others; Bookworm's `tests/test_design.py` fails
   if they differ. Anything only one app needs goes in that app's `style.css`.
-- `family.js` is the same in Tally and CineQueue. Bookworm is written in
+- `family.js` is the same in Tally, CineQueue and Stride. Bookworm is written in
   TypeScript, so it has the same pieces in `family.ts`.
 - Each app draws **one** thing, and it always shows something real: an amount, a
   film, a percentage. It is never decoration.
@@ -43,7 +43,7 @@ Every app sets these, and `family.css` uses nothing else:
 | `--snack`, `--snack-ink`, `--snack-act` | Messages, their text and their action |
 
 - Text has a contrast of at least 4.5:1 with whatever is behind it, in every theme.
-- Tally and CineQueue follow the phone's light or dark setting. Bookworm has its
+- Tally, CineQueue and Stride follow the phone's light or dark setting. Bookworm has its
   themes instead: Dark, Midnight, Ocean, Forest, Ember, Lavender, Light and Cream.
 - Never let colour say something alone. Put it in words too.
 - Inside a book, the bars follow the paper (white, sepia, black), not the theme.

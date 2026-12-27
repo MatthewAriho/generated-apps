@@ -76,7 +76,7 @@ has it, it's the SW cache.
 A new clone or another branch must start with everything the last one had.
 
 - Each app keeps its settings and data in `~/.<app>` (`~/.tally`, `~/.cinequeue`,
-  `~/.bookworm`), never in the code folder. The code finds it through
+  `~/.bookworm`, `~/.stride`), never in the code folder. The code finds it through
   `<APP>_DATA_DIR` or `.env`, and `deploy.sh` sets that.
 - `deploy.sh` refuses to run under `sudo`: what it made belonged to root, and `git pull` failed.
 - `deploy.sh` never changes a file that's in git: the next `git pull` would refuse.
@@ -86,7 +86,7 @@ A new clone or another branch must start with everything the last one had.
   that the copy answering `/api/health` is the one it just started. Tally's looked
   for `--port=8310` while starting `--port 8310`, so redeploys silently kept the old one.
   Find it by who holds the port (`tally-pwa/stop_running.py`), not with `pgrep`.
-- `tests/test_deploys.py` runs all three scripts from one folder and then another.
+- `tests/test_deploys.py` runs all the scripts from one folder and then another.
 
 ## Upgrades on a Phone That Has the Old Version
 
@@ -112,6 +112,7 @@ already opened the old version, not only in a clean one.
 | Kindling  | 8200 | /kindling   |
 | ClearSpend| 8300 | /clearspend |
 | Tally      | 8310 | /tally      |
+| Stride     | 8320 | /stride     |
 | Letters   | 8400 | /letters    |
 
 **Each app's port MUST be unique** — a fork that reuses a sibling's port (Tally

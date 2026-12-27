@@ -10,6 +10,7 @@ const APPS = {
   cinequeue: "cinequeue-pwa/static",
   bookworm: "bookworm/frontend/public",
   tally: "tally-pwa/static",
+  stride: "stride/static",
   "tally-coin": "icons/tally-coin", // a spare; README.md says how to use it
 };
 

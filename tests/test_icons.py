@@ -12,7 +12,8 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 APPS = {"cinequeue": ("cinequeue-pwa/manifest.json", "cinequeue-pwa/static", ["cinequeue-pwa/static/index.html", "cinequeue-pwa/sw.js"]),
         "bookworm": ("bookworm/frontend/public/manifest.json", "bookworm/frontend/public", ["bookworm/frontend/index.html"]),
-        "tally": ("tally-pwa/static/manifest.json", "tally-pwa/static", ["tally-pwa/static/index.html", "tally-pwa/static/sw.js"])}
+        "tally": ("tally-pwa/static/manifest.json", "tally-pwa/static", ["tally-pwa/static/index.html", "tally-pwa/static/sw.js"]),
+        "stride": ("stride/static/manifest.json", "stride/static", ["stride/static/index.html", "stride/static/sw.js"])}
 
 
 @pytest.mark.parametrize("app", APPS)

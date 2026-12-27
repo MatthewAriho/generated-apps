@@ -1,0 +1,269 @@
+import json
+import subprocess
+import sys
+import urllib.parse
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import main  # noqa: E402
+from core import csv_import, runs, sessions, strava, track  # noqa: E402
+from core.store import Store  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
+MINE = sessions.EXAMPLE  # 5 min, 8 × (1 min fast, 1:30 walk), 5 min
+
+
+@pytest.fixture
+def web(tmp_path, monkeypatch):
+    monkeypatch.setattr(main, "_store", Store(tmp_path))
+    return TestClient(main.app)
+
+
+# ── sessions ──
+def test_the_session_i_asked_for():
+    v = sessions.view({"plan": MINE})
+    assert (v["title"], v["length"], v["hard"]) == ("8 × 1 min fast", "30 min", "8 min hard")
+    assert v["about"] == "5 min warm-up, 1 min fast and 1:30 walking, 8 times, 5 min cool-down"
+    t = sessions.timeline(MINE)
+    assert [(p["kind"], p["start"]) for p in t[:4]] == [("warmup", 0), ("fast", 300), ("walk", 360), ("fast", 450)]
+    assert len(t) == 18 and t[-1]["start"] == 1500
+    assert t[1]["next"] == "Then walk for 1:30" and t[1]["where"] == "1 of 8" and t[-1]["next"] == "Then you’re done"
+
+
+@pytest.mark.parametrize("change", [
+    {"repeats": 0}, {"repeats": 41}, {"repeats": True}, {"repeats": "8"}, {"steps": []}, {"steps": "x"}, {"warmup": 7},
+    {"cooldown": -5}, {"steps": [{"kind": "warmup", "seconds": 60}]}, {"steps": [{"kind": "fast", "seconds": 0}]},
+    {"steps": [{"kind": "fast", "seconds": 5400}], "repeats": 3}])
+def test_bad_sessions_are_refused(web, change):
+    r = web.post("/stride/api/sessions", json={"plan": {**MINE, **change}})
+    assert r.status_code == 400 and r.json()["detail"].endswith(".")
+
+
+def test_every_phrase_has_a_recording():
+    for name in ["silence", "beep", "beep-go", "last", "done", *sessions.KINDS, *(f"for-{s}" for s in sessions.LENGTHS)]:
+        sound = track.cue(name)
+        # Whole frames of one size, or joining them would slip.
+        assert len(sound) % 96 == 0 and all(sound[i:i + 3] == sound[:3] for i in range(0, len(sound), 96)), name
+    assert sessions.say_length(90) == "one thirty" and sessions.say_length(45) == "forty-five seconds"
+
+
+def loud(mp3, tmp_path):
+    f = tmp_path / "t.mp3"
+    f.write_bytes(mp3)
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", str(f), "-f", "s16le", "-ar", "8000", "-ac", "1", "-"],
+                         stdout=subprocess.PIPE, check=True).stdout
+    import array
+    a = array.array("h", pcm)
+    return [max(abs(x) for x in a[i:i + 160]) > 1500 for i in range(0, len(a) - 160, 160)], len(a) / 8000
+
+
+def test_the_sounds_come_at_the_right_moment(tmp_path):
+    """Played back through a real decoder: beeps at 3, 2, 1 and the change itself."""
+    import shutil
+    if not shutil.which("ffmpeg"):
+        pytest.skip("no ffmpeg")
+    data, places = track.build(MINE, True, True)
+    heard, seconds = loud(data, tmp_path)
+    assert abs(seconds - 1804) < 0.2
+    for change in [300, 360, 450, 1500, 1800]:
+        for t in (change - 3, change - 2, change - 1, change):
+            near = [i * 0.02 for i in range(int((t - 0.4) * 50), int((t + 0.3) * 50)) if heard[i]]
+            assert near and abs(near[0] - t) < 0.09, (t, near[:1])
+    assert not any(heard[100 * 50:296 * 50])  # and nothing in between
+    assert all(p["seconds"] < 5 for p in places)  # over 5 s, a phone stops the music for it
+
+
+def test_beeps_and_voice_can_each_be_off():
+    beeps, voice = sessions.cues(MINE, True, False), sessions.cues(MINE, False, True)
+    assert all(c["play"][0].startswith("beep") for c in beeps) and not any("beep" in p for c in voice for p in c["play"])
+    assert ["last", "fast", "for-60"] in [c["play"] for c in voice]
+    assert track.build(MINE, False, False)[1] == []
+
+
+def test_short_steps_never_talk_over_the_beeps():
+    plan = sessions.check({"warmup": 0, "repeats": 3, "steps": [{"kind": "fast", "seconds": 10}], "cooldown": 0})
+    _, places = track.build(plan)
+    for a, b in zip(places, places[1:]):
+        assert a["at"] + a["seconds"] <= b["at"] + 0.001
+
+
+def test_saving_using_and_deleting(web):
+    first = web.get("/stride/api/sessions").json()["sessions"]
+    assert [s["title"] for s in first] == ["8 × 1 min fast"]
+    s = web.post("/api/sessions", json={"plan": {**MINE, "repeats": 6}, "name": " Tuesday "}).json()
+    assert s["title"] == "Tuesday"
+    go = web.get(f"/api/sessions/{first[0]['id']}/go").json()
+    assert web.get("/api/sessions").json()["sessions"][0]["id"] == first[0]["id"]  # last used first
+    r = web.get("/api/" + go["track"])
+    assert len(r.content) == round(1804 / 0.024) * 96 and int(r.headers["content-length"]) < 300000
+    assert web.delete(f"/api/sessions/{s['id']}").json() == {"ok": True}
+    assert web.get(f"/api/sessions/{s['id']}/go").status_code == 404
+    # Undo puts it back where it was.
+    assert web.post("/api/sessions", json={"plan": s["plan"], "name": s["name"], "id": s["id"]}).json()["id"] == s["id"]
+
+
+def test_the_track_address_changes_with_the_sound(web):
+    sid = web.get("/api/sessions").json()["sessions"][0]["id"]
+    one = web.get(f"/api/sessions/{sid}/go").json()["track"]
+    assert web.post("/api/settings", json={"voice": False}).json()["voice"] is False
+    assert web.get(f"/api/sessions/{sid}/go").json()["track"] != one
+    assert web.post("/api/settings", json={"strava": True}).status_code == 400
+
+
+# ── runs ──
+def made(parts):
+    """Second-by-second readings from [(seconds, metres per second)]."""
+    d, t, dist, times = 0.0, 0, [0.0], [0]
+    for secs, speed in parts:
+        for _ in range(secs):
+            d, t = d + speed, t + 1
+            dist.append(d)
+            times.append(t)
+    return {"distance": dist, "time": times}
+
+
+def test_splits():
+    s = runs.splits(made([(400, 2.5), (250, 4)]), 1000)
+    assert [round(x["seconds"]) for x in s] == [400, 250]
+    s = runs.splits(made([(500, 2.5)]), 1000)
+    assert (round(s[1]["metres"]), s[1]["whole"]) == (250, False)
+    assert runs.splits({"distance": [], "time": []}, 1000) == []
+
+
+def test_finds_the_intervals_and_leaves_steady_runs_alone():
+    found = runs.intervals(made([(300, 2.2)] + [(60, 4), (90, 1.5)] * 8 + [(300, 1.8)]))
+    hard = [p for p in found if p["hard"]]
+    assert len(hard) == 8 and all(50 < p["seconds"] < 70 for p in hard)
+    assert runs.intervals(made([(1800, 2.8)])) == []
+
+
+def run(day, metres=5000, seconds=1800, heart=150, rid=None, source="strava"):
+    return {"id": rid or f"strava-{day}", "source": source, "name": "Run", "start": f"{day}T07:00:00", "metres": metres,
+            "seconds": seconds, "heart": heart, "heart_max": None, "climb": 10}
+
+
+def test_progress():
+    today = date(2027, 1, 27)
+    some = [run(str(today - timedelta(weeks=w)), seconds=1800 + 20 * w) for w in range(8)]
+    p = runs.progress(some, today)
+    assert [w["km"] for w in p["weeks"]] == [5.0] * 8 and p["weeks"][-1]["now"] and p["usual"] == "5"
+    assert p["speed"]["title"] == "You’re getting faster" and p["speed"]["points"][-1]["pace"] == "6:00"
+    # Slower only because of a slower heart: that isn't getting slower.
+    calm = [run(str(today - timedelta(weeks=w)), seconds=1800 if w > 3 else 2000, heart=150 if w > 3 else 135) for w in range(8)]
+    assert runs.progress(calm, today)["speed"]["title"] == "Holding steady"
+    assert runs.progress([], today)["speed"] is None and runs.progress([], today)["most"] == 0
+
+
+def test_names_of_days():
+    t = date(2027, 1, 2)
+    assert [runs.day_name(d + "T07:00:00", t) for d in ("2027-01-02", "2027-01-01", "2026-12-30")] == ["Today", "Yesterday", "Wed 30 Dec 2026"]
+
+
+# ── files ──
+def test_strava_file_reads_kilometres_not_the_second_distance():
+    text = ('Activity ID,Activity Date,Activity Name,Activity Type,Elapsed Time,Distance,Elapsed Time,Moving Time,Distance\n'
+            '1,"Jan 5, 2027, 7:01:02 AM",Morning,Run,1900,5.02,1900,1800,5020\n2,"Jan 6, 2027, 7:01:02 AM",Ride,Ride,1,20,1,1,2\n')
+    r, = csv_import.read(text.encode())
+    assert (r["start"], round(r["metres"]), r["seconds"], r["name"]) == ("2027-01-05T07:01:02", 5020, 1800, "Morning")
+
+
+def test_samsung_file():
+    p = "com.samsung.health.exercise."
+    text = (f"com.samsung.shealth.exercise,6300000,1\n{p}start_time,{p}exercise_type,{p}distance,{p}duration,{p}mean_heart_rate\n"
+            "2027-01-05 07:01:02.000,1002,5020.5,1800000,151.0\n2027-01-06 07:01:02.000,1001,900,600000,90\n")
+    r, = csv_import.read(text.encode())
+    assert (round(r["metres"]), r["seconds"], r["heart"]) == (5020, 1800, 151)
+
+
+def test_importing_twice_or_over_strava_adds_nothing(web):
+    main.store().save_runs([run("2027-01-05")])
+    f = b"date,distance,time\n2027-01-05 07:03:00,5.1,30:00\n2027-01-07,8,48:00\n"
+    assert web.post("/api/import", content=f).json() == {"added": 1, "found": 2}
+    assert web.post("/api/import", content=f).json()["added"] == 0
+    assert web.post("/api/import", content=b"a,b\n1,2\n").status_code == 400
+
+
+# ── Strava, pretending ──
+@pytest.fixture
+def pretend(web, monkeypatch):
+    class Pretend:
+        activities, asked, expires = [], [], 9e9
+
+    def call(path, token=None, form=None):
+        Pretend.asked.append((path, form))
+        if form:
+            return {"access_token": "a", "refresh_token": "r", "expires_at": Pretend.expires}
+        if "/streams" in path:
+            s = made([(400, 2.5), (250, 4)])
+            return {**{k: {"data": v} for k, v in s.items()}, "latlng": {"data": [[1, 2]]}}
+        q = urllib.parse.parse_qs(path.split("?")[1])
+        after = datetime.utcfromtimestamp(int(q["after"][0])).isoformat() if "after" in q else ""
+        page, size = int(q["page"][0]), int(q["per_page"][0])
+        return [a for a in Pretend.activities if a["start_date_local"] > after][(page - 1) * size:page * size]
+    monkeypatch.setattr(strava, "_call", call)
+    Pretend.activities, Pretend.asked = [], []
+    Pretend.web = web
+    return Pretend
+
+
+def act(n, day, kind="Run"):
+    return {"id": n, "name": f"Run {n}", "sport_type": kind, "start_date_local": f"{day}T07:00:00Z", "distance": 2000.0,
+            "moving_time": 650, "average_heartrate": 150.0, "total_elevation_gain": 5}
+
+
+def connect(p):
+    r = p.web.post("/api/strava/connect", json={"client_id": "123", "client_secret": "ab" * 20, "page": "https://nas.example/stride/"})
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(r.json()["go"]).query)
+    assert q["redirect_uri"] == ["https://nas.example/stride/api/strava/callback"]
+    return p.web.get("/api/strava/callback", params={"code": "c", "state": q["state"][0]}, follow_redirects=False)
+
+
+def test_connecting_syncing_and_one_run(pretend):
+    assert connect(pretend).headers["location"] == "/stride/?strava=yes"
+    pretend.activities = [act(n, "2027-01-05") for n in range(1, 251)] + [act(900, "2027-01-06", "Ride")]
+    assert pretend.web.post("/api/strava/sync").json()["new"] == 250  # more than one page, and no ride
+    d = pretend.web.get("/api/runs/strava-1").json()
+    assert d["bars"][0]["pace"] == "6:40" and d["bars"][1]["best"] and d["title"] == "Fastest: kilometre 2, 4:10"
+    assert "latlng" not in pretend.asked[-1][0] and "latlng" not in json.dumps(main.store().run("strava-1"))
+    text = json.dumps([pretend.web.get("/api/" + p).json() for p in ("settings", "runs", "progress")])
+    assert "abab" not in text and '"r"' not in text  # keys never leave the NAS
+
+
+def test_a_run_deleted_on_strava_goes_here_and_old_ones_stay(pretend):
+    connect(pretend)
+    pretend.activities = [act(1, "2026-11-01"), act(2, "2027-01-04"), act(3, "2027-01-05")]
+    pretend.web.post("/api/strava/sync")
+    pretend.activities = [act(3, "2027-01-05"), act(4, "2027-01-06")]
+    assert pretend.web.post("/api/strava/sync").json()["new"] == 1
+    assert [r["id"] for r in main.store().runs()] == ["strava-4", "strava-3", "strava-1"]
+    n = len(pretend.asked)
+    assert pretend.web.post("/api/strava/sync?auto=true").json()["asked"] is False and len(pretend.asked) == n
+
+
+def test_someone_elses_answer_is_refused(pretend):
+    r = pretend.web.get("/api/strava/callback", params={"code": "c", "state": "guess"}, follow_redirects=False)
+    assert r.headers["location"] == "/stride/?strava=no" and not pretend.asked
+
+
+def test_the_connection_is_renewed(pretend):
+    pretend.expires = 1
+    connect(pretend)
+    pretend.web.post("/api/strava/sync")
+    assert any(f and f["grant_type"] == "refresh_token" for _, f in pretend.asked)
+
+
+# ── the page ──
+def test_page_names_its_code_by_contents(web, monkeypatch):
+    page = web.get("/stride/").text
+    assert page.count(".js?v=") >= 3 and page.count(".css?v=") == 2
+    monkeypatch.setenv("STRIDE_BUILD", "42")
+    assert 'BUILD_ID = "42"' in web.get("/sw.js").text
+    assert web.get("/api/health").json() == {"status": "ok", "app": "stride", "build": "42"}
+
+
+def test_family_js_is_tallys():
+    here = Path(main.__file__).parent
+    assert (here / "static/family.js").read_text() == (here.parent / "tally-pwa/static/family.js").read_text()

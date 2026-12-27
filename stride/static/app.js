@@ -1,0 +1,305 @@
+/* Stride's screens. Everything worked out (times, splits, trends) comes from the server. */
+"use strict";
+
+Object.assign(ICONS, {
+  timer: '<circle cx="12" cy="13.500" r="7.500"/><path d="M12 9.500v4l2.500 1.500M9.500 3h5M18 6.500l1.500 1.500"/>',
+  run: '<circle cx="14.500" cy="4.800" r="1.900"/><path d="M6 10.500l4-2.500 4 1.500-2.500 5 3.500 2.500-1 4.500M11 15l-2 2.500H5M14 9.500l2 2.500h3"/>',
+  trend: '<path d="M4 17l5-5 4 3 7-8M15 7h5v5"/>', minus: '<path d="M5 12h14"/>',
+  pause: '<path d="M9 5v14M15 5v14"/>', play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>',
+  skip: '<path d="M6 5l9 7-9 7zM18.500 5v14"/>', prev: '<path d="M18 5l-9 7 9 7zM5.500 5v14"/>',
+  sync: '<path d="M19.500 12a7.500 7.500 0 01-13.300 4.800M4.500 12a7.500 7.500 0 0113.300-4.800M18 3.500v4h-4M6 20.500v-4h4"/>',
+  lock: '<rect x="5.500" y="10.500" width="13" height="9.500" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 017 0v2.500"/>',
+});
+const TABS = [["intervals", "Intervals", "timer"], ["runs", "Runs", "run"], ["progress", "Progress", "trend"]];
+const band = (title, inner, { pushed = false, buttons = "" } = {}) => `<section class="head">${pushed
+  ? header(title, buttons, { pushed }).replace('class="top pushed"', 'class="top pushed band"') : header(title, buttons)}${inner ? `<div class="in">${inner}</div>` : ""}</section>`;
+const chev = () => icon("chev", 18);
+
+// ── Intervals ───────────────────────────────────────────────────────────────
+let saved = null;
+SCREENS.intervals = {
+  draw() {
+    if (!saved) return setView(`${band("Intervals", "", { buttons: iconButton("plus", "New session", "new") })}<main class="body" id="body"></main>`);
+    const [first, ...rest] = saved, going = Timer.left();
+    setView(`${band("Intervals", first ? `<p class="big">${esc(first.title)}</p><div style="height:14px"></div>
+        <div class="lapbox">${lap(first.parts)}<div><strong style="font-size:30px;font-weight:800">${esc(first.length)}</strong><span class="soft" style="font-size:14px">${esc(first.hard)}</span></div></div>
+        <p class="soft" style="margin:12px 0 14px;font-size:15px">${esc(first.about)}</p>
+        <div class="btns" style="margin:0"><button class="btn white" data-act="start" data-id="${first.id}">Start</button><button class="btn clear" data-act="edit" data-id="${first.id}">Change</button></div>` : "",
+      { buttons: iconButton("plus", "New session", "new") })}
+      <main class="body" id="body">${going ? `<div class="nudge"><button class="do" data-act="carry-on">Carry on with ${esc(going.title)}</button>${iconButton("x", "Don’t carry on", "drop")}</div>` : ""}
+      ${!first ? empty("No sessions yet", "Make one and it will tell you when to switch.", button("New session", "new"))
+        : `<div class="pad">${rest.length ? `<h2>Your other sessions</h2><div class="rows">${rest.map((s) => `<button class="row line" data-act="edit" data-id="${s.id}"><span class="name">${esc(s.title)}<span class="sub">${esc(s.about)}</span></span><span class="val">${esc(s.length)}</span>${chev()}</button>`).join("")}</div>` : ""}
+          <button class="do" data-act="new" style="margin-top:10px">Make another session</button></div>`}</main>`);
+  },
+  async load() {
+    try { saved = (await api("sessions")).sessions; if (shown() === "intervals") this.draw(); }
+    catch (e) { if (!saved) setBody("intervals", failed(e, "again")); }
+  },
+};
+ACT.again = () => SCREENS[shown()].load();
+
+async function begin(id, at) {
+  const end = snack("Getting your session ready", { kind: "work" });
+  try { await Timer.open(id, at); end(); await Timer.play(); }
+  catch (e) { problem(e, () => begin(id, at)); }
+}
+ACT.start = (el) => begin(+el.dataset.id);
+ACT["carry-on"] = () => { const g = Timer.left(); if (g) begin(g.id, g.at); };
+ACT.drop = () => { Timer.forget(); SCREENS.intervals.draw(); };
+
+// ── Making or changing a session ────────────────────────────────────────────
+let choices = null, draft = null, asked = 0;
+const place = (seconds, none) => {
+  const all = none ? [[0, "None"], ...choices.lengths] : choices.lengths;
+  return [all, Math.max(0, all.findIndex(([s]) => s === seconds))];
+};
+const stepper = (label, what, text, low, high) => `<button class="pm" data-act="bump" data-what="${what}" data-by="-1" aria-label="Less ${esc(label)}"${low ? " disabled" : ""}>${icon("minus", 18, 2.2)}</button>
+  <b aria-live="polite">${text}</b><button class="pm" data-act="bump" data-what="${what}" data-by="1" aria-label="More ${esc(label)}"${high ? " disabled" : ""}>${icon("plus", 18, 2.2)}</button>`;
+const lengthOf = (label, what, seconds, none) => {
+  const [all, i] = place(seconds, none);
+  return stepper(label, what, all[i][1], i === 0, i === all.length - 1);
+};
+SCREENS.edit = {
+  draw() {
+    const p = draft.plan;
+    setView(`<section class="head" id="edit-head"></section><main class="body" id="body"><div class="pad">
+      <div class="box"><div class="step"><span class="name">Warm-up</span>${lengthOf("warm-up", "warmup", p.warmup, true)}</div></div>
+      <div class="box again"><div class="step"><span class="name">Repeat</span>${stepper("repeats", "repeats", `${p.repeats} ×`, p.repeats === 1, p.repeats === choices.max_repeats)}</div>
+        ${p.steps.map((s, i) => `<div class="step"><label><select data-kind="${i}" aria-label="What to do in step ${i + 1}">${choices.kinds.map(([k, t]) => `<option value="${k}"${k === s.kind ? " selected" : ""}>${t}</option>`).join("")}</select></label>
+          ${p.steps.length > 1 ? `<button class="ib" data-act="less-step" data-i="${i}" aria-label="Remove step ${i + 1}">${icon("x", 18)}</button>` : ""}${lengthOf(`time for step ${i + 1}`, i, s.seconds)}</div>`).join("")}
+        ${p.steps.length < choices.max_steps ? '<button class="do" data-act="more-step">Add another step</button>' : ""}</div>
+      <div class="box"><div class="step"><span class="name">Cool-down</span>${lengthOf("cool-down", "cooldown", p.cooldown, true)}</div></div>
+      <label class="field">Name, if you want one<input id="session-name" maxlength="60" value="${esc(draft.name)}" placeholder="${esc(draft.view?.title || "")}" autocomplete="off"></label>
+      ${draft.id ? '<button class="do" data-act="delete-session" style="margin-top:14px">Delete this session</button>' : ""}
+      </div></main><footer class="foot">${button("Save", "save-session", "")}${button("Save and start", "save-start")}</footer>`);
+    this.top();
+  },
+  top() {
+    const v = draft.view, was = $("#edit-head");
+    if (was) was.outerHTML = band(draft.id ? "Change session" : "New session", v ? `<div style="display:flex;align-items:center;gap:16px"><div style="flex:1"><p class="big" style="white-space:nowrap">${esc(v.length)}</p><p class="soft" style="font-size:15px">${esc(v.hard)}</p></div><div style="flex:0 1 180px;min-width:0">${lap(v.parts, { w: 180, h: 74, thick: 12 })}</div></div>` : "", { pushed: true }).replace("<section", '<section id="edit-head"');
+    paintStatusBar();
+  },
+  async load() {
+    const n = ++asked;
+    try {
+      const v = await api("preview", "POST", { plan: draft.plan });
+      if (n === asked && shown() === "edit") { draft.view = v; draft.bad = null; this.top(); const f = $("#session-name"); if (f) f.placeholder = v.title; }
+    } catch (e) { if (n === asked) { draft.bad = e; problem(e); } }
+  },
+};
+async function edit(session) {
+  try { choices = choices || await api("choices"); } catch (e) { return problem(e, () => edit(session)); }
+  draft = session ? { id: session.id, name: session.name, plan: structuredClone(session.plan), view: session }
+    : { name: "", plan: structuredClone(choices.example) };
+  pushPage("edit");
+}
+function redrawEdit() {
+  const y = $("#body").scrollTop, focus = document.activeElement?.dataset;
+  const again = focus?.act === "bump" && `[data-what="${focus.what}"][data-by="${focus.by}"]`;
+  draft.name = $("#session-name").value;
+  SCREENS.edit.draw();
+  $("#body").scrollTop = y;
+  if (again) $(again)?.focus({ preventScroll: true });
+  SCREENS.edit.load();
+}
+ACT.new = () => edit();
+ACT.edit = (el) => edit(saved.find((s) => s.id === +el.dataset.id));
+ACT.bump = (el) => {
+  const p = draft.plan, { what } = el.dataset, by = +el.dataset.by;
+  if (what === "repeats") p.repeats = Math.min(choices.max_repeats, Math.max(1, p.repeats + by));
+  else {
+    const isStep = /^\d+$/.test(what), owner = isStep ? p.steps[+what] : p, key = isStep ? "seconds" : what;
+    const [all, i] = place(owner[key], !isStep);
+    owner[key] = all[Math.min(all.length - 1, Math.max(0, i + by))][0];
+  }
+  redrawEdit();
+};
+// Holding + or - keeps going.
+let _hold = 0;
+document.addEventListener("pointerdown", (e) => {
+  const b = e.target.closest(".pm");
+  if (!b) return;
+  const sel = `[data-what="${b.dataset.what}"][data-by="${b.dataset.by}"]`;
+  const more = () => { const el = $(sel); if (!el || el.disabled) return; ACT.bump(el); _hold = setTimeout(more, 110); };
+  clearTimeout(_hold);
+  _hold = setTimeout(more, 500);
+});
+for (const e of ["pointerup", "pointercancel"]) document.addEventListener(e, () => clearTimeout(_hold));
+document.addEventListener("contextmenu", (e) => { if (e.target.closest(".pm")) e.preventDefault(); });
+document.addEventListener("change", (e) => {
+  if (e.target.dataset?.kind !== undefined) { draft.plan.steps[+e.target.dataset.kind].kind = e.target.value; redrawEdit(); }
+  if (e.target.id === "runs-file" && e.target.files[0]) importFile(e.target.files[0]);
+});
+ACT["more-step"] = () => { const s = draft.plan.steps; s.push({ kind: s[s.length - 1].kind === "fast" ? "walk" : "fast", seconds: 60 }); redrawEdit(); };
+ACT["less-step"] = (el) => { draft.plan.steps.splice(+el.dataset.i, 1); redrawEdit(); };
+async function keepSession(el) {
+  el.disabled = true;
+  try { return await api("sessions", "POST", { id: draft.id, name: $("#session-name").value, plan: draft.plan }); }
+  catch (e) { problem(e); el.disabled = false; return null; }
+}
+ACT["save-session"] = async (el) => { if (await keepSession(el)) { await closeLayer(); snack("Saved"); } };
+ACT["save-start"] = async (el) => { const s = await keepSession(el); if (s) { await closeLayer(); begin(s.id); } };
+ACT["delete-session"] = async () => {
+  const s = draft;
+  try { await api(`sessions/${s.id}`, "DELETE"); } catch (e) { return problem(e); }
+  if (Timer.left()?.id === s.id) Timer.forget();
+  const old = saved.find((x) => x.id === s.id);
+  await closeLayer();
+  snack("Deleted", { action: "Undo", onAction: async () => {
+    try { await api("sessions", "POST", { id: old.id, name: old.name, plan: old.plan }); SCREENS.intervals.load(); } catch (e) { problem(e); }
+  } });
+};
+
+// ── Runs ────────────────────────────────────────────────────────────────────
+let list = null, syncing = false;
+const getRuns = `<div class="btns" style="flex-direction:column;width:100%;max-width:300px">${button("Connect Strava", "strava")}${button("Bring in a file", "import", "")}</div>`;
+SCREENS.runs = {
+  draw() {
+    setView(`${band("Runs", "", { buttons: iconButton("sync", "Check Strava for new runs", "sync") })}<main class="body" id="body">${this.html()}</main>`);
+  },
+  html() {
+    if (!list) return "";
+    if (!list.months.length) return list.strava ? empty(syncing ? "Getting your runs" : "No runs yet", syncing ? "The first time takes a minute." : "Runs you record on Strava show up here.")
+      : empty("Your runs go here", "They come from Strava by themselves, or from a file.", getRuns);
+    return `<div class="pad">${list.months.map((m) => `<div class="month"><h2>${esc(m.label)}</h2><span class="sub">${m.km} km</span></div><div class="rows">${m.runs.map((r) =>
+      `<button class="row line" data-act="run" data-id="${esc(r.id)}"><span class="name">${esc(r.name)}<span class="sub">${facts(esc(r.day), r.time, r.heart && `heart ${r.heart}`)}</span></span>
+       <strong>${r.km} km<span class="sub">${r.pace} per km</span></strong></button>`).join("")}</div>`).join("")}</div>`;
+  },
+  async load() {
+    try { list = await api("runs"); setBody("runs", this.html()); } catch (e) { if (!list) setBody("runs", failed(e, "again")); }
+  },
+};
+async function sync(auto) {
+  if (syncing) return;
+  syncing = true;
+  const end = auto ? null : snack("Checking Strava", { kind: "work" });
+  if (shown() === "runs") setBody("runs", SCREENS.runs.html());
+  try {
+    const r = await api(`strava/sync${auto ? "?auto=true" : ""}`, "POST");
+    syncing = false;
+    if (r.asked && (shown() === "runs" || shown() === "progress")) SCREENS[shown()].load();
+    if (!auto) snack(r.new ? `${plural(r.new, "new run")}` : "No new runs");
+  } catch (e) { syncing = false; end?.(); if (!auto || shown() === "runs") problem(e, () => sync()); }
+  if (shown() === "runs") setBody("runs", SCREENS.runs.html());
+}
+ACT.sync = () => (list && !list.strava ? ACT.strava() : sync());
+
+let one = null, by = "1000";
+SCREENS.run = {
+  draw() {
+    const r = one;
+    setView(`${band(r.name, `<p class="huge">${r.km} km</p><p class="soft">${esc(r.day)}</p>${r.facts ? `<div class="facts">${r.facts.map(([k, v]) => `<span><strong>${v}</strong><span class="soft">${k}</span></span>`).join("")}</div>` : ""}`, { pushed: true })}
+      <main class="body" id="body"><div class="pad" style="padding-top:8px">${!r.facts ? '<p class="note">Loading the splits</p>' : `
+        ${r.choices.length ? seg("Splits", "by", r.choices, r.by) : ""}
+        ${r.bars.length ? `<h2>${esc(r.title)}</h2>${r.bars.map((b) => `<div class="split${b.best ? " best" : ""}${b.soft ? " soft" : ""}"><span>${b.name}</span><span class="bar"><i style="width:${b.width}%"></i></span>${b.note ? `<span class="sub">${b.note}</span>` : ""}<strong>${b.pace}</strong></div>`).join("")}<p class="note">Longer bars are faster.</p>`
+          : `<p class="note${r.note ? " bad" : ""}">${esc(r.note || "There are no splits for this one.")}</p>`}
+        ${r.source === "file" ? '<button class="do" data-act="delete-run">Delete this run</button>' : ""}`}</div></main>`);
+  },
+  async load() {
+    const id = one.id;
+    try { const r = await api(`runs/${encodeURIComponent(id)}?by=${by}`); if (one?.id === id && shown() === "run") { one = r; this.draw(); } }
+    catch (e) { problem(e, () => SCREENS.run.load()); }
+  },
+};
+ACT.run = (el) => { one = list.months.flatMap((m) => m.runs).find((r) => r.id === el.dataset.id); by = "1000"; pushPage("run"); };
+ACT.by = (el) => { by = el.dataset.v; SCREENS.run.load(); };
+ACT["delete-run"] = async () => { try { await api(`runs/${encodeURIComponent(one.id)}`, "DELETE"); await closeLayer(); snack("Deleted"); } catch (e) { problem(e); } };
+
+// ── Progress ────────────────────────────────────────────────────────────────
+let prog = null;
+SCREENS.progress = {
+  draw() {
+    if (!prog) return setView(`${band("Progress", "")}<main class="body" id="body"></main>`);
+    if (!prog.any) return setView(`${band("Progress", "")}<main class="body" id="body">${empty("Nothing to show yet", "Your weekly distance and speed show here once your runs are in.", prog.strava ? "" : getRuns)}</main>`);
+    const s = prog.speed;
+    setView(`${band("Progress", s ? `<p class="big">${esc(s.title)}</p><p class="soft" style="margin-top:6px">${esc(s.text)}</p>`
+      : `<p class="big">${prog.this} km this week</p>${prog.usual ? `<p class="soft" style="margin-top:6px">Your last four weeks averaged ${prog.usual} km</p>` : ""}`)}
+      <main class="body" id="body"><div class="pad">${s ? this.speed(s) : ""}
+      <h2>Distance each week</h2><p class="sub">Kilometres, by the Monday each week starts</p>
+      <div class="bybars">${prog.weeks.map((w) => `<div class="${w.now ? "on" : ""}"><strong>${w.km ? Math.round(w.km * 10) / 10 : ""}</strong><i style="height:${prog.most ? Math.round(w.km / prog.most * 84) : 0}px"></i><span class="sub">${esc(w.label).replace(" ", "<br>")}</span></div>`).join("")}</div>
+      <div class="rows" style="margin-top:14px"><div class="row"><span class="name">This week</span><strong>${prog.this} km, ${plural(prog.runs_this_week, "run")}</strong></div>
+        ${prog.longest ? `<div class="row"><span class="name">Longest in eight weeks</span><strong>${prog.longest} km</strong></div>` : ""}</div>
+      ${s ? "" : '<p class="note">Your speed shows here after three weeks of runs with a heart rate.</p>'}</div></main>`);
+  },
+  speed(s) {
+    const xs = s.points.map((p) => p.at), secs = s.points.map((p) => p.sec);
+    const lo = Math.min(...secs), hi = Math.max(...secs), x0 = Math.min(...xs), x1 = Math.max(...xs);
+    const pt = (p) => [8 + (p.at - x0) / (x1 - x0) * 284, 26 + (hi > lo ? (p.sec - lo) / (hi - lo) : .5) * 62];
+    const pts = s.points.map(pt), [ex, ey] = pts[pts.length - 1], [sx, sy] = pts[0], last = s.points[s.points.length - 1];
+    const text = (x, y, t, anchor) => `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="var(--ink)" font-size="15" font-weight="700">${t}</text>`;
+    return `<h2>Pace at a heart rate of ${s.heart}</h2><p class="sub">Minutes per km, higher is faster</p>
+      <svg class="chart" viewBox="0 0 350 112" role="img" aria-label="${esc(`${s.points[0].pace} per km in the week of ${s.points[0].label}, ${last.pace} in the week of ${last.label}`)}">
+      <path d="M0 104H350" stroke="var(--line)"/><path d="M${pts.map((p) => p.map((n) => n.toFixed(1)).join(" ")).join("L")}" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="${ex}" cy="${ey}" r="6" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>${text(sx - 6, sy - 12, s.points[0].pace, "start")}${text(ex + 13, ey + 5, last.pace, "start")}</svg>
+      <div class="ends sub" style="width:86%"><span>${esc(s.points[0].label)}</span><span>${esc(last.label)}</span></div>`;
+  },
+  async load() {
+    try { prog = await api("progress"); if (shown() === "progress") this.draw(); } catch (e) { if (!prog) setBody("progress", failed(e, "again")); }
+  },
+};
+
+// ── Settings ────────────────────────────────────────────────────────────────
+let conf = null;
+const toggle = (key, name, sub) => `<div class="row line"><span class="name">${name}<span class="sub">${sub}</span></span><button class="switch" role="switch" data-act="toggle" data-key="${key}" aria-label="${name}" aria-checked="${conf[key]}"><i></i></button></div>`;
+SCREENS.settings = {
+  draw() {
+    setView(`${header("Settings", "", { pushed: true })}<main class="body" id="body">${conf ? `
+      ${group("When it’s time to switch", [toggle("beeps", "Beeps", "3, 2, 1, then a long one"), toggle("voice", "Voice", "“Walk, one thirty”"),
+        toggle("music", "Keep my music playing", conf.music ? "Keep the screen on while you run" : "Off: works with the screen off, but stops your music")])}
+      ${group("Your runs", conf.strava ? [`<div class="row"><span class="name">Strava</span><span class="val">Connected</span></div>`,
+          `<div class="row"><span class="name">Last checked</span><span class="val">${conf.synced ? ago(conf.synced) : "never"}</span></div>`,
+          '<button class="row do" data-act="sync">Check now</button>', '<button class="row do" data-act="disconnect">Disconnect Strava</button>']
+        : ['<button class="row do" data-act="strava">Connect Strava</button>'])}
+      ${group("", ['<button class="row do" data-act="import">Bring in runs from a file</button>'], "<p>Strava’s activities.csv, Samsung Health’s exercise file, or a table with date, distance in km and time.</p>")}
+      ${group("App", [themeRow(), ...appRows()])}` : ""}</main>`);
+  },
+  async load() { try { conf = await api("settings"); if (shown() === "settings") this.draw(); } catch (e) { if (!conf) setBody("settings", failed(e, "again")); } },
+};
+ACT.toggle = async (el) => {
+  const key = el.dataset.key, want = !conf[key];
+  conf[key] = want;
+  SCREENS.settings.draw();
+  try { await api("settings", "POST", { [key]: want }); } catch (e) { conf[key] = !want; SCREENS.settings.draw(); problem(e); }
+};
+ACT.strava = () => openSheet("Connect Strava", `<ol class="steps"><li>Open <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">your Strava API page</a> and make an app. Any name will do.</li>
+    <li>For “Authorization Callback Domain”, put <b>${esc(location.hostname)}</b></li><li>Copy its two codes here.</li></ol>
+  <label class="field">Client ID<input id="s-id" inputmode="numeric" autocomplete="off"></label><label class="field">Client secret<input id="s-secret" type="password" autocomplete="off"></label>
+  <p class="note" id="s-note"></p><div class="btns">${button("Continue to Strava", "strava-go")}</div>`);
+ACT["strava-go"] = async (el) => {
+  el.disabled = true;
+  try { location.href = (await api("strava/connect", "POST", { client_id: $("#s-id").value, client_secret: $("#s-secret").value, page: location.origin })).go; }
+  catch (e) { el.disabled = false; $("#s-note").className = "note bad"; $("#s-note").textContent = e.message; }
+};
+ACT.disconnect = async () => {
+  try { await api("strava", "DELETE"); snack("Disconnected. Your runs are still here."); list = null; SCREENS.settings.load(); } catch (e) { problem(e); }
+};
+ACT.import = () => {
+  $("#runs-file")?.remove();
+  document.body.insertAdjacentHTML("beforeend", '<input type="file" id="runs-file" accept=".csv,text/csv" hidden>');
+  $("#runs-file").click();
+};
+async function importFile(file) {
+  snack("Reading the file", { kind: "work" });
+  try {
+    const r = await fetch(`${API}/import`, { method: "POST", body: file });
+    const got = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(got.detail || "That file couldn’t be read.");
+    snack(got.added ? `Added ${plural(got.added, "run")}` : "You already have all of those");
+    SCREENS[shown()].load();
+  } catch (e) { problem(e.message === "Failed to fetch" ? new Error("Couldn’t reach Stride.") : e); }
+}
+
+// ── Start ───────────────────────────────────────────────────────────────────
+// Leaving the timer, by its X or the phone's back, stops the sound and remembers the place.
+const _shownBefore = pushPage;
+pushPage = function (name) {            // eslint-disable-line no-func-assign
+  _shownBefore(name);
+  if (name === "timer") { const top = _layers[_layers.length - 1], back = top.onClose; top.onClose = () => { Timer.leave(); back(); window.strideReload?.(); }; }
+};
+applyTheme();
+show("intervals");
+const came = new URLSearchParams(location.search).get("strava");
+if (came) {
+  history.replaceState(null, "", "/stride/");
+  if (came === "yes") { show("runs"); sync(); } else problem(new Error("Strava didn’t connect. Check the codes and the callback domain."));
+} else sync(true);

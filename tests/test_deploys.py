@@ -61,7 +61,7 @@ def nas(tmp_path):
         def deploy(self, where, running="", healthy=None, ok=True, **extra):
             if healthy:
                 self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "SUDO"))}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "SUDO"))}
             env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
                        PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
             env.update(extra)
@@ -218,6 +218,31 @@ def test_tally_new_copy_replaces_the_running_one(nas):
             time.sleep(0.5)
 
 
+def test_stride_new_copy_replaces_the_running_one(nas):
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", 8320)) == 0:
+            pytest.skip("Stride is running here")
+    pytest.importorskip("fastapi")
+    if not shutil.which("curl"):
+        pytest.skip("no curl")
+    sys.path.insert(0, str(REPO / "stride"))
+    from stop_running import listeners
+    old, new = nas.copy("stride", "old"), nas.copy("stride", "new")
+
+    def ask(path, **kw):
+        return json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8320/stride/api/" + path, **kw)).read())
+    try:
+        nas.deploy(old)
+        assert ask("settings", data=b'{"voice": false}', method="POST")["voice"] is False
+        nas.deploy(new)
+        pid, = listeners(8320)
+        assert Path(os.readlink(f"/proc/{pid}/cwd")) == new
+        assert ask("settings")["voice"] is False and (nas.home / ".stride/stride.db").exists()
+    finally:
+        for pid in listeners(8320):
+            os.kill(pid, 15)
+
+
 def test_tally_knows_a_copy_in_docker():
     sys.path.insert(0, str(REPO / "tally-pwa"))
     from stop_running import container_of
@@ -227,7 +252,7 @@ def test_tally_knows_a_copy_in_docker():
     assert container_of("0::/user.slice/session-1.scope\n") is None
 
 
-@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm"])
+@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride"])
 def test_not_with_sudo(nas, app):
     """Run with sudo, they left files that belong to root, and git pull failed."""
     nas.fake("id", "echo 0")
