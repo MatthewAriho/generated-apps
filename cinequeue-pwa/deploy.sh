@@ -7,10 +7,47 @@ APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 echo "=== CineQueue PWA Deploy ==="
 
+cd "$APP_DIR"
+
+# Settings and films live in your home folder, not next to the code, so another
+# copy or branch of the repo picks up where this one stopped.
+PERSON_HOME="$HOME"
+if [ -n "${SUDO_USER:-}" ]; then PERSON_HOME="$(eval echo "~$SUDO_USER")"; fi
+DATA_DIR="${CINEQUEUE_DATA_DIR:-$PERSON_HOME/.cinequeue}"
+mkdir -p "$DATA_DIR"
+chmod 700 "$DATA_DIR" 2>/dev/null || true
+# Compose reads this file, so its commands work by hand too.
+{ grep -v '^CINEQUEUE_DATA_DIR=' .env 2>/dev/null || true; echo "CINEQUEUE_DATA_DIR=$DATA_DIR"; } > new.env
+mv new.env .env
+
+# Which copy is running now? Older ones kept their settings in their own folder.
+OLD="$(sudo docker ps -aq --filter label=com.docker.compose.service=cinequeue 2>/dev/null | head -1 || true)"
+OLD_DIR=""
+if [ -n "$OLD" ]; then
+  OLD_DIR="$(sudo docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app"}}{{.Source}}{{end}}{{end}}' "$OLD" 2>/dev/null || true)"
+fi
+
 # 1. Stop existing container if running
 echo "[1/3] Stopping existing container..."
-cd "$APP_DIR"
 sudo docker compose down 2>/dev/null || true
+if [ -n "$OLD" ]; then sudo docker rm -f "$OLD" >/dev/null 2>&1 || true; fi
+
+# Bring the settings over the first time. Nothing already there is replaced, and
+# the originals stay where they are.
+if [ ! -e "$DATA_DIR/cinequeue.json" ]; then
+  for FROM in "$OLD_DIR" "$APP_DIR"; do
+    if [ -n "$FROM" ] && [ -e "$FROM/cinequeue.json" ]; then
+      echo "   Bringing settings over from $FROM"
+      for F in cinequeue.json cinequeue_movies.json cinequeue_downloads.json cinequeue_friends.json \
+               cinequeue_decisions.json cinequeue_taste.json cinequeue_posters; do
+        if [ -e "$FROM/$F" ] && [ ! -e "$DATA_DIR/$F" ]; then sudo cp -a "$FROM/$F" "$DATA_DIR/$F"; fi
+      done
+      break
+    fi
+  done
+fi
+if [ -e "$DATA_DIR/cinequeue.json" ]; then echo "   Using the settings in $DATA_DIR"
+else echo "   No settings yet. Add them in the app; they will be kept in $DATA_DIR"; fi
 
 # 2. Start container
 echo "[2/3] Starting container..."
@@ -26,7 +63,7 @@ sudo tailscale funnel --bg --set-path /cinequeue http://127.0.0.1:$PORT 2>/dev/n
 echo ""
 echo "Waiting for server to start..."
 for i in $(seq 1 30); do
-  if curl -sf http://127.0.0.1:$PORT/healthz > /dev/null 2>&1; then
+  if curl -sf http://127.0.0.1:$PORT/healthz 2>/dev/null | grep -q '"app":"cinequeue"'; then
     echo ""
     echo "=== DEPLOYED ==="
     echo "Local:    http://localhost:$PORT"

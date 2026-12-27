@@ -86,7 +86,7 @@ const SORTS = [["random", "Shuffled"], ["plex_date", "Date added to Plex"], ["lb
                ["runtime", "Length"], ["foreign", "Not in English first"]];
 const ORDERS = { plex_date: ["Newest", "Oldest"], lb_date: ["Newest", "Oldest"], runtime: ["Longest", "Shortest"] };
 const watch = { sort: "random", order: "", hideSeen: localStorage.getItem("cq_hide_watched") === "1",
-                plex: null, rec: [], picks: [], finding: false, q: "", hits: null, error: null, turn: 0 };
+                plex: null, note: null, rec: [], picks: [], finding: false, q: "", hits: null, error: null, turn: 0 };
 
 SCREENS.watch = { draw: drawWatchPage, load: loadWatch };
 function drawWatchPage() {
@@ -117,11 +117,15 @@ async function loadWatch() {
     if (turn !== watch.turn) return;
     const key = (m) => `${m.title.toLowerCase()}|${m.year || ""}`;
     const used = new Set([...plex.movies, ...picks.movies].map(key));
-    Object.assign(watch, { plex: plex.movies, picks: picks.movies, error: null,
+    Object.assign(watch, { plex: plex.movies, note: plex.note, picks: picks.movies, error: null,
       rec: rec.movies.filter((m) => !used.has(key(m))).slice(0, 12) });
   } catch (e) { watch.error = e; }
   drawWatch();
+  if (watch.note?.fix === "wait") setTimeout(() => turn === watch.turn && shown() === "watch" && loadWatch(), 4000);
 }
+const FIXES = { connect: ["Plex settings", "plexSettings"], sync: ["Sync now", "sync"], filter: ["Sort and filter", "watchFilter"] };
+const fixButton = (cls) => FIXES[watch.note?.fix] ? button(...FIXES[watch.note.fix], cls) : "";
+ACT.plexSettings = () => { ACT.settings(); ACT.conn($('[data-act="conn"][data-v="plex"]')); };
 function drawWatch() {
   if (shown() !== "watch") return;
   resetFilms();
@@ -135,10 +139,12 @@ function drawWatch() {
   } else if (!watch.plex) html = "";
   else if (!watch.plex.length && !watch.rec.length && !watch.picks.length) {
     html = watch.hideSeen ? empty("You’ve seen everything here", "Turn off Hide seen films to show them again.", button("Sort and filter", "watchFilter"))
-      : empty("No films yet", "Connect Plex or Letterboxd, then sync.", button("Open settings", "settings"));
+      : empty("No films yet", watch.note?.text, fixButton("main"));
   } else {
     const again = watch.sort === "random" ? '<button data-act="watchLoad">Shuffle</button>' : "";
-    html = shelf("On Plex", watch.plex, again) + shelf("Your watchlist", watch.picks) + shelf("Recommended", watch.rec);
+    const plex = watch.plex.length || !watch.note ? shelf("On Plex", watch.plex, again)
+      : `<section class="shelf"><div class="shelf-top"><h2>On Plex</h2></div><div class="why"><p>${esc(watch.note.text)}</p>${fixButton("")}</div></section>`;
+    html = plex + shelf("Your watchlist", watch.picks) + shelf("Recommended", watch.rec);
   }
   setBody("watch", html);
 }
@@ -665,21 +671,30 @@ ACT.testConn = async (el) => {
 };
 async function saveConnection() {
   const name = CONNECTIONS[setup.editing][0], body = typed();
+  let before, syncing;
   try {
+    before = (await api("sync")).finished_at;
     const r = await api("settings", "PUT", body);
     if (!r.ok) throw new Error("Couldn’t save that.");
+    syncing = r.syncing;
   } catch (e) { $("#note").textContent = e.message; $("#note").classList.add("bad"); return; }
   await closeLayer();
-  snack(`Saved ${name}`);
   setup.conn = null;
   loadSettings();
+  if (syncing) followSync(before, `Saved ${name}. Getting your films`);
+  else snack(`Saved ${name}`);
 }
 
 ACT.sync = async () => {
-  const done = snack("Syncing Plex and Letterboxd", { kind: "work" });
   try {
     const before = (await api("sync")).finished_at;
     await api("sync", "POST");
+    await followSync(before, "Syncing Plex and Letterboxd");
+  } catch (e) { problem(e, ACT.sync); }
+};
+async function followSync(before, text) {
+  const done = snack(text, { kind: "work" });
+  try {
     for (let i = 0; i < 200; i++) {
       await new Promise((r) => setTimeout(r, 2000));
       const s = await api("sync");
@@ -690,7 +705,7 @@ ACT.sync = async () => {
     }
     done();
   } catch (e) { problem(e, ACT.sync); }
-};
+}
 
 const setService = async (id, action) => {
   const name = SERVICES.find((s) => s[0] === id)[1], on = action === "start";

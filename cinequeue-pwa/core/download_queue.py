@@ -46,11 +46,17 @@ def get_queue():
 class DownloadQueue:
     _FILE = 'cinequeue_downloads.json'
 
+    _dir = None
+
+    @classmethod
+    def init(cls, data_dir):
+        cls._dir = data_dir
+
     @staticmethod
     def _path():
-        d = os.path.dirname(os.path.abspath(__file__))
-        # Store in the app directory, not in core/
-        return os.path.join(os.path.dirname(d), DownloadQueue._FILE)
+        # Next to core/ unless told where the app keeps its things.
+        d = DownloadQueue._dir or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return os.path.join(d, DownloadQueue._FILE)
 
     @staticmethod
     def load():

@@ -27,7 +27,9 @@ watchlists can be seeded from Letterboxd. Business logic lives in `core/`;
 
 ## Notes
 
-- Runtime state (queue/movie/friend JSON, cached posters) is git-ignored — it is
-  rebuilt from the backends, not source.
+- Settings, films, swipes and posters live in `~/.cinequeue`, not in this folder,
+  so any copy or branch of the repo uses them. The first `./deploy.sh` brings them
+  over from wherever the running copy kept them. To use another folder, set
+  `CINEQUEUE_DATA_DIR` when deploying.
 - Letterboxd scraping is limited: the public watchlist and RSS are fetchable;
   other profile pages are not. Joins key on slug, not title.

@@ -1,4 +1,5 @@
-version: "3.9"
+# Start it with ./deploy.sh, which keeps .env and the data outside this folder.
+name: bookworm
 
 services:
   bookworm-api:

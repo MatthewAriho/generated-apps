@@ -1,9 +1,8 @@
 """App settings persistence — JSON file backed."""
 
-import json
 import os
 
-from .store import write_json
+from .store import read_json, write_json
 
 
 class Settings:
@@ -24,13 +23,8 @@ class Settings:
 
     @classmethod
     def load(cls):
-        try:
-            f = cls._file()
-            if os.path.exists(f):
-                with open(f) as fp:
-                    cls._data = json.load(fp)
-        except Exception:
-            pass
+        # A damaged file is set aside, not overwritten with nothing at the next save.
+        cls._data = read_json(cls._file(), {})
         return cls._data
 
     @classmethod

@@ -67,17 +67,22 @@ def slog(level, source, message, detail=None):
         entry["detail"] = detail
     _log_buffer.appendleft(entry)
 
-DATA_DIR = os.path.dirname(os.path.abspath(__file__))
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# Settings, films and swipes live outside the code, so a new copy of it, or
+# another branch, starts where the last one stopped. deploy.sh sets this.
+DATA_DIR = os.environ.get("CINEQUEUE_DATA_DIR") or APP_DIR
 
 
 def _init_state():
     """Load settings, caches, and download queue from disk."""
     global _plex_movies, _lb_movies, _lb_stats, _friends
+    os.makedirs(DATA_DIR, exist_ok=True)
     Settings.init(DATA_DIR)
     Settings.load()
     MovieCache.init(DATA_DIR)
     FriendsCache.init(DATA_DIR)
     PosterCache.init(DATA_DIR)
+    DownloadQueue.init(DATA_DIR)
     DownloadQueue.load()
     Decisions.init(DATA_DIR)
     _suggester.init(DATA_DIR)
@@ -95,6 +100,8 @@ def _init_state():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _init_state()
+    if (_plex_set_up() and not _plex_movies) or (Settings.get("lb_username") and not _lb_movies):
+        threading.Thread(target=_do_sync, daemon=True).start()  # set up, but nothing to show
     yield
 
 
@@ -103,7 +110,7 @@ _PREFIX = "/cinequeue"
 _app = FastAPI(title="CineQueue", version="1.0.0", lifespan=lifespan)
 
 # Static files will be served from /static/
-static_dir = os.path.join(DATA_DIR, "static")
+static_dir = os.path.join(APP_DIR, "static")
 os.makedirs(static_dir, exist_ok=True)
 _app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
@@ -173,7 +180,7 @@ class DownloadRequest(BaseModel):
 # ── Health ───────────────────────────────────────────────────────────────────
 @_app.get("/healthz")
 def healthz():
-    return {"status": "ok", "timestamp": datetime.now().isoformat()}
+    return {"status": "ok", "app": "cinequeue", "timestamp": datetime.now().isoformat()}
 
 
 @_app.get("/api/build")
@@ -187,7 +194,7 @@ def build():
     """
     stamp, detail = "unknown", None
     try:
-        path = os.path.join(DATA_DIR, "static", "app.js")
+        path = os.path.join(APP_DIR, "static", "app.js")
         mtime = os.path.getmtime(path)
         stamp = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M")
         detail = int(mtime)
@@ -231,13 +238,30 @@ def get_settings():
     return data
 
 
+def _typed(body):
+    """What was filled in, with addresses made whole: 192.168.1.10:32400 needs http://."""
+    out = {}
+    for k, v in body.model_dump().items():
+        # "***" is the mask from GET; storing it would destroy the real value.
+        if v is None or v == "***":
+            continue
+        if k.endswith("_url") and v.strip() and "://" not in v:
+            v = f"http://{v.strip()}"
+        out[k] = v
+    return out
+
+
 @_app.put("/api/settings")
-def update_settings(body: SettingsUpdate):
+def update_settings(body: SettingsUpdate, background_tasks: BackgroundTasks):
     """Update settings. Only non-None fields are written."""
-    # "***" is the mask from GET; storing it would destroy the real value.
-    updates = {k: v for k, v in body.model_dump().items() if v is not None and v != "***"}
+    updates = _typed(body)
+    # New details for either source are no use until its films are fetched.
+    changed = any(Settings.get(k) != updates[k] for k in ("plex_url", "plex_token", "lb_username") if k in updates)
     ok = Settings.save(updates)
-    return {"ok": ok}
+    syncing = ok and changed and bool(_plex_set_up() or Settings.get("lb_username"))
+    if syncing:
+        background_tasks.add_task(_do_sync)
+    return {"ok": ok, "syncing": syncing}
 
 
 @_app.get("/api/connections")
@@ -251,7 +275,7 @@ def test_connection(name: str, body: SettingsUpdate):
     """Try details before saving them. Blank secrets fall back to the saved ones."""
     if name not in connections.CHECKS:
         raise HTTPException(status_code=404, detail="Unknown connection")
-    typed = {k: v for k, v in body.model_dump().items() if v not in (None, "", "***")}
+    typed = {k: v for k, v in _typed(body).items() if v}
     return connections.check(name, {**Settings._data, **typed})
 
 
@@ -267,6 +291,26 @@ def get_movies():
         "total_lb": len(_lb_movies),
         "overlap": sum(1 for m in _plex_movies if m.get('on_lb')),
     }
+
+
+def _plex_set_up():
+    return bool(Settings.get("plex_url") and Settings.get("plex_token"))
+
+
+def _why_no_plex(hide_watched):
+    """Why the On Plex shelf is empty, and what would fix it. It used to just
+    not be there, which looked the same whether Plex was off or never set up."""
+    if any(not is_bad_movie(m) for m in _plex_movies):
+        return {"text": "You’ve seen every film on Plex.", "fix": "filter"} if hide_watched else None
+    if not _plex_set_up():
+        return {"text": "Plex isn’t connected.", "fix": "connect"}
+    if _sync_state["running"]:
+        return {"text": "Getting your films from Plex.", "fix": "wait"}
+    if _sync_state["plex_error"]:
+        return {"text": f"Couldn’t get your films from Plex. {_sync_state['plex_error']}", "fix": "connect"}
+    if not _sync_state["finished_at"]:
+        return {"text": "Your films haven’t been fetched from Plex yet.", "fix": "sync"}
+    return {"text": "Plex answered, but it has no film library this account can see.", "fix": "sync"}
 
 
 def _is_watched(m):
@@ -454,6 +498,7 @@ def get_watch_movies(
         "count": len(selected),
         "watched_in_library": sum(1 for m in pool if _is_watched(m)),
         "pool": len(pool),
+        "note": _why_no_plex(hide_watched) if source == "plex" and not selected else None,
     }
 
 
@@ -554,13 +599,16 @@ def get_watchlist():
 
 # ── Sync / Refresh ───────────────────────────────────────────────────────────
 _sync_lock = threading.Lock()
-_sync_state = {"running": False, "problems": [], "finished_at": None}
+_sync_state = {"running": False, "problems": [], "finished_at": None, "plex_error": ""}
+_sync_again = threading.Event()
 
 
 def _do_sync():
     """Background: fetch fresh data from Plex + Letterboxd, enrich, cache."""
     if not _sync_lock.acquire(blocking=False):
-        return                                      # one at a time
+        _sync_again.set()                           # one at a time, but don't lose new details
+        return
+    _sync_again.clear()
     problems = []
     try:
         _sync_state.update(running=True, problems=[])
@@ -572,6 +620,8 @@ def _do_sync():
         _sync_state.update(running=False, problems=problems,
                            finished_at=datetime.now().isoformat(timespec="seconds"))
         _sync_lock.release()
+    if _sync_again.is_set():
+        return _do_sync()
     if Settings.get("tmdb_key"):
         _refresh_suggestions()
 
@@ -593,9 +643,11 @@ def _run_sync(problems):
         try:
             fresh = PlexClient(plex_url, plex_token).fetch_movies()
             _plex_movies, new_plex = MovieCache.merge(_plex_movies, fresh)
+            _sync_state["plex_error"] = ""
             slog("info", "sync", f"Plex: {len(fresh)} fetched, {len(new_plex)} new")
         except Exception as e:
-            problems.append("Couldn’t reach Plex.")
+            _sync_state["plex_error"] = connections.explain("plex", e)
+            problems.append(f"Couldn’t get your films from Plex. {_sync_state['plex_error']}")
             slog("error", "sync", f"Plex fetch failed: {e}", detail=traceback.format_exc())
 
     if lb_user:
@@ -1065,7 +1117,7 @@ def get_poster(url: str):
 # ── PWA files ────────────────────────────────────────────────────────────────
 @_app.get("/manifest.json")
 def manifest():
-    path = os.path.join(DATA_DIR, "manifest.json")
+    path = os.path.join(APP_DIR, "manifest.json")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="manifest.json not found")
     return FileResponse(path, media_type="application/manifest+json")
@@ -1073,7 +1125,7 @@ def manifest():
 
 @_app.get("/sw.js")
 def service_worker():
-    path = os.path.join(DATA_DIR, "sw.js")
+    path = os.path.join(APP_DIR, "sw.js")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="sw.js not found")
     return FileResponse(path, media_type="application/javascript",

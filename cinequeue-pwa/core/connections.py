@@ -57,7 +57,7 @@ CHECKS = {"plex": _plex, "letterboxd": _letterboxd, "radarr": _radarr,
 WEBSITES = {"letterboxd": "Letterboxd", "tmdb": "TMDB"}
 
 
-def _explain(name, e):
+def explain(name, e):
     if name in WEBSITES and not isinstance(e, TMDBError):
         if isinstance(e, urllib.error.HTTPError) and e.code == 404:
             return "No one on Letterboxd has this username."
@@ -86,7 +86,7 @@ def check(name, settings):
     try:
         CHECKS[name](settings)
     except Exception as e:  # noqa: BLE001 — any failure is the answer to the question
-        return {"state": "error", "message": _explain(name, e)}
+        return {"state": "error", "message": explain(name, e)}
     return {"state": "ok", "message": "Connected"}
 
 

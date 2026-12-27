@@ -108,3 +108,7 @@
 .log.error b { color: var(--accent); }
 .log b { font-weight: 500; }
 .logs-pick { padding: 0 20px 8px; }
+
+/* In place of a shelf with nothing on it */
+.why { margin: 0 20px; padding: 14px 16px; border-radius: 14px; background: var(--surface); }
+.why .btn { width: 100%; margin-top: 12px; background: var(--line); }

@@ -1,6 +1,7 @@
 """Tally PWA — FastAPI backend."""
 from __future__ import annotations
 
+import os
 import math
 import re
 import threading
@@ -127,7 +128,8 @@ async def service_worker():
 # ------------------------------------------------------------------ health
 @_app.get("/api/health")
 async def health():
-    return {"status": "ok", "app": "tally"}
+    # The build tells deploy.sh that the copy it just started is the one answering.
+    return {"status": "ok", "app": "tally", "build": os.environ.get("TALLY_BUILD", "")}
 
 
 # ------------------------------------------------------------------ dashboard

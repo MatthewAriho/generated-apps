@@ -29,6 +29,12 @@ Bookworm runs on **bridge networking**, unlike the other apps — `100.x`/
 `localhost` addresses silently fail inside its containers; use the bridge
 gateway/service names instead.
 
+## Settings and data
+
+`./deploy.sh` keeps both outside this folder, so any copy or branch of the repo
+uses them: settings in `~/.bookworm/settings.env` (`.env` here is a link to it) and
+the library where `DATA_PATH` in that file says. The first run moves them there.
+
 ## Tests
 
 ```bash

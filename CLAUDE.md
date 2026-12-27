@@ -71,9 +71,23 @@ has it, it's the SW cache.
 - Must include frontend build step before `docker compose up --build`.
 - Health check hits container directly: `/api/health`, NOT `/<app>/api/health`.
 
+## Settings and Data Live Outside the Repo
+
+A new clone or another branch must start with everything the last one had.
+
+- Each app keeps its settings and data in `~/.<app>` (`~/.tally`, `~/.cinequeue`,
+  `~/.bookworm`), never in the code folder. The code finds it through
+  `<APP>_DATA_DIR` or `.env`, and `deploy.sh` sets that.
+- `deploy.sh` never overwrites what's there. It brings old in-repo settings over once.
+- To move to another machine, copy those folders (and Bookworm's `DATA_PATH`).
+- `deploy.sh` must stop the running copy *whichever folder it came from*, and check
+  that the copy answering `/api/health` is the one it just started. Tally's looked
+  for `--port=8310` while starting `--port 8310`, so redeploys silently kept the old one.
+- `tests/test_deploys.py` runs all three scripts from one folder and then another.
+
 ## Testing
 
-- Tests live in `/workspace/tests/`.
+- Each app has `tests/`; `tests/` at the top covers deploying.
 - Run `python3 -m pytest tests/ -v` after any routing/config/deploy changes.
 - Add regression tests for every debugged issue.
 

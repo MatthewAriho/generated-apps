@@ -1,22 +1,80 @@
 #!/bin/bash
 set -e
-PORT=3080
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "=== Bookworm Deploy ==="
 
-# Create bind-mount host directories up front. Docker on Synology does NOT
-# auto-create a missing bind-mount source; it aborts the whole `up` with
-# "Bind mount failed: '<path>' does not exist". This bit us when the readarr
-# volume was replaced by data/bookshelf/config.
-echo "[0/4] Ensuring data directories exist..."
-DATA_DIR="${DATA_PATH:-$APP_DIR/data}"
-case "$DATA_DIR" in ./*) DATA_DIR="$APP_DIR/${DATA_DIR#./}";; esac
-for d in bookshelf/config books covers db; do
-  mkdir -p "$DATA_DIR/$d"
-done
-mkdir -p "${BACKUP_PATH:-$APP_DIR/backups}"
-# linuxserver-style images run as PUID:PGID and need to own their config dir.
-sudo chown -R "${PUID:-1000}:${PGID:-1000}" "$DATA_DIR/bookshelf" 2>/dev/null || true
+cd "$APP_DIR"
+
+# ── Settings and data live outside the code ─────────────────────────────────
+# .env here is a link to settings.env in your home folder, and the library is
+# kept outside the repo, so another copy or branch carries on where this one
+# stopped. The first run moves them there.
+PERSON_HOME="$HOME"
+if [ -n "${SUDO_USER:-}" ]; then PERSON_HOME="$(eval echo "~$SUDO_USER")"; fi
+KEEP="${BOOKWORM_HOME:-$PERSON_HOME/.bookworm}"
+SETTINGS="$KEEP/settings.env"
+mkdir -p "$KEEP"
+chmod 700 "$KEEP" 2>/dev/null || true
+
+setting() { sed -n "s/^$1=//p" "$SETTINGS" | tail -1 | tr -d '\r' | sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']$//"; }
+set_setting() {
+  { grep -v "^$1=" "$SETTINGS" || true; echo "$1=$2"; } > "$SETTINGS.new"
+  cat "$SETTINGS.new" > "$SETTINGS"; rm "$SETTINGS.new"
+}
+
+# The copy that's running now, which may be another folder than this one.
+FROM="$(sudo docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' bookworm-api 2>/dev/null || true)"
+if [ -z "$FROM" ] || [ ! -d "$FROM" ]; then FROM="$APP_DIR"; fi
+
+if [ ! -e "$SETTINGS" ]; then
+  if [ ! -e "$FROM/.env" ] && [ -e .env ]; then FROM="$APP_DIR"; fi
+  if [ -e "$FROM/.env" ]; then
+    echo "   Bringing settings over from $FROM"
+    sudo cat "$FROM/.env" > "$SETTINGS"
+  else
+    echo "   Starting with the sample settings. Edit $SETTINGS and deploy again."
+    cp .env.example "$SETTINGS"
+    set_setting SECRET_KEY "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  fi
+fi
+chmod 600 "$SETTINGS" 2>/dev/null || true
+if [ -e .env ] && [ ! -L .env ] && ! cmp -s .env "$SETTINGS"; then
+  mv .env unused.env
+  echo "   This folder had other settings. They're in unused.env; the ones in use are in $SETTINGS"
+fi
+ln -sfn "$SETTINGS" .env
+PORT="$(setting PORT)"; PORT="${PORT:-3080}"
+if [ "$(setting SECRET_KEY)" = "change-me-in-production" ]; then
+  echo "   WARNING: SECRET_KEY in $SETTINGS is still the public sample, so anyone could sign in as you."
+  echo "            Change it to something long and random. You'll need to sign in again once."
+fi
+
+# Moves a folder out of the code, if it's in there, and notes where it went.
+move_out() {
+  local VAR="$1" NAME="$2" NOW
+  NOW="$(setting "$VAR")"
+  case "${NOW:-./$NAME}" in
+    /*) NOW="$NOW" ;;
+    *)  NOW="${NOW:-./$NAME}"; NOW="$FROM/${NOW#./}" ;;
+  esac
+  case "$NOW/" in
+    "$FROM"/*|"$APP_DIR"/*) ;;
+    *) set_setting "$VAR" "$NOW"; return ;;       # already has a place of its own
+  esac
+  local TO
+  if [ ! -e "$NOW" ]; then set_setting "$VAR" "$KEEP/$NAME"; return; fi
+  # Only where it's a rename, not a copy: a library can be huge.
+  for TO in "$KEEP/$NAME" "$(dirname "$(dirname "$FROM")")/bookworm-$NAME"; do
+    if [ ! -e "$TO" ] && [ "$(stat -c %d "$NOW")" = "$(stat -c %d "$(dirname "$TO")")" ] && sudo mv "$NOW" "$TO"; then
+      echo "   Moved $NOW to $TO"
+      set_setting "$VAR" "$TO"
+      return
+    fi
+  done
+  echo "   WARNING: $NOW is still inside the code folder. Don't delete that folder."
+  set_setting "$VAR" "$NOW"
+}
+
 
 echo "[1/4] Building frontend..."
 cd "$APP_DIR/frontend"
@@ -46,6 +104,27 @@ cd "$APP_DIR"
 # It keeps running and holds the host port, so the replacement fails to bind
 # with "port is already allocated".
 sudo docker compose down --remove-orphans 2>/dev/null || true
+# A copy started from a folder with another name isn't covered by that.
+sudo docker rm -f bookworm-api bookworm-web bookshelf rreading-glasses rreading-glasses-db >/dev/null 2>&1 || true
+
+# Now that nothing has the database open.
+move_out DATA_PATH data
+move_out BACKUP_PATH backups
+if [ -n "$(setting DOWNLOADS_PATH)" ]; then move_out DOWNLOADS_PATH downloads; fi
+
+# Create bind-mount host directories up front. Docker on Synology does NOT
+# auto-create a missing bind-mount source; it aborts the whole `up` with
+# "Bind mount failed: '<path>' does not exist".
+DATA_DIR="$(setting DATA_PATH)"
+for d in bookshelf/config books covers db; do
+  mkdir -p "$DATA_DIR/$d" 2>/dev/null || sudo mkdir -p "$DATA_DIR/$d"
+done
+for d in "$(setting BACKUP_PATH)" "$(setting DOWNLOADS_PATH)"; do
+  if [ -n "$d" ]; then mkdir -p "$d" 2>/dev/null || sudo mkdir -p "$d"; fi
+done
+# linuxserver-style images run as PUID:PGID and need to own their config dir.
+PUID="$(setting PUID)"; PGID="$(setting PGID)"
+sudo chown -R "${PUID:-1000}:${PGID:-1000}" "$DATA_DIR/bookshelf" 2>/dev/null || true
 
 echo "[3/4] Building and starting containers..."
 sudo docker compose up -d --build --remove-orphans

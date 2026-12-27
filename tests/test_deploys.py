@@ -1,0 +1,180 @@
+"""Settings and data outlive the copy of the code that made them.
+
+CineQueue and Bookworm used to keep theirs inside the repo, so a fresh clone
+started empty. These run the real deploy.sh files with stand-ins for docker,
+sudo, npm and the rest, from an "old" folder and then a "new" one.
+"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SKIP = shutil.ignore_patterns("node_modules", "dist", "__pycache__", ".env", "*.env", "data", "backups", "*.json", ".pytest_cache")
+
+FAKES = {
+    "sudo": 'exec "$@"',
+    "npm": "exit 0",
+    "tailscale": 'if [ "$1" = status ]; then echo \'{"Self": {"DNSName": "nas.example."}}\'; fi',
+    # Knows of one running copy: the folder named in $RUNNING.
+    "docker": '''echo "$*" >> "$CALLS"
+case "$*" in
+  *"ps -aq"*) [ -n "$RUNNING" ] && echo abc ;;
+  *working_dir*|*Mounts*) echo "$RUNNING" ;;
+esac
+exit 0''',
+}
+
+
+@pytest.fixture
+def nas(tmp_path):
+    class Nas:
+        home = tmp_path / "home"
+        calls = tmp_path / "calls"
+
+        def __init__(self):
+            self.home.mkdir()
+            bin_ = tmp_path / "bin"
+            bin_.mkdir()
+            for name, body in FAKES.items():
+                self.fake(name, body)
+
+        def fake(self, name, body):
+            f = tmp_path / "bin" / name
+            f.write_text(f"#!/bin/bash\n{body}\n")
+            f.chmod(0o755)
+
+        def copy(self, app, folder):
+            to = tmp_path / folder / "repo" / app
+            shutil.copytree(REPO / app, to, ignore=SKIP)
+            return to
+
+        def deploy(self, where, running="", healthy=None, ok=True):
+            if healthy:
+                self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "SUDO"))}
+            env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
+                       PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
+            r = subprocess.run(["bash", "deploy.sh"], cwd=where, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+            assert (r.returncode == 0) == ok, r.stdout
+            return r.stdout
+    return Nas()
+
+
+# ── CineQueue ────────────────────────────────────────────────────────────────
+CQ = {"status": "ok", "app": "cinequeue"}
+
+
+def test_cinequeue_new_copy_takes_over_the_running_ones_settings(nas):
+    old, new = nas.copy("cinequeue-pwa", "old"), nas.copy("cinequeue-pwa", "new")
+    (old / "cinequeue.json").write_text('{"plex_url": "http://plex"}')
+    (old / "cinequeue_movies.json").write_text('{"plex": []}')
+    nas.deploy(new, running=old, healthy=CQ)
+    kept = nas.home / ".cinequeue"
+    assert json.loads((kept / "cinequeue.json").read_text())["plex_url"] == "http://plex"
+    assert (kept / "cinequeue_movies.json").exists()
+    assert f"CINEQUEUE_DATA_DIR={kept}" in (new / ".env").read_text()
+
+    # Changed since, then deployed from yet another copy: never put back.
+    (kept / "cinequeue.json").write_text('{"plex_url": "http://newer"}')
+    nas.deploy(nas.copy("cinequeue-pwa", "third"), running=old, healthy=CQ)
+    assert "newer" in (kept / "cinequeue.json").read_text()
+
+
+def test_cinequeue_refuses_another_apps_answer(nas):
+    nas.fake("sleep", "exit 0")
+    nas.deploy(nas.copy("cinequeue-pwa", "one"), healthy={"status": "ok", "app": "tally"}, ok=False)
+
+
+# ── Bookworm ─────────────────────────────────────────────────────────────────
+BW = {"status": "ok", "app": "bookworm"}
+
+
+def settings(nas):
+    lines = (nas.home / ".bookworm/settings.env").read_text().splitlines()
+    return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+
+
+def test_bookworm_new_copy_takes_over_settings_and_library(nas):
+    old, new = nas.copy("bookworm", "old"), nas.copy("bookworm", "new")
+    (old / ".env").write_text("SECRET_KEY=mine\nDATA_PATH=./data\nPROWLARR_API_KEY=abc=\nDOWNLOADS_PATH=/volume1/torrents\nPUID=1026")
+    (old / "data/db").mkdir(parents=True)
+    (old / "data/db/main.db").write_text("the library")
+    nas.fake("mkdir", 'case "$*" in */volume1/*) exit 0;; esac; exec /bin/mkdir "$@"')
+    nas.deploy(new, running=old, healthy=BW)
+    s = settings(nas)
+    assert (s["SECRET_KEY"], s["PROWLARR_API_KEY"], s["DOWNLOADS_PATH"], s["PUID"]) == ("mine", "abc=", "/volume1/torrents", "1026")
+    assert Path(s["DATA_PATH"], "db/main.db").read_text() == "the library"
+    assert not s["DATA_PATH"].startswith((str(old), str(new)))
+    assert (new / ".env").resolve() == nas.home / ".bookworm/settings.env"
+
+    # The old folder can go now, and a third copy still has everything.
+    shutil.rmtree(old)
+    nas.deploy(nas.copy("bookworm", "third"), running=new, healthy=BW)
+    assert settings(nas) == s and Path(s["DATA_PATH"], "db/main.db").exists()
+
+
+def test_bookworm_leaves_a_library_that_has_its_own_place(nas, tmp_path):
+    app, library = nas.copy("bookworm", "one"), tmp_path / "library"
+    (library / "db").mkdir(parents=True)
+    (app / ".env").write_text(f"SECRET_KEY=mine\nDATA_PATH={library}\n")
+    nas.deploy(app, healthy=BW)
+    assert settings(nas)["DATA_PATH"] == str(library) and (library / "db").exists()
+
+
+def test_bookworm_other_settings_are_set_aside_not_lost(nas):
+    nas.deploy(nas.copy("bookworm", "one"), healthy=BW)
+    before = settings(nas)
+    assert len(before["SECRET_KEY"]) == 64
+    two = nas.copy("bookworm", "two")
+    (two / ".env").write_text("SECRET_KEY=other\n")
+    nas.deploy(two, healthy=BW)
+    assert settings(nas) == before and (two / "unused.env").read_text() == "SECRET_KEY=other\n"
+
+
+# ── Tally ────────────────────────────────────────────────────────────────────
+def test_tally_new_copy_replaces_the_running_one(nas):
+    """The script looked for "--port=8310" but started "--port 8310": the old copy
+    kept the port and answered for the new one, and the deploy said it was live."""
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", 8310)) == 0:
+            pytest.skip("Tally is running here")
+    pytest.importorskip("fastapi")
+    for tool in ("pgrep", "curl"):
+        if not shutil.which(tool):
+            pytest.skip(f"no {tool}")
+
+    def folder():
+        pid = subprocess.run(["pgrep", "-f", "uvicorn main:app.*--port 8310"], stdout=subprocess.PIPE).stdout.split()
+        assert len(pid) == 1
+        return Path(os.readlink(f"/proc/{int(pid[0])}/cwd")), int(pid[0])
+
+    nas.fake("pip", "exit 0")
+    old, new = nas.copy("tally-pwa", "old"), nas.copy("tally-pwa", "new")
+    pid = None
+    try:
+        nas.deploy(old)
+        assert folder()[0] == old
+        db = nas.home / ".tally/tally.db"
+        urllib.request.urlopen("http://127.0.0.1:8310/api/dashboard").read()  # makes the database
+        made = db.stat().st_ino
+        nas.deploy(new)
+        where, pid = folder()
+        assert where == new and db.stat().st_ino == made
+    finally:
+        if pid is None:
+            try:
+                pid = folder()[1]
+            except AssertionError:
+                pass
+        if pid:
+            os.kill(pid, 15)
+            time.sleep(0.5)
