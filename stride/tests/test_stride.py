@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main  # noqa: E402
-from core import csv_import, runs, sessions, strava, track  # noqa: E402
+from core import csv_import, plan, runs, sessions, strava, track  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -267,3 +267,80 @@ def test_page_names_its_code_by_contents(web, monkeypatch):
 def test_family_js_is_tallys():
     here = Path(main.__file__).parent
     assert (here / "static/family.js").read_text() == (here.parent / "tally-pwa/static/family.js").read_text()
+
+
+# ── the plan ──
+TABLE = """My plan, with some words first. Week by week it gets longer.
+Day\tWeeks 1–2 (Jan)\tWeeks 3–3 (Jan)
+Mon\tGym: squat + core\tGym: squat
+Tue\tEasy run + Gym: Pull\tRun workout + Gym: Pull
+Sun\tOff (mobility 10 min)\tOff
+Wk\tWeek of\tSquat
+1\tJan 4\t3×5 @ RPE 5
+Then the runs:
+Wk\tWeek of\tTue\tThu\tSat (long)
+1\tJan 4\t20' run/walk 1/2\t—\t35' (5/1 if needed)
+2\tJan 11\t10' easy, 6×1' hard / 2' easy, 10' easy\t30'\t9–10 km, last 5 km @ half pace
+3\tJan 18\t5×1 km @ 5:30 / 2' jog\t20' + strides\tSat 15' shakeout. Sun: Sun Run 10K
+After that, rest.
+"""
+
+
+def test_reads_a_plan_out_of_a_longer_document():
+    p = plan.read(TABLE, today=date(2026, 12, 27))
+    assert p["start"] == "2027-01-04"
+    assert [[(plan.DAYS[i["day"]], plan.words(i)[0]) for i in w] for w in p["weeks"]] == [
+        [("Mon", "Squat, core"), ("Tue", "Run and walk 20 min"), ("Tue", "Pull"), ("Sat", "Long run 35 min")],
+        [("Mon", "Squat, core"), ("Tue", "6 × 1 min fast"), ("Tue", "Pull"), ("Thu", "Easy run 30 min"), ("Sat", "Long run 9–10 km")],
+        [("Mon", "Squat"), ("Tue", "5 × 1 km @ 5:30 / 2 min jog"), ("Tue", "Pull"), ("Thu", "Easy run 20 min"), ("Sat", "15 min shakeout"), ("Sun", "Sun Run 10K")]]
+    assert [i["text"] for i in p["weeks"][2] if i["race"]] == ["Sun Run 10K"]
+
+
+def test_a_table_copied_with_every_cell_on_its_own_line():
+    assert plan.read(TABLE.replace("\t", "\n"), today=date(2026, 12, 27)) == plan.read(TABLE, today=date(2026, 12, 27))
+
+
+def test_a_plan_as_lines_and_with_no_dates():
+    p = plan.read("Week 1\nTue: 30 min easy\nSaturday - long 8 km\nWeek 2:\nTue: rest\nThu: 5 km")
+    assert p["start"] is None and [len(w) for w in p["weeks"]] == [2, 1]
+    assert plan.read("Week 1\nTue: 5 km", start=date(2027, 1, 6))["start"] == "2027-01-04"
+    for bad in ("hello", "Week 1", "a\tb\n1\t2"):
+        with pytest.raises(ValueError):
+            plan.read(bad)
+
+
+def test_about_how_far():
+    far = [plan.distance(t, 360) for t in ("30'", "9–10 km, last 5 km @ half pace", "5×1 km @ 5:30 / 2' jog", "60' (~9 km)", "Sun Run 10K", "City half", "4×2 km @ 10K pace")]
+    assert far == [5, 9.5, 5, 10, 10, 21.1, 8]
+
+
+def test_ticks_come_from_runs_and_yours_wins():
+    p = plan.read(TABLE, today=date(2026, 12, 27))
+    done = [run("2027-01-05"), run("2027-01-10")]  # the Tuesday, and Saturday's a day late
+    items = plan.ticked(p, {}, done)[:4]
+    assert [i["done"] for i in items] == [False, True, False, True]
+    assert plan.ticked(p, {items[1]["key"]: False, items[0]["key"]: True}, done)[0]["done"] is True
+    assert plan.ticked(p, {items[1]["key"]: False}, done)[1]["done"] is False
+    v = plan.view(p, {}, done, today=date(2027, 1, 10))
+    assert (v["title"], v["sub"], v["dates"], v["at"]) == ("Week 1 of 3", "Sun Run 10K in 2 weeks", "4 to 10 January", 0.5)
+    assert v["days"][1]["items"][0]["sub"] == "5.0 km, ticked from Strava"
+    assert plan.view(p, {}, [], today=date(2026, 12, 27))["sub"] == "Starts in 8 days"
+    assert plan.view(p, {}, [], today=date(2027, 2, 27))["title"] == "Plan finished"
+    assert plan.progress(p, {}, done, today=date(2027, 1, 10))["done"] == 2
+
+
+def test_the_plan_in_the_app(web):
+    assert web.get("/api/plan").json() == {"none": True}
+    assert web.post("/api/plan/check", json={"text": TABLE}).json()["runs"] == 9
+    assert web.post("/api/plan", json={"text": "Week 1\nTue: 5 km"}).status_code == 400  # no start
+    web.post("/api/plan", json={"text": TABLE + "\n", "start": None})
+    item = web.get("/api/plan?week=1").json()["days"][1]["items"][0]
+    assert item["timer"] and not item["done"]
+    sid = web.post("/api/plan/timer", json={"key": item["key"]}).json()["id"]
+    assert web.post("/api/plan/timer", json={"key": item["key"]}).json()["id"] == sid  # not a new one each time
+    assert web.get(f"/api/sessions/{sid}/go").json()["seconds"] == 38 * 60
+    web.post("/api/plan/tick", json={"key": item["key"], "done": True})
+    web.post("/api/plan", json={"text": TABLE})  # ticks survive putting the plan in again
+    assert web.get("/api/plan?week=1").json()["days"][1]["items"][0]["done"]
+    assert web.post("/api/plan/tick", json={"key": "nope", "done": True}).status_code == 400
+    assert web.get("/api/progress").json()["plan"]

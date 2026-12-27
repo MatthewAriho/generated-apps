@@ -6,15 +6,16 @@ import hashlib
 import os
 import re
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import csv_import, runs, sessions, strava, track
+from core import csv_import, plan, runs, sessions, strava, track
 from core.store import Store
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -218,7 +219,9 @@ def delete_run(rid: str):
 
 @_app.get("/api/progress")
 def get_progress():
-    return {**runs.progress(store().runs()), "any": bool(store().runs()), "strava": strava.connected(store())}
+    mine, p = store().runs(), store().get("plan")
+    return {**runs.progress(mine), "any": bool(mine), "strava": strava.connected(store()),
+            "plan": plan.progress(p, store().get("ticks", {}), mine) if p else None}
 
 
 @_app.post("/api/import")
@@ -234,6 +237,67 @@ async def import_file(request: Request):
         raise HTTPException(400, str(e))
     have = [r for r in store().runs() if r["source"] == "strava"]
     return {"added": store().save_runs([r for r in found if not any(strava.same(r, h) for h in have)]), "found": len(found)}
+
+
+# ── the plan ──
+def _read_plan(body) -> dict:
+    text, start = body.get("text"), body.get("start")
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, "Paste your plan first.")
+    try:
+        return plan.read(text[:200000], date.fromisoformat(start) if start else None)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(400, "That start date isn’t a date." if "isoformat" in str(e) else str(e))
+
+
+@_app.post("/api/plan/check")
+async def check_plan(request: Request):
+    return plan.summary(_read_plan(await _body(request)))
+
+
+@_app.post("/api/plan")
+async def save_plan(request: Request):
+    """Replaces the plan. What was ticked is kept by date, so a changed plan keeps it."""
+    p = _read_plan(await _body(request))
+    if not p["start"]:
+        raise HTTPException(400, "Choose the day it starts.")
+    store().put("plan", p)
+    return {"ok": True}
+
+
+def _plan() -> dict:
+    p = store().get("plan")
+    if not p:
+        raise HTTPException(404, "There’s no plan yet.")
+    return p
+
+
+@_app.get("/api/plan")
+def get_plan(week: Optional[int] = None):
+    p = store().get("plan")
+    return plan.view(p, store().get("ticks", {}), store().runs(), week) if p else {"none": True}
+
+
+@_app.post("/api/plan/tick")
+async def tick(request: Request):
+    body = await _body(request)
+    key, done = body.get("key"), body.get("done")
+    if not isinstance(done, bool) or key not in {i["key"] for i in plan.dated(_plan())}:
+        raise HTTPException(400, "That isn’t in your plan any more.")
+    store().put("ticks", {**store().get("ticks", {}), key: done})
+    return {"ok": True}
+
+
+@_app.post("/api/plan/timer")
+async def plan_timer(request: Request):
+    """The interval session for a planned run: the one you already have, or a new one."""
+    key = (await _body(request)).get("key")
+    item = next((i for i in plan.dated(_plan()) if i["key"] == key), None)
+    made = plan.timer(item["text"]) if item else None
+    if not made:
+        raise HTTPException(400, "That run doesn’t have a timer.")
+    have = next((s["id"] for s in store().sessions() if s["plan"] == made), None)
+    return {"id": have or store().save_session(made)}
 
 
 # ── Strava ──
