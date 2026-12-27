@@ -367,6 +367,23 @@ def test_works_with_and_without_the_prefix(web):
     assert web.get("/static/app.js").headers["cache-control"] == "no-cache"
 
 
+def test_page_never_runs_code_saved_from_an_older_version(web, tmp_path, monkeypatch):
+    """After an upgrade the phone ran its saved old app.js in the new page: blank."""
+    import re
+    import shutil
+    shutil.copytree(os.path.join(ROOT, "static"), str(tmp_path / "static"))
+    monkeypatch.setattr(main, "_STATIC", tmp_path / "static")
+
+    def files():
+        return re.findall(r'(?:src|href)="(/tally/static/[^"]+\.(?:js|css)[^"]*)"', web.get("/tally/").text)
+    before = files()
+    assert len(before) == 4 and all("?v=" in f and web.get(f).status_code == 200 for f in before)
+    with open(str(tmp_path / "static/app.js"), "a") as fh:
+        fh.write("// changed")
+    assert [a == b for a, b in zip(before, files())] == [True, True, True, False]
+    assert 'cache: "no-cache"' in open(os.path.join(ROOT, "static", "sw.js")).read()
+
+
 def test_service_worker_only_clears_its_own_caches():
     # All the apps share one address, so "every other cache" includes theirs.
     sw = open(os.path.join(ROOT, "static", "sw.js")).read()

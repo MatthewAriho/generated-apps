@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 import math
 import re
 import threading
@@ -10,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.database import Database, month_name, month_shift
@@ -105,7 +106,13 @@ _app.mount("/static", StaticFiles(directory=str(_STATIC)), name="static")
 
 @_app.get("/")
 async def index():
-    return FileResponse(str(_STATIC / "index.html"))
+    """The page, with each script and stylesheet named by its contents. A phone
+    that saved app.js from an older Tally went on running it inside the new page,
+    which left the screen blank; a changed file now has an address of its own."""
+    def stamp(m):
+        return f'{m[0]}?v={hashlib.sha256((_STATIC / m[1]).read_bytes()).hexdigest()[:12]}'
+    page = (_STATIC / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(re.sub(r"/tally/static/([\w-]+\.(?:js|css))", stamp, page))
 
 
 @_app.get("/manifest.json")

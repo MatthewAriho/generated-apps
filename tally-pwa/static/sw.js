@@ -16,9 +16,15 @@ self.addEventListener("install", (e) => {
 });
 
 self.addEventListener("activate", (e) => {
+  let upgrade = false;
   e.waitUntil(caches.keys()
-    .then((keys) => Promise.all(keys.filter((k) => k.startsWith(OURS) && k !== CACHE_NAME).map((k) => caches.delete(k))))
-    .then(() => self.clients.claim()));
+    .then((keys) => keys.filter((k) => k.startsWith(OURS) && k !== CACHE_NAME))
+    .then((old) => { upgrade = old.length > 0; return Promise.all(old.map((k) => caches.delete(k))); })
+    .then(() => self.clients.claim())
+    // A page saved from an older version doesn't know to reload itself. Not
+    // waited for: the reload can't be answered until this has finished.
+    .then(() => upgrade && self.clients.matchAll({ type: "window" }))
+    .then((pages) => { (pages || []).forEach((c) => c.navigate(c.url).catch(() => {})); }));
 });
 
 // "Update the app" in Settings posts this.
@@ -42,9 +48,11 @@ self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET" || url.pathname.startsWith(PREFIX + "/api/")) return;
 
   // Pages and our un-hashed JS/CSS: network first, so a deploy shows at once.
-  // The saved copy is only for when there is no connection.
+  // The saved copy is only for when there is no connection. "no-cache" asks the
+  // server even if the browser itself kept the file: it kept ones from before
+  // the server said not to, and showed the old app for days.
   if (e.request.mode === "navigate" || /\.(js|css)$/.test(url.pathname)) {
-    e.respondWith(fetch(e.request).then((r) => keep(e.request, r)).catch(async () =>
+    e.respondWith(fetch(e.request.url, { cache: "no-cache", redirect: "manual" }).then((r) => keep(e.request, r)).catch(async () =>
       (await caches.match(e.request)) || (e.request.mode === "navigate" && (await caches.match(PREFIX + "/")))
       || new Response("Offline", { status: 503, statusText: "Offline" })));
     return;

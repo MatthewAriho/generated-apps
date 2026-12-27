@@ -86,6 +86,14 @@ A new clone or another branch must start with everything the last one had.
   Find it by who holds the port (`tally-pwa/stop_running.py`), not with `pgrep`.
 - `tests/test_deploys.py` runs all three scripts from one folder and then another.
 
+## Upgrades on a Phone That Has the Old Version
+
+A phone can keep `app.js` from an older version and run it inside the new page
+(Tally went blank). Un-hashed scripts and stylesheets need an address that changes
+with their contents (`?v=` in Tally's `index()`), and the service worker fetches
+code with `cache: "no-cache"`. Test an upgrade in a browser profile that has
+already opened the old version, not only in a clean one.
+
 ## Testing
 
 - Each app has `tests/`; `tests/` at the top covers deploying.
