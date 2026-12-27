@@ -16,10 +16,15 @@ SITE = "https://www.strava.com"
 ANYWHERE = "http://localhost/stride"
 KINDS = ("Run", "TrailRun", "VirtualRun")
 PAGE = 200
+WAIT = 1800       # seconds to finish connecting
 LOOK_BACK = timedelta(days=21)   # looked at again each time, for runs renamed, fixed or deleted since
 
 
 class StravaError(Exception):
+    pass
+
+
+class Refused(StravaError):
     pass
 
 
@@ -31,7 +36,7 @@ def _call(path, token=None, form=None):
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (400, 401, 403) and (form or e.code != 400):
-            raise StravaError("Strava didn’t accept the connection. Connect it again in Settings.")
+            raise Refused("Strava didn’t accept the connection. Connect it again in Settings.")
         if e.code == 429:
             raise StravaError("Strava asked for a break. Try again in 15 minutes.")
         raise StravaError(f"Strava had a problem ({e.code}). Try again later.")
@@ -45,8 +50,10 @@ def connected(store) -> bool:
 
 def begin(store, client_id, client_secret, back) -> str:
     """The Strava page to send the person to. It returns them to `back`."""
-    state = secrets.token_urlsafe(24)
-    store.put("strava_waiting", {"id": client_id, "secret": client_secret, "state": state, "until": time.time() + 1800})
+    state, now = secrets.token_urlsafe(24), time.time()
+    before = [x for x in (store.get("strava_waiting") or {}).get("states", []) if x[1] > now]
+    # A phone can close Stride while Strava is open. Starting again mustn't spoil the first try.
+    store.put("strava_waiting", {"id": client_id, "secret": client_secret, "states": (before + [[state, now + WAIT]])[-10:]})
     return f"{SITE}/oauth/authorize?" + urllib.parse.urlencode({
         "client_id": client_id, "redirect_uri": back, "response_type": "code", "scope": "activity:read_all",
         "approval_prompt": "auto", "state": state})
@@ -83,11 +90,18 @@ def pasted(store, address):
 
 def finish(store, code, state):
     waiting = store.get("strava_waiting") or {}
-    if not code or not waiting or time.time() > waiting["until"] or not secrets.compare_digest(waiting["state"], state or ""):
-        raise StravaError("That connection didn’t finish. Try again.")
-    store.put("strava_waiting", None)
-    _keep(store, waiting, _call("/api/v3/oauth/token", form={
-        "client_id": waiting["id"], "client_secret": waiting["secret"], "code": code, "grant_type": "authorization_code"}))
+    until = next((u for known, u in waiting.get("states", []) if secrets.compare_digest(known.encode(), (state or "").encode())), None)
+    if not code or until is None:
+        raise StravaError("That address isn’t from the latest try. Open Strava again and copy the new one.")
+    if time.time() > until:
+        raise StravaError("That took too long. Open Strava again and copy the new address.")
+    try:
+        answer = _call("/api/v3/oauth/token", form={
+            "client_id": waiting["id"], "client_secret": waiting["secret"], "code": code, "grant_type": "authorization_code"})
+    except Refused:
+        raise StravaError("Strava didn’t accept that. An address works once, so open Strava again. If it keeps happening, copy the client secret again.")
+    _keep(store, waiting, answer)
+    store.put("strava_waiting", None)  # only once it worked, so a bad signal can be tried again
     store.put("strava_synced", None)
 
 

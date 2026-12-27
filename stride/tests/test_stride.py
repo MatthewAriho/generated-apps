@@ -229,6 +229,25 @@ def test_connecting_when_strava_refuses_the_domain(pretend, monkeypatch):
     assert pretend.web.get("/api/settings").json()["strava"] is True
 
 
+def test_starting_again_keeps_the_first_try(pretend, monkeypatch):
+    """The phone closed Stride while Strava was open. Opening the sheet again made the address from Strava useless."""
+    def begin(**codes):
+        go = pretend.web.post("/api/strava/connect", json={"page": "https://nas.example", "anywhere": True, **codes}).json()["go"]
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(go).query)["state"][0]
+    paste = lambda state: pretend.web.post("/api/strava/paste", json={"address": f"http://localhost/stride?state={state}&code=c"})  # noqa: E731
+    first = begin(client_id="123", client_secret="ab" * 20)
+    assert begin() != first
+    works = strava._call
+    for wrong in (strava.StravaError("Couldn’t reach Strava."), strava.Refused("No.")):
+        def fail(*a, **k):
+            raise wrong
+        monkeypatch.setattr(strava, "_call", fail)
+        assert paste(first).status_code == 400
+    monkeypatch.setattr(strava, "_call", works)
+    assert paste("é").status_code == 400
+    assert paste(first).status_code == 200 and pretend.web.get("/api/settings").json()["strava"]
+
+
 @pytest.mark.parametrize("code, said, starts", [(400, '{"errors":[{"field":"redirect_uri","code":"invalid"}]}', "Strava has a different"),
                                                 (400, '{"errors":[{"field":"client_id"}]}', "Strava doesn’t know"), (302, "", ""), (500, "redirect_uri", "")])
 def test_strava_is_asked_before_going_there(monkeypatch, code, said, starts):
