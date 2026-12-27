@@ -5,7 +5,7 @@
 const GYM = ["gym-past", "gym", "gym-day", "workout", "lift", "add-gym"];
 const _setView = setView;
 setView = function (html) {             // eslint-disable-line no-func-assign
-  document.documentElement.dataset.tone = GYM.includes(shown()) || (shown() === "progress" && progOf() === "gym") ? "gym" : "";
+  document.documentElement.dataset.tone = GYM.includes(shown()) || (shown() === "progress" && progOf() === "gym") || (shown() === "today" && todayTone() === "gym") ? "gym" : "";
   _setView(html);
 };
 const line = (name, sub, end, act, data) => `<button class="row line" data-act="${act}" ${data}><span class="name">${esc(name)}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</span>${end}</button>`;
@@ -406,7 +406,7 @@ ACT["gym-save"] = async (el) => {
     const r = await api("gym/save", "POST", { tab: gpaste.tab, start: $("#gym-start")?.value || null, fixes: gpaste.fixes, history: gpaste.history, plan: gpaste.plan });
     gymWeek = null; plan = null;
     await closeLayer();
-    if (!page && tab !== "gym") show("gym");
+    if (!page && !["gym", "today"].includes(tab)) show("gym");
     const got = r.added || r.updated;
     snack(facts(gpaste.plan && "Gym plan added", r.added && `${plural(r.added, "workout")} brought in`, r.updated && `${r.updated} updated`) || "You already have all of those",
       got && gpaste.old ? { ms: 9000, action: "Undo", onAction: async () => { try { await api("gym/unimport", "POST", {}); SCREENS[shown()].load(); } catch (e) { problem(e); } } } : {});

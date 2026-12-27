@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 
 from core import csv_import, gym, gymread, gymsheet, liftlog, lifts, parts, plan, runs, sessions, strava, track
+from core import today as today_page
 from core.store import Store
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -303,13 +304,10 @@ def get_plan(week: Optional[int] = None):
         return {"none": True}
     v, g = plan.view(p, store().get("ticks", {}), store().runs(), week), store().get("gym")
     for d in v["days"]:  # a gym day opens its workout
-        when = date.fromisoformat(d["date"])
-        i = next((i for i, x in enumerate(g["days"]) if x["day"] == when.weekday()), None) if g else None
+        found = today_page.workout_for(g, date.fromisoformat(d["date"]))
         for item in d["items"]:
-            if item["kind"] == "gym" and i is not None:
-                n = gym.week_now(g, when)
-                if g["weeks"] == 1 or 1 <= n <= g["weeks"]:
-                    item["workout"] = {"i": i, "week": n if g["weeks"] > 1 else 1}
+            if item["kind"] == "gym" and found:
+                item["workout"] = {"i": found[0], "week": found[1]}
     return v
 
 
@@ -333,6 +331,37 @@ async def plan_timer(request: Request):
         raise HTTPException(400, "That run doesn’t have a timer.")
     have = next((s["id"] for s in store().sessions() if s["plan"] == made), None)
     return {"id": have or store().save_session(made)}
+
+
+# ── today ──
+def _day(text, today) -> date:
+    try:
+        day = date.fromisoformat(text) if text else today
+    except (TypeError, ValueError):
+        raise HTTPException(400, "That date doesn’t look right.")
+    if abs((day - today).days) > 800:
+        raise HTTPException(400, "That’s too far away.")
+    return day
+
+
+@_app.get("/api/today")
+def get_today(day: str = ""):
+    s, today = store(), date.today()
+    return today_page.view(s.get("plan"), s.get("ticks", {}), s.runs(), s.get("gym"), s.workouts(), next(iter(s.workouts(finished=False)), None),
+                           s.get("feelings", {}), _day(day, today), today)
+
+
+@_app.post("/api/feel")
+async def save_feeling(request: Request):
+    """{"day": "2026-12-28", "feel": "tired"}, or null to take it back."""
+    body, today = await _body(request), date.today()
+    day, feel = _day(body.get("day"), today), body.get("feel")
+    if feel is not None and (not isinstance(feel, str) or feel not in today_page.FEELINGS) or day > today:
+        raise HTTPException(400, "That can’t be saved.")
+    was = store().get("feelings", {})
+    was.pop(day.isoformat(), None)
+    store().put("feelings", {**was, day.isoformat(): feel} if feel else was)
+    return {"ok": True}
 
 
 # ── gym ──

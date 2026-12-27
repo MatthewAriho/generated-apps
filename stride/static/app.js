@@ -4,6 +4,7 @@
 Object.assign(ICONS, {
   cal: '<rect x="4" y="5.500" width="16" height="14.500" rx="2"/><path d="M4 10h16M8.500 3.500v4M15.500 3.500v4"/>',
   bar: '<path d="M3 12h18M6.500 7v10M17.500 7v10M4 9.500v5M20 9.500v5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4l1.4-1.4M17 7l1.4-1.4"/>',
   timer: '<circle cx="12" cy="13.500" r="7.500"/><path d="M12 9.500v4l2.500 1.500M9.500 3h5M18 6.500l1.500 1.500"/>',
   run: '<circle cx="14.500" cy="4.800" r="1.900"/><path d="M6 10.500l4-2.500 4 1.500-2.500 5 3.500 2.500-1 4.500M11 15l-2 2.500H5M14 9.500l2 2.500h3"/>',
   trend: '<path d="M4 17l5-5 4 3 7-8M15 7h5v5"/>', minus: '<path d="M5 12h14"/>',
@@ -12,7 +13,7 @@ Object.assign(ICONS, {
   sync: '<path d="M19.500 12a7.500 7.500 0 01-13.300 4.800M4.500 12a7.500 7.500 0 0113.300-4.800M18 3.500v4h-4M6 20.500v-4h4"/>',
   lock: '<rect x="5.500" y="10.500" width="13" height="9.500" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 017 0v2.500"/>',
 });
-const TABS = [["plan", "Plan", "cal"], ["intervals", "Intervals", "timer"], ["runs", "Runs", "run"], ["gym", "Gym", "bar"], ["progress", "Progress", "trend"]];
+const TABS = [["today", "Today", "sun"], ["plan", "Plan", "cal"], ["runs", "Runs", "run"], ["gym", "Gym", "bar"], ["progress", "Progress", "trend"]];
 const band = (title, inner, { pushed = false, buttons = "" } = {}) => `<section class="head">${pushed
   ? header(title, buttons, { pushed }).replace('class="top pushed"', 'class="top pushed band"') : header(title, buttons)}${inner ? `<div class="in">${inner}</div>` : ""}</section>`;
 const chev = () => icon("chev", 18);
@@ -90,7 +91,7 @@ ACT["plan-read"] = async (el) => {
 ACT["plan-back"] = () => { paste.found = null; SCREENS["add-plan"].draw(); };
 ACT["plan-save"] = async (el) => {
   el.disabled = true;
-  try { await api("plan", "POST", { text: paste.text, start: $("#plan-start")?.value || null }); planWeek = null; await closeLayer(); if (tab !== "plan") show("plan"); snack("Plan added"); }
+  try { await api("plan", "POST", { text: paste.text, start: $("#plan-start")?.value || null }); planWeek = null; await closeLayer(); if (!["today", "plan"].includes(tab)) show("plan"); snack("Plan added"); }
   catch (e) { el.disabled = false; problem(e); }
 };
 ACT["plan-file"] = () => {
@@ -103,13 +104,13 @@ ACT["plan-file"] = () => {
 let saved = null;
 SCREENS.intervals = {
   draw() {
-    if (!saved) return setView(`${band("Intervals", "", { buttons: iconButton("plus", "New session", "new") })}<main class="body" id="body"></main>`);
+    if (!saved) return setView(`${band("Intervals", "", { pushed: true, buttons: iconButton("plus", "New session", "new") })}<main class="body" id="body"></main>`);
     const [first, ...rest] = saved, going = Timer.left();
     setView(`${band("Intervals", first ? `<p class="big">${esc(first.title)}</p><div style="height:14px"></div>
         <div class="lapbox">${lap(first.parts)}<div><strong style="font-size:30px;font-weight:800">${esc(first.length)}</strong><span class="soft" style="font-size:14px">${esc(first.hard)}</span></div></div>
         <p class="soft" style="margin:12px 0 14px;font-size:15px">${esc(first.about)}</p>
         <div class="btns" style="margin:0"><button class="btn white" data-act="start" data-id="${first.id}">Start</button><button class="btn clear" data-act="edit" data-id="${first.id}">Change</button></div>` : "",
-      { buttons: iconButton("plus", "New session", "new") })}
+      { pushed: true, buttons: iconButton("plus", "New session", "new") })}
       <main class="body" id="body">${going ? `<div class="nudge"><button class="do" data-act="carry-on">Carry on with ${esc(going.title)}</button>${iconButton("x", "Don’t carry on", "drop")}</div>` : ""}
       ${!first ? empty("No sessions yet", "Make one and it will tell you when to switch.", button("New session", "new"))
         : `<div class="pad">${rest.length ? `<h2>Your other sessions</h2><div class="rows">${rest.map((s) => `<button class="row line" data-act="edit" data-id="${s.id}"><span class="name">${esc(s.title)}<span class="sub">${esc(s.about)}</span></span><span class="val">${esc(s.length)}</span>${chev()}</button>`).join("")}</div>` : ""}
@@ -120,6 +121,7 @@ SCREENS.intervals = {
     catch (e) { if (!saved) setBody("intervals", failed(e, "again")); }
   },
 };
+ACT.intervals = () => pushPage("intervals");
 ACT.again = () => SCREENS[shown()].load();
 
 async function begin(id, at) {
@@ -129,7 +131,7 @@ async function begin(id, at) {
 }
 ACT.start = (el) => begin(+el.dataset.id);
 ACT["carry-on"] = () => { const g = Timer.left(); if (g) begin(g.id, g.at); };
-ACT.drop = () => { Timer.forget(); SCREENS.intervals.draw(); };
+ACT.drop = () => { Timer.forget(); SCREENS[shown()].draw(); };
 
 // ── Making or changing a session ────────────────────────────────────────────
 let choices = null, draft = null, asked = 0;
@@ -240,7 +242,7 @@ let list = null, syncing = false, sortBy = "new";
 const getRuns = `<div class="btns" style="flex-direction:column;width:100%;max-width:300px">${button("Connect Strava", "strava")}${button("Bring in a file", "import", "")}</div>`;
 SCREENS.runs = {
   draw() {
-    setView(`${band("Runs", "", { buttons: iconButton("sync", "Check Strava for new runs", "sync") })}<main class="body" id="body">${this.html()}</main>`);
+    setView(`${band("Runs", "", { buttons: iconButton("timer", "Interval timer", "intervals") + iconButton("sync", "Check Strava for new runs", "sync") })}<main class="body" id="body">${this.html()}</main>`);
   },
   html() {
     if (!list) return "";
@@ -262,7 +264,7 @@ async function sync(auto) {
   try {
     const r = await api(`strava/sync${auto ? "?auto=true" : ""}`, "POST");
     syncing = false;
-    if (r.asked && ["plan", "runs", "progress"].includes(shown())) SCREENS[shown()].load();
+    if (r.asked && ["today", "plan", "runs", "progress"].includes(shown())) SCREENS[shown()].load();
     if (!auto) snack(r.new ? `${plural(r.new, "new run")}` : "No new runs");
   } catch (e) {
     syncing = false; end?.();
@@ -304,6 +306,7 @@ SCREENS.run = {
   },
 };
 ACT.run = (el) => { one = list.months.flatMap((m) => m.runs).find((r) => r.id === el.dataset.id); by = ""; pushPage("run"); };
+ACT["open-run"] = (el) => { one = JSON.parse(el.dataset.run); by = ""; pushPage("run"); };
 ACT.by = (el) => { by = el.dataset.v; SCREENS.run.load(); };
 ACT["say-intervals"] = async (el) => {
   const on = el.dataset.on === "true";
@@ -449,7 +452,7 @@ pushPage = function (name) {            // eslint-disable-line no-func-assign
   if (name === "timer") { const top = _layers[_layers.length - 1], back = top.onClose; top.onClose = () => { Timer.leave(); back(); window.strideReload?.(); }; }
 };
 applyTheme();
-show("plan");
+show("today");
 const came = new URLSearchParams(location.search).get("strava");
 if (came) {
   history.replaceState(null, "", "/stride/");

@@ -190,3 +190,23 @@ body { font-variant-numeric: tabular-nums; }
 .split.wide > span:first-child { width: 118px; } .split.wide strong { width: 28px; } .split.wide .bar i { background: var(--accent); }
 /* Messages sit above a page's own buttons, not on them */
 .view:has(.foot, .rest) ~ #snack.low { bottom: calc(90px + env(safe-area-inset-bottom)); }
+
+/* Today */
+.strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: 0 -14px 14px; }
+.strip button { min-height: 66px; padding: 5px 0; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: space-between; font-size: 13px; line-height: 1.2; color: var(--on-band); }
+.strip strong { font-size: 18px; line-height: 1.2; font-weight: 600; color: #fff; }
+.strip .now strong { font-weight: 800; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.strip [aria-pressed=true] { background: #fff; color: #5b4238; } .strip [aria-pressed=true] :is(strong, .marks) { color: #241a16; }
+.marks { color: #fff; height: 9px; display: flex; gap: 3px; } .marks i { width: 9px; height: 9px; border: 2px solid currentColor; border-radius: 50%; } .marks .is-gym { border-radius: 2px; } .marks .full { background: currentColor; }
+.tasks .task + .task { border-top: 1px solid var(--line); } .open-it { text-align: left; min-height: 48px; } .open-it:disabled { opacity: 1; cursor: default; }
+.task .ok { width: 43px; color: var(--accent); display: grid; place-items: center; }
+.task .to { color: var(--muted); }
+.row .what { width: 32px; flex: none; color: var(--accent); }
+.feel { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; } .feel button { height: 48px; border-radius: 12px; background: var(--surface); font-size: 15px; font-weight: 600; }
+.feel [aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.box.load { margin-top: 0; padding: 14px 16px; } .load strong { font-size: 18px; } .load p { margin-top: 6px; } .load .tip { font-weight: 600; }
+.gauge { display: block; position: relative; height: 12px; margin-top: 10px; border-radius: 6px; background: var(--line); } .gauge i { display: block; height: 100%; min-width: 12px; border-radius: 6px; background: var(--accent); }
+.gauge b { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--ink); } .usual { display: block; text-align: center; line-height: 1.2; margin-top: 5px; }
+.weeks { width: 100%; border-collapse: collapse; table-layout: fixed; } .weeks th, .weeks td { height: 44px; padding: 0 4px; text-align: center; font-weight: 500; border-top: 1px solid var(--line); }
+.weeks thead td, .weeks thead th { border: 0; height: 34px; font-size: 14px; color: var(--muted); } .weeks tbody th { text-align: left; padding: 0; color: var(--muted); } .weeks .on { font-weight: 800; color: var(--ink); background: var(--surface); }
+.weeks thead .on { border-radius: 10px 10px 0 0; } .weeks tr:last-child .on { border-radius: 0 0 10px 10px; }

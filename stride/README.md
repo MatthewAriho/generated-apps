@@ -12,6 +12,10 @@ Your runs, workouts, sessions and Strava connection are in `~/.stride`.
 never asked for or kept, because the app's address is public. If Strava refuses the
 address, “Connect without the domain” goes through `localhost`, which it always takes.
 
+**Today** (`core/today.py`) puts the running plan, the gym plan and what was recorded together
+by date. Where both plans have gym days, the gym plan's own weekdays are used. "How much
+you've done" is minutes of training in the last seven days against the four weeks before.
+
 **The plan** is read from pasted text by `core/plan.py`: a table with a row for each
 week, or lines like "Week 1" and "Tue: 30 min easy". Runs tick themselves off when
 one is there that day or a day either side; your own ticks win.
