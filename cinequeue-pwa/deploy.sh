@@ -2,6 +2,14 @@
 # CineQueue PWA — deploy locally on the NAS
 set -e
 
+# With sudo in front, everything this makes belongs to root, and the next
+# git pull or pip stops with "Permission denied".
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+  echo "Run this without sudo: ./deploy.sh"
+  echo "It asks for your password itself when it needs to."
+  exit 1
+fi
+
 PORT=8100
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 

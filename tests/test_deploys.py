@@ -58,12 +58,14 @@ def nas(tmp_path):
             shutil.copytree(REPO / app, to, ignore=SKIP)
             return to
 
-        def deploy(self, where, running="", healthy=None, ok=True):
+        def deploy(self, where, running="", healthy=None, ok=True, **extra):
             if healthy:
                 self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "SUDO"))}
             env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
                        PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
+            env.update(extra)
+
             def code():
                 return {f: f.read_bytes() for f in Path(where).rglob("*")
                         if f.is_file() and not f.is_symlink() and f.suffix in (".js", ".ts", ".py", ".html", ".css", ".yml", ".sh")
@@ -223,3 +225,20 @@ def test_tally_knows_a_copy_in_docker():
     assert container_of(f"4:memory:/docker/{box}\n") == box
     assert container_of(f"0::/system.slice/docker-{box}.scope\n") == box
     assert container_of("0::/user.slice/session-1.scope\n") is None
+
+
+@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm"])
+def test_not_with_sudo(nas, app):
+    """Run with sudo, they left files that belong to root, and git pull failed."""
+    nas.fake("id", "echo 0")
+    said = nas.deploy(nas.copy(app, "one"), ok=False, SUDO_USER="someone")
+    assert "without sudo" in said and not nas.calls.exists() and not list(nas.home.iterdir())
+
+
+def test_tally_takes_back_a_venv_that_belongs_to_root(nas, tmp_path):
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    nas.fake("id", "echo 1026")
+    nas.fake("chown", 'echo "chown $*" >> "$CALLS"; exit 1')
+    nas.deploy(nas.copy("tally-pwa", "one"), ok=False, VIRTUAL_ENV=str(venv))
+    assert f"chown -R 1026:1026 {venv}" in nas.calls.read_text()

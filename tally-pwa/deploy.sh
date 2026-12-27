@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# With sudo in front, everything this makes belongs to root, and the next
+# git pull or pip stops with "Permission denied".
+if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+  echo "Run this without sudo: ./deploy.sh"
+  echo "It asks for your password itself when it needs to."
+  exit 1
+fi
+
 APP=tally
 # 8300 is ClearSpend's port (its Docker container holds it). Tally MUST NOT reuse
 # it: a pkill can't free a Docker-held port, so Tally would fail to bind, and the
@@ -31,6 +39,10 @@ mkdir -p "$DATA_DIR"
 # Ensure deps are present in whatever Python is active (this venv ran ClearSpend
 # via Docker, so it has no fastapi/uvicorn until now).
 echo "Ensuring dependencies..."
+if [ -n "${VIRTUAL_ENV:-}" ] && find "$VIRTUAL_ENV" ! -user "$(id -u)" 2>/dev/null | grep -q .; then
+  echo "   Taking back files in $VIRTUAL_ENV that belong to someone else"
+  sudo chown -R "$(id -u):$(id -g)" "$VIRTUAL_ENV"
+fi
 python3 -m pip install -q -r requirements.txt
 
 # Stop the running copy, whichever folder or container it was started from.

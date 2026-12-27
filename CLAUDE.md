@@ -78,6 +78,7 @@ A new clone or another branch must start with everything the last one had.
 - Each app keeps its settings and data in `~/.<app>` (`~/.tally`, `~/.cinequeue`,
   `~/.bookworm`), never in the code folder. The code finds it through
   `<APP>_DATA_DIR` or `.env`, and `deploy.sh` sets that.
+- `deploy.sh` refuses to run under `sudo`: what it made belonged to root, and `git pull` failed.
 - `deploy.sh` never changes a file that's in git: the next `git pull` would refuse.
 - `deploy.sh` never overwrites what's there. It brings old in-repo settings over once.
 - To move to another machine, copy those folders (and Bookworm's `DATA_PATH`).
