@@ -1,840 +1,590 @@
-const BASE = "/tally/api";
-let currentMonth = new Date().toISOString().slice(0, 7);
-let budgetMonth = currentMonth;
-let trendsMonth = currentMonth;
-let _searchTimer = null;
+/* Tally — thin client. Sums, months and categories all come from the API. */
+"use strict";
 
-// ── Init ──
-document.addEventListener("DOMContentLoaded", () => {
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/tally/sw.js", { scope: "/tally/" });
+const TABS = [["home", "Home", "home"], ["activity", "Activity", "list"], ["plan", "Plan", "target"],
+              ["trends", "Trends", "bars"], ["bank", "Bank", "bank"]];
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+function money(n, digits = 2) {
+  const text = Math.abs(n).toLocaleString("en", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return `${n < 0 ? "−" : ""}$${text}`;
+}
+// "2026-12-18" is a day on the calendar, not a moment, so no time zone comes in.
+const dayDate = (iso) => { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); };
+const shortDay = (iso) => dayDate(iso).toLocaleDateString("en", { month: "short", day: "numeric", year: "numeric" });
+function dayName(iso, today) {
+  const days = Math.round((dayDate(today) - dayDate(iso)) / 864e5);
+  return days === 0 ? "Today" : days === 1 ? "Yesterday"
+    : dayDate(iso).toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric",
+      ...(iso.slice(0, 4) !== today.slice(0, 4) && { year: "numeric" }) });
+}
+const field = (label, name, value = "", attrs = "") =>
+  `<label class="field">${esc(label)}<input name="${name}" value="${esc(value)}" autocomplete="off" ${attrs}></label>`;
+const MONEY = 'inputmode="decimal" placeholder="0.00"';
+const select = (label, name, options, chosen) =>
+  `<label class="field">${esc(label)}<select name="${name}">${options.map(([v, t]) =>
+    `<option value="${esc(v)}"${String(v) === String(chosen ?? "") ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`;
+const note = '<p class="note" id="note" role="status"></p>';
+const values = (form) => Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, v.trim()]));
+
+// A form in a sheet: `send` does the work, and a problem shows beside the button.
+function formSheet(title, html, send) {
+  const dialog = openSheet(title, `<form novalidate>${html}</form>`);
+  $("form", dialog).onsubmit = async (e) => {
+    e.preventDefault();
+    const buttons = e.target.querySelectorAll("button");
+    buttons.forEach((b) => { b.disabled = true; });
+    try { await send(values(e.target)); } catch (err) {
+      const n = $("#note", dialog);
+      if (n) { n.textContent = err.message; n.classList.add("bad"); }
+    }
+    buttons.forEach((b) => { b.disabled = false; });
+  };
+  return dialog;
+}
+const SAVE = (text = "Save", before = "") => `${note}<div class="btns">${before}<button class="btn main">${text}</button></div>`;
+const refresh = () => SCREENS[shown()].load();
+
+let _categories = null;
+const categories = async () => (_categories ||= (await api("categories")).categories.map((c) => [c.name, c.name]));
+
+// Things being deleted stay hidden while Undo is still on offer.
+const gone = new Set();
+async function removeLater(key, text, path, body) {
+  await closeLayer();
+  gone.add(key);
+  refresh();
+  const back = () => { gone.delete(key); refresh(); };
+  snack(text, { action: "Undo", onAction: back, later: () => {
+    api(path, "DELETE", body).then(back).catch((e) => { back(); problem(e); });
+  } });
+}
+
+// ── One line of money ───────────────────────────────────────────────────────
+function line(t, detail) {
+  const kind = { income: "in", transfer: "moved" }[t.type] || "";
+  return `<button class="line" data-act="edit" data-id="${t.id}"><span><b>${esc(t.description || t.category)}</b>
+    <small>${esc(detail ?? (t.category || "Other"))}</small></span><strong class="${kind}">${t.type === "income" ? "+" : ""}${money(t.amount)}</strong></button>`;
+}
+const kept = (list) => list.filter((t) => !gone.has(`t${t.id}`));
+
+// ── Home ────────────────────────────────────────────────────────────────────
+let home = null;
+SCREENS.home = {
+  draw() {
+    setView(`${header("Tally", iconButton("plus", "Add a transaction", "add"))}<main id="body" class="body flush"></main>`);
+    drawHome();
+  },
+  load: () => api("dashboard").then((d) => { home = d; drawHome(); })
+    .catch((e) => home ? problem(e) : setBody("home", failed(e, "reload"))),
+};
+ACT.reload = () => refresh();
+function drawHome() {
+  const d = home;
+  if (!d) return;
+  const c = d.compare, recent = kept(d.recent);
+  const nothing = !d.recent.length && d.stacks.months.every((m) => !m.coins);
+  const words = !c ? "" : c.pct === 0 ? `Level with this point in ${c.month}`
+    : `${Math.abs(c.pct)}% ${c.pct < 0 ? "less" : "more"} than at this point in ${c.month}`;
+  const top = `<section class="band spent"><p>Spent in ${esc(d.short)}</p>
+    <strong class="${d.summary.expense >= 1e5 ? "long" : ""}">${money(d.summary.expense)}</strong>${words ? `<p>${esc(words)}</p>` : ""}
+    ${nothing ? "" : `<div class="stacks">${d.stacks.months.map((m) => `<button data-act="monthTrends" data-v="${m.month}"
+      ${m.month === d.month ? 'aria-current="true"' : ""} aria-label="${esc(m.label)}, ${money(m.expense, 0)} spent">${"<i></i>".repeat(m.coins)}<span>${esc(m.label)}</span></button>`).join("")}</div>
+    <p class="key">Each coin is about ${money(d.stacks.worth, 0)}</p>`}</section>`;
+  if (nothing) {
+    return setBody("home", top + (d.inbox_set
+      ? empty("Nothing here yet", "Sync your bank emails, or add something by hand.", button("Sync now", "sync"))
+      : empty("Connect your bank emails", "Tally reads the alerts your bank sends you and adds each purchase here.", button("Connect", "inbox"))));
   }
-  // Restore dark mode from localStorage
-  if (localStorage.getItem("cs_dark") === "1") {
-    document.body.classList.add("dark");
-  }
-  loadDashboard();
-  loadMonthOptions();
+  setBody("home", `${top}<div class="pad">
+    ${d.breakdown.length ? `<h2>This month</h2>${d.breakdown.slice(0, 5).map((b) =>
+      `<button class="line" data-act="category" data-v="${esc(b.category)}" data-month="${d.month}"><span><b>${esc(b.category)}</b></span><strong>${money(b.total)}</strong></button>`).join("")}
+      ${d.breakdown.length > 5 ? `<button class="link" data-act="monthTrends" data-v="${d.month}">See all ${d.breakdown.length}</button>` : ""}` : ""}
+    ${d.summary.income ? `<h2>Money in</h2><div class="line"><span><b>Received</b></span><strong class="in">+${money(d.summary.income)}</strong></div>
+      <div class="line"><span><b>${d.summary.balance < 0 ? "Spent beyond that" : "Left after spending"}</b></span><strong>${money(Math.abs(d.summary.balance))}</strong></div>` : ""}
+    ${recent.length ? `<h2>Latest</h2>${recent.map((t) => line(t, facts(t.category, dayName(t.date, d.today)))).join("")}` : ""}
+    ${d.tips.length ? `<h2>Worth knowing</h2>${d.tips.map((t) => `<div class="tip ${t.severity}">${icon(t.severity === "warn" ? "warn" : "check", 20, 2)}
+      <div><b>${esc(t.title)}</b><p>${esc(t.body)}</p></div></div>`).join("")}` : ""}</div>`);
+}
+ACT.monthTrends = (el) => { trends.month = el.dataset.v; trends.d = null; show("trends"); };
+ACT.category = async (el) => {
+  const { v, month } = el.dataset;
+  if ($("#sheet").open) await closeLayer();
+  Object.assign(activity, { type: "expense", category: v, month, search: "", finding: false, d: null });
+  show("activity");
+};
+
+// ── Activity ────────────────────────────────────────────────────────────────
+const KINDS = [["", "All"], ["expense", "Spent"], ["income", "Received"], ["transfer", "Moved"]];
+const activity = { type: "", category: "", month: null, search: "", finding: false, months: [], d: null, ask: 0 };
+SCREENS.activity = { draw: drawActivity, load: () => loadActivity() };
+function drawActivity() {
+  const a = activity;
+  setView(`${a.finding
+    ? `<header class="top band finding"><input class="find" type="search" aria-label="Search" placeholder="Search" value="${esc(a.search)}" enterkeyhint="search">${iconButton("x", "Close search", "findEnd")}</header>`
+    : header("Activity", iconButton("search", "Search", "find") + iconButton("plus", "Add a transaction", "add"))}
+    <div class="tabs band">${KINDS.map(([v, t]) => `<button data-act="kind" data-v="${v}" aria-pressed="${v === a.type}">${t}</button>`).join("")}</div>
+    <main id="body" class="body"></main>`);
+  drawList();
+}
+async function loadActivity(more) {
+  const a = activity, ask = ++a.ask;
+  try {
+    if (!more) {
+      a.months = (await api("months")).months;
+      // First time in: the newest month there is anything in.
+      if (a.month === null) a.month = a.months[0]?.month || "";
+    }
+    const q = new URLSearchParams({ limit: more ? 100 : Math.max(100, a.d?.transactions.length || 0), offset: more ? a.d.transactions.length : 0 });
+    for (const k of ["type", "category", "month", "search"]) if (a[k]) q.set(k, a[k]);
+    const d = await api(`transactions?${q}`);
+    if (ask !== a.ask) return;                 // a newer question was asked meanwhile
+    if (more) d.transactions = [...a.d.transactions, ...d.transactions];
+    a.d = d;
+    drawList();
+  } catch (e) { a.d ? problem(e) : setBody("activity", failed(e, "reload")); }
+}
+function drawList() {
+  const a = activity, d = a.d;
+  if (!d) return;
+  const known = a.months.some((m) => m.month === a.month);
+  const months = [["", "All months"], ...a.months.map((m) => [m.month, m.label]), ...(a.month && !known ? [[a.month, a.month]] : [])];
+  const sum = a.type === "income" ? [d.income, "received"] : a.type === "transfer" ? [d.moved, "moved"] : [d.spent, "spent"];
+  let last = "";
+  const rows = kept(d.transactions).map((t) => {
+    const day = t.date === last ? "" : `<h3 class="day">${esc(dayName(t.date, d.today))}</h3>`;
+    last = t.date;
+    return day + line(t);
+  }).join("");
+  const filtered = a.search || a.category || a.type;
+  setBody("activity", `<div class="pick"><select aria-label="Month" id="monthPick">${months.map(([v, t]) =>
+      `<option value="${v}"${v === a.month ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>
+    <p>${money(sum[0])}<small>${sum[1]}</small></p></div>
+    ${a.category ? `<button class="chip" data-act="allCategories" aria-label="Stop showing only ${esc(a.category)}">${esc(a.category)}${icon("x", 18)}</button>`
+      : d.unsorted && !a.search && (!a.type || a.type === "expense") ? `<button class="notice" data-act="sort"><span>${plural(d.unsorted, "purchase needs", "purchases need")} a category</span>${icon("chev", 18)}</button>` : ""}
+    <div class="pad">${rows || empty(filtered ? "Nothing matches" : "Nothing here yet", filtered ? "Try another month or filter." : "Sync your bank emails, or add something by hand.")}
+    ${d.more ? '<button class="link" data-act="more">Show more</button>' : ""}</div>`);
+}
+const refilter = (change) => { Object.assign(activity, change, { d: null }); drawActivity(); loadActivity(); };
+document.addEventListener("change", (e) => { if (e.target.id === "monthPick") refilter({ month: e.target.value }); });
+ACT.kind = (el) => refilter({ type: el.dataset.v, category: "" });
+ACT.allCategories = () => refilter({ category: "" });
+ACT.sort = () => refilter({ category: "Other", type: "expense" });
+ACT.more = (el) => { el.disabled = true; loadActivity(true); };
+ACT.find = () => { activity.finding = true; drawActivity(); $(".find").focus(); };
+ACT.findEnd = () => refilter({ finding: false, search: "" });
+let _typing;
+document.addEventListener("input", (e) => {
+  if (!e.target.matches(".find")) return;
+  activity.search = e.target.value.trim();
+  clearTimeout(_typing);
+  _typing = setTimeout(() => loadActivity(), 250);
 });
 
-// ── XSS ──
-function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
-
-// ── API helper ──
-async function api(path, opts = {}) {
-  const r = await fetch(BASE + path, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
-  const d = await r.json();
-  if (!r.ok) throw new Error(d.detail || "Request failed");
-  return d;
-}
-
-// ── Tab switching ──
-function switchTab(name) {
-  document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-  document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.remove("active"));
-  const tab = document.getElementById("tab-" + name);
-  const nav = document.getElementById("nav-" + name);
-  if (tab) tab.classList.add("active");
-  if (nav) {
-    nav.classList.add("active");
-    nav.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-  }
-
-  // FAB only on dash/txns
-  const fab = document.getElementById("fab-add");
-  fab.style.display = (name === "dash" || name === "txns") ? "flex" : "none";
-
-  if (name === "dash") loadDashboard();
-  else if (name === "txns") loadTransactions();
-  else if (name === "budget") loadBudgets();
-  else if (name === "goals") loadGoals();
-  else if (name === "trends") loadTrends();
-  else if (name === "events") loadEvents();
-  else if (name === "bank") loadBankAccounts();
-  else if (name === "settings") loadSettings();
-}
-
-// ── Category icons ──
-const CAT_ICONS = {
-  "Food & Dining": "&#127829;", "Restaurants": "&#127869;", "Transportation": "&#128663;",
-  "Rides (Uber/Lyft)": "&#128661;", "Shopping": "&#128722;", "Entertainment": "&#127916;",
-  "Subscriptions": "&#128260;", "Utilities": "&#9889;", "Healthcare": "&#128138;",
-  "ATM / Cash": "&#128181;", "Nightlife / Bars": "&#127863;", "Salary / Income": "&#128188;",
-  "Freelance": "&#128187;", "Rent / Housing": "&#127968;", "Investment": "&#128200;",
-  "Transfer": "&#8644;", "Travel": "&#9992;", "Other": "&#128900;",
+// ── Adding and editing ──────────────────────────────────────────────────────
+const TYPES = [["expense", "Spent"], ["income", "Received"], ["transfer", "Moved"]];
+ACT.add = () => entrySheet();
+ACT.edit = async (el) => {
+  try { entrySheet(await api(`transactions/${el.dataset.id}`)); } catch (e) { problem(e); }
 };
-function catIcon(cat) { return CAT_ICONS[cat] || "&#128900;"; }
-
-const DONUT_COLORS = ["#1a6b3c","#2563eb","#dc2626","#f59e0b","#7c3aed","#ec4899","#14b8a6","#f97316","#6366f1","#10b981"];
-
-// ══════════════════════════════════════════════════════════════════
-// DASHBOARD
-// ══════════════════════════════════════════════════════════════════
-async function loadDashboard() {
+async function entrySheet(t) {
+  let cats, events, today;
   try {
-    const d = await api("/dashboard");
-    const s = d.summary;
-    const balClass = s.balance >= 0 ? "positive" : "negative";
-    let html = `
-      <div class="card summary-card">
-        <div class="summary-balance ${balClass}">$${Math.abs(s.balance).toLocaleString("en",{minimumFractionDigits:2})}</div>
-        <div class="summary-row">
-          <div class="summary-item"><div class="label">Income</div><div class="value income">$${s.income.toLocaleString("en",{minimumFractionDigits:2})}</div></div>
-          <div class="summary-item"><div class="label">Expenses</div><div class="value expense">$${s.expense.toLocaleString("en",{minimumFractionDigits:2})}</div></div>
-        </div>
-        ${d.delta_pct !== 0 ? `<div class="summary-delta ${d.delta_pct > 0 ? 'up' : 'down'}">${d.delta_pct > 0 ? '&#9650;' : '&#9660;'} ${Math.abs(d.delta_pct)}% vs last month</div>` : ''}
-      </div>`;
-
-    if (d.trend.length > 0) {
-      const maxVal = Math.max(...d.trend.map(t => Math.max(t.income, t.expense)), 1);
-      html += `<div class="card"><div class="card-title">6-Month Trend</div><div class="bar-chart">`;
-      for (const t of d.trend) {
-        const ih = Math.max(2, t.income / maxVal * 110);
-        const eh = Math.max(2, t.expense / maxVal * 110);
-        html += `<div class="bar-group"><div class="bar-pair"><div class="bar income" style="height:${ih}px" title="$${t.income}"></div><div class="bar expense" style="height:${eh}px" title="$${t.expense}"></div></div><div class="bar-label">${esc(t.label)}</div></div>`;
-      }
-      html += `</div></div>`;
-    }
-
-    if (d.breakdown.length > 0) {
-      const total = d.breakdown.reduce((a, b) => a + b.total, 0);
-      html += `<div class="card"><div class="card-title">This Month by Category</div>`;
-      for (const c of d.breakdown.slice(0, 6)) {
-        const pct = total > 0 ? (c.total / total * 100) : 0;
-        html += `<div class="cat-row"><div class="cat-icon">${catIcon(c.category)}</div><div class="cat-info"><div class="cat-name">${esc(c.category)}</div><div class="cat-bar-bg"><div class="cat-bar-fill" style="width:${pct}%"></div></div></div><div><div class="cat-amount">$${c.total.toFixed(2)}</div><div class="cat-pct">${pct.toFixed(0)}%</div></div></div>`;
-      }
-      html += `</div>`;
-    }
-
-    if (d.tips.length > 0) {
-      html += `<div class="section-title">Insights</div>`;
-      for (const tip of d.tips) {
-        html += `<div class="card tip-card ${tip.severity}"><div class="tip-body"><div class="tip-title">${esc(tip.title)}</div><div class="tip-text">${esc(tip.body)}</div></div></div>`;
-      }
-    }
-
-    if (d.recent.length > 0) {
-      html += `<div class="section-title">Recent</div><div class="card">`;
-      for (const t of d.recent) html += txnRowHtml(t);
-      html += `</div>`;
-    }
-
-    document.getElementById("dash-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("dash-content").innerHTML = `<div class="empty-state"><div class="icon">&#128176;</div><div class="msg">${esc(e.message)}</div></div>`;
-  }
+    [cats, { events }, today] = await Promise.all([categories(), api("events"), t ? null : api("dashboard").then((d) => d.today)]);
+  } catch (e) { return problem(e); }
+  const type = t?.type || "expense";
+  const dialog = formSheet(t ? "Edit" : "Add", `${seg("Kind", "entryType", TYPES, type)}<input type="hidden" name="type" value="${type}">
+    ${field("Amount", "amount", t ? t.amount.toFixed(2) : "", MONEY)}
+    ${field("Description", "description", t?.description, 'autocapitalize="sentences"')}
+    ${select("Category", "category", cats, t ? t.category || "Other" : "Other")}
+    ${field("Date", "date", t?.date || today, 'type="date"')}
+    ${events.length ? select("Event", "event_id", [["", "None"], ...events.map((e) => [e.id, e.name])], t?.event_id) : ""}
+    ${SAVE(t ? "Save" : "Add", t ? `<button type="button" class="btn bad" data-act="deleteEntry" data-id="${t.id}">Delete</button>` : "")}`,
+  async (v) => {
+    if ("event_id" in v) v.event_id ||= null;
+    const r = await api(t ? `transactions/${t.id}` : "transactions", t ? "PUT" : "POST", v);
+    await closeLayer();
+    snack(t ? "Saved" : `Added under ${r.category}`);
+    refresh();
+  });
+  // Suggest a category from the description, until one is picked by hand.
+  let picked = !!t, timer;
+  const form = $("form", dialog);
+  form.category.onchange = () => { picked = true; };
+  form.description.oninput = () => {
+    clearTimeout(timer);
+    if (picked || form.type.value !== "expense" || form.description.value.trim().length < 3) return;
+    timer = setTimeout(async () => {
+      const r = await api("transactions/classify", "POST", { description: form.description.value }).catch(() => null);
+      if (r && !picked && form.isConnected) form.category.value = r.category;
+    }, 500);
+  };
 }
+ACT.entryType = (el) => {
+  for (const b of el.parentElement.children) b.setAttribute("aria-pressed", b === el);
+  const form = el.closest("form"), was = form.category.value, type = form.type.value = el.dataset.v;
+  const usual = { income: "Salary / Income", transfer: "Transfer", expense: "Other" };
+  if (Object.values(usual).includes(was)) form.category.value = usual[type];
+};
+ACT.deleteEntry = (el) => removeLater(`t${el.dataset.id}`, "Deleted", `transactions/${el.dataset.id}`);
 
-// ══════════════════════════════════════════════════════════════════
-// TRANSACTIONS
-// ══════════════════════════════════════════════════════════════════
-function txnRowHtml(t) {
-  const sign = t.type === "income" ? "+" : "-";
-  const cls = t.type === "income" ? "income" : "expense";
-  return `<div class="txn-row" onclick="showEditTransaction(${t.id})"><div class="txn-cat-icon">${catIcon(t.category)}</div><div class="txn-info"><div class="txn-desc">${esc(t.description || t.category)}</div><div class="txn-meta">${esc(t.category)} &middot; ${esc(t.date)}</div></div><div class="txn-amount ${cls}">${sign}$${t.amount.toFixed(2)}</div></div>`;
+// ── Plan: budgets, goals, events ────────────────────────────────────────────
+const PLANS = { budgets: ["Budgets", "Add a budget"], goals: ["Goals", "Add a goal"], events: ["Events", "Add an event"] };
+const plan = { part: "budgets", month: "", budgets: null, goals: null, events: null };
+SCREENS.plan = { draw: drawPlan, load: loadPlan };
+function monthBar(d, act, total, detail) {
+  return `<div class="month band"><button class="ib" data-act="${act}" data-v="${d.prev}" aria-label="Earlier month">${icon("back")}</button>
+    <span>${esc(d.label)}<strong>${total}</strong>${detail ? esc(detail) : ""}</span>
+    <button class="ib" data-act="${act}" data-v="${d.next || ""}" aria-label="Later month"${d.next ? "" : " disabled"}>${icon("chev")}</button></div>`;
 }
-
-async function loadMonthOptions() {
+function drawPlan() {
+  setView(`${header("Plan", iconButton("plus", PLANS[plan.part][1], "addPlan"))}
+    <div class="tabs band">${Object.entries(PLANS).map(([id, [t]]) => `<button data-act="part" data-v="${id}" aria-pressed="${id === plan.part}">${t}</button>`).join("")}</div>
+    <main id="body" class="body flush"></main>`);
+  drawPart();
+}
+async function loadPlan() {
+  const part = plan.part, month = plan.month;
   try {
-    const d = await api("/months");
-    const sel = document.getElementById("txn-month");
-    sel.innerHTML = '<option value="">All Months</option>';
-    for (const m of d.months) {
-      const label = new Date(m + "-01").toLocaleDateString("en", { year: "numeric", month: "short" });
-      sel.innerHTML += `<option value="${m}" ${m === currentMonth ? 'selected' : ''}>${label}</option>`;
-    }
-  } catch (e) {}
+    const d = await api(part === "budgets" ? `budgets?month=${month}` : part);
+    if (part === "budgets" && month !== plan.month) return;
+    plan[part] = d;
+    if (part === plan.part) drawPart();
+  } catch (e) { plan[part] ? problem(e) : setBody("plan", failed(e, "reload")); }
 }
+ACT.part = (el) => { plan.part = el.dataset.v; drawPlan(); loadPlan(); };
+ACT.planMonth = (el) => { plan.month = el.dataset.v; loadPlan(); };
+ACT.addPlan = () => ({ budgets: () => budgetSheet(), goals: goalSheet, events: eventSheet })[plan.part]();
+const drawPart = () => plan[plan.part] && { budgets: drawBudgets, goals: drawGoals, events: drawEvents }[plan.part](plan[plan.part]);
 
-function debounceSearch() {
-  clearTimeout(_searchTimer);
-  _searchTimer = setTimeout(loadTransactions, 300);
+function drawBudgets(d) {
+  const list = d.status.filter((b) => !gone.has(`b${d.month}${b.category}`));
+  const left = d.budget - d.spent;
+  setBody("plan", monthBar(d, "planMonth", list.length ? money(Math.abs(left)) : "No budgets",
+      list.length ? left < 0 ? `over your ${money(d.budget, 0)} limit` : `left of ${money(d.budget, 0)}` : "")
+    + (list.length ? `<div class="pad">${list.map((b) => {
+      const words = b.state === "over" ? `Over by ${money(-b.remaining)}`
+        : `${money(b.remaining)} left${b.forecast > b.budget ? `, on course for ${money(b.forecast, 0)}` : ""}`;
+      return `<button class="bar" data-act="budget" data-v="${esc(b.category)}"><span><span>${esc(b.category)}</span><span>${money(b.spent, 0)} of ${money(b.budget, 0)}</span></span>
+        <span class="track ${b.state}"><i style="width:${Math.min(b.pct * 100, 100)}%"></i></span><small class="${b.state === "over" ? "bad" : ""}">${words}</small></button>`;
+    }).join("")}</div>`
+      : empty("Set a limit for a category", "Tally shows how much of it is left as the month goes on.",
+        d.can_copy ? button(`Copy from ${d.prev_label.split(" ")[0]}`, "copyBudgets") : button("Add a budget", "addPlan"))));
 }
-
-async function loadTransactions() {
-  const month = document.getElementById("txn-month").value;
-  const type = document.getElementById("txn-type").value;
-  const search = document.getElementById("txn-search").value;
-  const params = new URLSearchParams();
-  if (month) params.set("month", month);
-  if (type) params.set("type", type);
-  if (search) params.set("search", search);
-  params.set("limit", "100");
+ACT.copyBudgets = async () => {
+  const d = plan.budgets;
   try {
-    const d = await api("/transactions?" + params);
-    if (d.transactions.length === 0) {
-      document.getElementById("txn-list").innerHTML = `<div class="empty-state"><div class="icon">&#128179;</div><div class="msg">No transactions found</div></div>`;
-      return;
-    }
-    let html = '<div class="card">';
-    for (const t of d.transactions) html += txnRowHtml(t);
-    html += '</div>';
-    document.getElementById("txn-list").innerHTML = html;
-  } catch (e) {
-    document.getElementById("txn-list").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
-  }
+    const r = await api("budgets/copy", "POST", { from_month: d.prev, to_month: d.month });
+    snack(`Copied ${plural(r.copied, "budget")}`);
+    loadPlan();
+  } catch (e) { problem(e); }
+};
+ACT.budget = (el) => budgetSheet(plan.budgets.status.find((b) => b.category === el.dataset.v));
+async function budgetSheet(b) {
+  const d = plan.budgets;
+  if (!d) return;
+  const used = new Set(d.status.map((s) => s.category));
+  let cats = [];
+  try { if (!b) cats = (await categories()).filter(([c]) => !used.has(c) && !["Transfer", "Salary / Income", "Freelance"].includes(c)); } catch (e) { return problem(e); }
+  formSheet(b ? b.category : "New budget", `${b ? `<p class="note">${money(b.spent)} spent in ${esc(d.label)}.</p>` : select("Category", "category", cats)}
+    ${field("Limit for the month", "amount", b ? b.budget.toFixed(2) : "", MONEY)}
+    ${b ? `<button type="button" class="link" data-act="category" data-v="${esc(b.category)}" data-month="${d.month}">See the purchases</button>` : ""}
+    ${SAVE("Save", b ? `<button type="button" class="btn bad" data-act="deleteBudget" data-v="${esc(b.category)}">Remove</button>` : "")}`,
+  async (v) => {
+    await api("budgets", "POST", { month: d.month, category: b?.category, ...v });
+    await closeLayer();
+    snack("Budget saved");
+    refresh();
+  });
 }
+ACT.deleteBudget = (el) => {
+  const body = { month: plan.budgets.month, category: el.dataset.v };
+  removeLater(`b${body.month}${body.category}`, "Budget removed", "budgets", body);
+};
 
-async function showAddTransaction() {
-  const cats = await api("/categories");
-  const modal = document.getElementById("modal-root");
-  let catOpts = cats.categories.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
-  modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()">
-    <h3>Add Transaction</h3>
-    <div class="type-toggle"><button class="active" onclick="setAddType('expense',this)">Expense</button><button onclick="setAddType('income',this)">Income</button></div>
-    <div class="form-group" style="margin-top:12px"><input type="number" id="add-amount" placeholder="Amount" step="0.01" min="0.01"></div>
-    <div class="form-group"><input type="text" id="add-desc" placeholder="Description" oninput="autoClassifyAdd()"></div>
-    <div class="form-group"><select id="add-cat">${catOpts}</select></div>
-    <div class="form-group"><input type="date" id="add-date" value="${new Date().toISOString().slice(0,10)}"></div>
-    <input type="hidden" id="add-type" value="expense">
-    <div class="modal-btns"><button class="cancel" onclick="closeModal()">Cancel</button><button class="confirm" onclick="doAddTransaction()">Add</button></div>
-  </div></div>`;
+const coins = (pct) => `<span class="coins" role="img" aria-label="${pct} percent saved">${
+  Array.from({ length: 10 }, (_, i) => `<i${i < Math.floor(pct / 10) ? ' class="on"' : ""}></i>`).join("")}</span>`;
+function drawGoals({ goals }) {
+  const list = goals.filter((g) => !gone.has(`g${g.id}`));
+  setBody("plan", list.length ? `<div class="pad">${list.map((g) =>
+    `<button class="bar goal" data-act="goal" data-id="${g.id}"><span><span>${esc(g.name)}</span><span>${g.pct}%</span></span>${coins(g.pct)}
+      <small>${g.completed ? `Done. ${money(g.saved)} saved` : `${money(g.saved)} of ${money(g.target)}${g.deadline ? `, by ${shortDay(g.deadline)}` : ""}`}</small></button>`).join("")}</div>`
+    : empty("Saving for something?", "Give it a name and an amount, then add to it as you go.", button("Add a goal", "addPlan")));
 }
+const goalSheet = () => formSheet("New goal", `${field("Name", "name", "", 'autocapitalize="sentences"')}${field("Amount to reach", "target", "", MONEY)}
+  ${field("Saved so far", "saved", "", MONEY)}${field("Finish by (optional)", "deadline", "", 'type="date"')}${SAVE("Add")}`, async (v) => {
+  await api("goals", "POST", v);
+  await closeLayer();
+  snack("Goal added");
+  refresh();
+});
+ACT.goal = (el) => {
+  const g = plan.goals.goals.find((x) => x.id === +el.dataset.id);
+  formSheet(g.name, `${coins(g.pct)}<p class="note">${money(g.saved)} saved. ${g.left ? `${money(g.left)} to go.` : "You got there."}</p>
+    ${field("Add money", "amount", "", MONEY)}
+    ${SAVE("Add", `<button type="button" class="btn bad" data-act="deleteGoal" data-id="${g.id}">Delete</button>`)}`, async (v) => {
+    const r = await api(`goals/${g.id}/deposit`, "POST", v);
+    await closeLayer();
+    snack(r.completed ? `${g.name} is fully saved` : `Added to ${g.name}`);
+    refresh();
+  });
+};
+ACT.deleteGoal = (el) => removeLater(`g${el.dataset.id}`, "Goal deleted", `goals/${el.dataset.id}`);
 
-function setAddType(type, btn) {
-  document.getElementById("add-type").value = type;
-  document.querySelectorAll(".type-toggle button").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active");
+const span = (e) => e.start_date === e.end_date ? shortDay(e.start_date) : `${shortDay(e.start_date)} to ${shortDay(e.end_date)}`;
+function drawEvents({ events }) {
+  const list = events.filter((e) => !gone.has(`e${e.id}`));
+  setBody("plan", list.length ? `<div class="pad">${list.map((e) =>
+    `<button class="line" data-act="event" data-id="${e.id}"><span><b>${esc(e.name)}</b><small>${esc(span(e))}</small></span><strong>${money(e.summary.total)}</strong></button>`).join("")}</div>`
+    : empty("A trip or a big night?", "Group its purchases to see what the whole thing cost.", button("Add an event", "addPlan")));
 }
+const eventSheet = () => formSheet("New event", `${field("Name", "name", "", 'autocapitalize="sentences"')}${field("Starts", "start_date", "", 'type="date"')}
+  ${field("Ends", "end_date", "", 'type="date"')}${field("Collect purchases that mention (optional)", "location_keyword", "", 'placeholder="Montreal"')}
+  <p class="note">You can also pick the event when you edit a purchase.</p>${SAVE("Add")}`, async (v) => {
+  await api("events", "POST", { ...v, end_date: v.end_date || v.start_date });
+  await closeLayer();
+  snack("Event added");
+  refresh();
+});
+ACT.event = async (el) => {
+  let e;
+  try { e = await api(`events/${el.dataset.id}`); } catch (err) { return problem(err); }
+  const list = kept(e.transactions);
+  openSheet(e.name, `<p class="muted">${esc(span(e))}</p><p class="note"><b>${money(e.summary.total)}</b> spent across ${plural(e.summary.count, "transaction")}.</p>
+    ${list.map((t) => line(t, facts(t.category, shortDay(t.date)))).join("") || '<p class="note">Nothing in it yet. Open a purchase and choose this event.</p>'}
+    <div class="btns"><button class="btn bad" data-act="deleteEvent" data-id="${e.id}">Delete event</button></div>`);
+};
+ACT.deleteEvent = (el) => removeLater(`e${el.dataset.id}`, "Event deleted. Its purchases stay", `events/${el.dataset.id}`);
 
-let _classifyTimer = null;
-function autoClassifyAdd() {
-  clearTimeout(_classifyTimer);
-  _classifyTimer = setTimeout(async () => {
-    const desc = document.getElementById("add-desc").value;
-    if (desc.length < 3) return;
-    try {
-      const d = await api("/transactions/classify", { method: "POST", body: { description: desc } });
-      if (d.category && d.category !== "Other") document.getElementById("add-cat").value = d.category;
-    } catch (e) {}
-  }, 500);
-}
-
-async function doAddTransaction() {
-  const amount = parseFloat(document.getElementById("add-amount").value);
-  const desc = document.getElementById("add-desc").value;
-  const cat = document.getElementById("add-cat").value;
-  const date = document.getElementById("add-date").value;
-  const type = document.getElementById("add-type").value;
-  if (!amount || amount <= 0) return alert("Enter a valid amount");
-  try {
-    await api("/transactions", { method: "POST", body: { amount, type, category: cat, description: desc, date } });
-    closeModal();
-    loadDashboard();
-    loadMonthOptions();
-    if (document.getElementById("tab-txns").classList.contains("active")) loadTransactions();
-  } catch (e) { alert(e.message); }
-}
-
-async function showEditTransaction(id) {
-  try {
-    const t = await api(`/transactions/${id}`);
-    const cats = await api("/categories");
-    let catOpts = cats.categories.map(c => `<option value="${esc(c.name)}" ${c.name === t.category ? 'selected' : ''}>${esc(c.name)}</option>`).join("");
-    const modal = document.getElementById("modal-root");
-    modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()">
-      <h3>Edit Transaction</h3>
-      <div class="type-toggle"><button class="${t.type==='expense'?'active':''}" onclick="setEditType('expense',this)">Expense</button><button class="${t.type==='income'?'active':''}" onclick="setEditType('income',this)">Income</button></div>
-      <div class="form-group" style="margin-top:12px"><input type="number" id="edit-amount" value="${t.amount}" step="0.01"></div>
-      <div class="form-group"><input type="text" id="edit-desc" value="${esc(t.description || '')}"></div>
-      <div class="form-group"><select id="edit-cat">${catOpts}</select></div>
-      <div class="form-group"><input type="date" id="edit-date" value="${t.date}"></div>
-      <input type="hidden" id="edit-type" value="${t.type}">
-      <input type="hidden" id="edit-id" value="${t.id}">
-      <div class="modal-btns"><button class="cancel" onclick="doDeleteTransaction(${t.id})">&#128465; Delete</button><button class="confirm" onclick="doUpdateTransaction()">Save</button></div>
-    </div></div>`;
-  } catch (e) { alert(e.message); }
-}
-
-function setEditType(type, btn) {
-  document.getElementById("edit-type").value = type;
-  btn.parentElement.querySelectorAll("button").forEach(b => b.classList.remove("active"));
-  btn.classList.add("active");
-}
-
-async function doUpdateTransaction() {
-  const id = document.getElementById("edit-id").value;
-  try {
-    await api(`/transactions/${id}`, { method: "PUT", body: {
-      amount: parseFloat(document.getElementById("edit-amount").value),
-      type: document.getElementById("edit-type").value,
-      category: document.getElementById("edit-cat").value,
-      description: document.getElementById("edit-desc").value,
-      date: document.getElementById("edit-date").value,
-    }});
-    closeModal();
-    loadTransactions();
-    loadDashboard();
-  } catch (e) { alert(e.message); }
-}
-
-async function doDeleteTransaction(id) {
-  if (!confirm("Delete this transaction?")) return;
-  try {
-    await api(`/transactions/${id}`, { method: "DELETE" });
-    closeModal();
-    loadTransactions();
-    loadDashboard();
-  } catch (e) { alert(e.message); }
-}
-
-// ══════════════════════════════════════════════════════════════════
-// BUDGETS
-// ══════════════════════════════════════════════════════════════════
-async function loadBudgets() {
-  renderMonthNav("budget-month-nav", budgetMonth, (m) => { budgetMonth = m; loadBudgets(); });
-  try {
-    const d = await api(`/budgets?month=${budgetMonth}`);
-    if (d.status.length === 0) {
-      document.getElementById("budget-content").innerHTML = `<div class="empty-state"><div class="icon">&#127919;</div><div class="msg">No budgets set for this month</div><button class="btn-primary" style="margin-top:12px;width:auto;padding:10px 20px" onclick="copyPrevBudgets()">Copy from last month</button></div>`;
-      return;
-    }
-    let html = '<div class="card">';
-    for (const b of d.status) {
-      const pctW = Math.min(b.pct * 100, 100);
-      const cls = b.pct > 1 ? "over" : b.pct > 0.8 ? "warn" : "ok";
-      html += `<div class="budget-row"><div class="budget-info"><div class="budget-cat">${catIcon(b.category)} ${esc(b.category)}</div><div class="budget-bar-bg"><div class="budget-bar-fill ${cls}" style="width:${pctW}%"></div></div>${b.forecast > 0 ? `<div class="budget-forecast">Forecast: $${b.forecast.toFixed(0)}</div>` : ''}</div><div class="budget-amounts"><div class="budget-spent">$${b.spent.toFixed(2)}</div><div class="budget-limit">of $${b.budget.toFixed(0)}</div></div></div>`;
-    }
-    html += '</div>';
-    document.getElementById("budget-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("budget-content").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
-  }
-}
-
-async function showAddBudget() {
-  const cats = await api("/categories");
-  const modal = document.getElementById("modal-root");
-  let catOpts = cats.categories.map(c => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
-  modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()"><h3>Set Budget</h3><div class="form-group"><select id="budget-cat">${catOpts}</select></div><div class="form-group"><input type="number" id="budget-amount" placeholder="Monthly limit" step="1" min="1"></div><div class="modal-btns"><button class="cancel" onclick="closeModal()">Cancel</button><button class="confirm" onclick="doAddBudget()">Save</button></div></div></div>`;
-}
-
-async function doAddBudget() {
-  const cat = document.getElementById("budget-cat").value;
-  const amount = parseFloat(document.getElementById("budget-amount").value);
-  if (!amount || amount <= 0) return alert("Enter a valid amount");
-  try {
-    await api("/budgets", { method: "POST", body: { month: budgetMonth, category: cat, amount } });
-    closeModal(); loadBudgets();
-  } catch (e) { alert(e.message); }
-}
-
-async function copyPrevBudgets() {
-  const [y, m] = budgetMonth.split("-").map(Number);
-  let pm = m - 1, py = y;
-  if (pm <= 0) { pm = 12; py--; }
-  const from = `${py}-${String(pm).padStart(2,"0")}`;
-  try {
-    const d = await api("/budgets/copy", { method: "POST", body: { from_month: from, to_month: budgetMonth } });
-    if (d.copied > 0) loadBudgets(); else alert("No budgets found in previous month");
-  } catch (e) { alert(e.message); }
-}
-
-// ══════════════════════════════════════════════════════════════════
-// GOALS
-// ══════════════════════════════════════════════════════════════════
-async function loadGoals() {
-  try {
-    const d = await api("/goals");
-    if (d.goals.length === 0) {
-      document.getElementById("goals-content").innerHTML = `<div class="empty-state"><div class="icon">&#127942;</div><div class="msg">No savings goals yet</div></div>`;
-      return;
-    }
-    let html = '';
-    const active = d.goals.filter(g => !g.completed);
-    const completed = d.goals.filter(g => g.completed);
-    for (const g of active) {
-      const pct = g.target > 0 ? Math.min(g.saved / g.target * 100, 100) : 0;
-      html += `<div class="card goal-card"><div class="goal-name">${esc(g.name)}</div><div class="goal-progress-bg"><div class="goal-progress-fill" style="width:${pct}%"></div></div><div class="goal-amounts"><span>$${g.saved.toFixed(2)} saved</span><span>$${g.target.toFixed(2)} target</span></div>${g.deadline ? `<div class="goal-deadline">Due: ${esc(g.deadline)}</div>` : ''}<div class="goal-actions"><button class="btn-sm btn-success" onclick="showDeposit(${g.id})">+ Deposit</button><button class="btn-sm btn-outline" onclick="deleteGoal(${g.id})">Delete</button></div></div>`;
-    }
-    if (completed.length > 0) {
-      html += `<div class="section-title">Completed</div>`;
-      for (const g of completed) {
-        html += `<div class="card goal-card"><div class="goal-badge">&#127881;</div><div class="goal-name">${esc(g.name)}</div><div class="goal-progress-bg"><div class="goal-progress-fill done" style="width:100%"></div></div><div class="goal-amounts"><span>$${g.saved.toFixed(2)}</span><span>$${g.target.toFixed(2)}</span></div></div>`;
-      }
-    }
-    document.getElementById("goals-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("goals-content").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
-  }
-}
-
-async function showAddGoal() {
-  const modal = document.getElementById("modal-root");
-  modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()"><h3>New Goal</h3><div class="form-group"><input type="text" id="goal-name" placeholder="Goal name"></div><div class="form-group"><input type="number" id="goal-target" placeholder="Target amount" step="1" min="1"></div><div class="form-group"><input type="date" id="goal-deadline" placeholder="Deadline (optional)"></div><div class="modal-btns"><button class="cancel" onclick="closeModal()">Cancel</button><button class="confirm" onclick="doAddGoal()">Create</button></div></div></div>`;
-}
-
-async function doAddGoal() {
-  const name = document.getElementById("goal-name").value;
-  const target = parseFloat(document.getElementById("goal-target").value);
-  const deadline = document.getElementById("goal-deadline").value || null;
-  if (!name || !target) return alert("Name and target required");
-  try {
-    await api("/goals", { method: "POST", body: { name, target, deadline } });
-    closeModal(); loadGoals();
-  } catch (e) { alert(e.message); }
-}
-
-async function showDeposit(id) {
-  const modal = document.getElementById("modal-root");
-  modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()"><h3>Deposit</h3><div class="form-group"><input type="number" id="dep-amount" placeholder="Amount" step="0.01" min="0.01"></div><div class="modal-btns"><button class="cancel" onclick="closeModal()">Cancel</button><button class="confirm" onclick="doDeposit(${id})">Deposit</button></div></div></div>`;
-}
-
-async function doDeposit(id) {
-  const amount = parseFloat(document.getElementById("dep-amount").value);
-  if (!amount || amount <= 0) return alert("Enter a valid amount");
-  try {
-    await api(`/goals/${id}/deposit`, { method: "POST", body: { amount } });
-    closeModal(); loadGoals();
-  } catch (e) { alert(e.message); }
-}
-
-async function deleteGoal(id) {
-  if (!confirm("Delete this goal?")) return;
-  try { await api(`/goals/${id}`, { method: "DELETE" }); loadGoals(); } catch (e) { alert(e.message); }
-}
-
-// ══════════════════════════════════════════════════════════════════
-// TRENDS
-// ══════════════════════════════════════════════════════════════════
+// ── Trends ──────────────────────────────────────────────────────────────────
+const trends = { month: "", d: null };
+SCREENS.trends = { draw: () => { setView(`${header("Trends")}<main id="body" class="body flush"></main>`); drawTrends(); }, load: loadTrends };
 async function loadTrends() {
-  renderMonthNav("trends-month-nav", trendsMonth, (m) => { trendsMonth = m; loadTrends(); });
+  const month = trends.month;
   try {
-    const d = await api(`/trends?month=${trendsMonth}`);
-    let html = '';
-    if (d.breakdown.length > 0) {
-      html += `<div class="card"><div class="card-title">Category Breakdown</div><div class="donut-container">${renderDonut(d.breakdown, d.total)}<div class="donut-legend">`;
-      for (let i = 0; i < Math.min(d.breakdown.length, 8); i++) {
-        const c = d.breakdown[i];
-        html += `<div class="donut-legend-item"><div class="donut-dot" style="background:${DONUT_COLORS[i % DONUT_COLORS.length]}"></div>${esc(c.category)} (${c.pct}%)</div>`;
-      }
-      html += `</div></div></div><div class="card">`;
-      for (const c of d.breakdown) {
-        const pct = d.total > 0 ? (c.total / d.total * 100) : 0;
-        html += `<div class="cat-row"><div class="cat-icon">${catIcon(c.category)}</div><div class="cat-info"><div class="cat-name">${esc(c.category)}</div><div class="cat-bar-bg"><div class="cat-bar-fill" style="width:${pct}%"></div></div></div><div><div class="cat-amount">$${c.total.toFixed(2)}</div><div class="cat-pct">${pct.toFixed(0)}%</div></div></div>`;
-      }
-      html += `</div>`;
-    }
-    if (d.recurring.length > 0) {
-      html += `<div class="section-title">Recurring Expenses</div><div class="card">`;
-      for (const r of d.recurring) {
-        html += `<div class="recurring-row"><div class="recurring-info"><div class="recurring-desc">${esc(r.description)}</div><div class="recurring-detail">${esc(r.category || '')} &middot; ${r.month_count} months</div></div><div class="recurring-amount">~$${r.avg_amount.toFixed(2)}/mo</div></div>`;
-      }
-      html += `</div>`;
-    }
-    if (!html) html = `<div class="empty-state"><div class="icon">&#128202;</div><div class="msg">No expense data for this month</div></div>`;
-    document.getElementById("trends-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("trends-content").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
+    const d = await api(`trends?month=${month}`);
+    if (month !== trends.month) return;
+    trends.d = d;
+    drawTrends();
+  } catch (e) { trends.d ? problem(e) : setBody("trends", failed(e, "reload")); }
+}
+ACT.trendsMonth = (el) => { trends.month = el.dataset.v; loadTrends(); };
+function drawTrends() {
+  const d = trends.d;
+  if (!d) return;
+  setBody("trends", monthBar(d, "trendsMonth", money(d.total), d.income ? `${money(d.income)} received` : "")
+    + (d.breakdown.length ? `<div class="pad"><h2>By category</h2>${d.breakdown.map((b) =>
+      `<button class="bar" data-act="category" data-v="${esc(b.category)}" data-month="${d.month}"><span><span>${esc(b.category)}</span><span>${money(b.total)}</span></span>
+        <span class="track"><i style="width:${b.pct}%"></i></span></button>`).join("")}</div>`
+      : `<div class="pad"><h2>Nothing spent in ${esc(d.label)}</h2></div>`)
+    + (d.recurring.length ? `<div class="pad"><h2>Repeats every month</h2>${d.recurring.map((r) =>
+      `<div class="line"><span><b>${esc(r.description)}</b><small>${esc(facts(r.category, r.times > 1 && `about ${r.times} times a month`))}</small></span><strong>${money(r.per_month)}</strong></div>`).join("")}</div>` : ""));
+}
+
+// ── Bank ────────────────────────────────────────────────────────────────────
+const bank = { accounts: null, status: null, progress: null };
+SCREENS.bank = { draw: () => { setView(`${header("Bank")}<main id="body" class="body"></main>`); drawBank(); }, load: () => loadBank() };
+const loadBank = () => Promise.all([api("bank/accounts"), api("bank/status")])
+  .then(([a, s]) => { bank.accounts = a.accounts; bank.status = s; drawBank(); })
+  .catch((e) => bank.accounts ? problem(e) : setBody("bank", failed(e, "reload")));
+function accountValue(a) {
+  if (a.balance === null) return "Set balance";
+  return a.is_card ? (a.balance < 0 ? `${money(-a.balance)} owed` : a.balance > 0 ? `${money(a.balance)} in credit` : "Nothing owed") : money(a.balance);
+}
+function drawBank() {
+  const { accounts, status: s, progress: p } = bank;
+  if (!accounts) return;
+  if (s.state === "missing" && !accounts.length) {
+    return setBody("bank", empty("Connect your bank emails", "Tally reads the alerts your bank sends you and adds each purchase here. It never signs in to your bank.", button("Connect", "inbox")));
   }
+  const when = s.last_sync ? `Last synced ${ago(s.last_sync)}` : "Not synced yet";
+  setBody("bank", `${p ? `<div class="syncing"><p>${p.total ? `Read ${p.scanned} of ${plural(p.total, "email")}` : "Opening your inbox"}</p>
+      <span class="track" role="progressbar" aria-label="Sync" aria-valuenow="${Math.round(p.pct || 0)}"><i style="width:${p.pct || 0}%"></i></span></div>`
+    : `<p class="pad ${s.state === "error" ? "bad" : "muted"}">${esc(s.state === "error" ? s.error : when)}</p>`}
+    <button class="btn main act" data-act="${s.state === "missing" ? "inbox" : "sync"}"${p ? " disabled" : ""}>${s.state === "missing" ? "Connect your inbox" : p ? "Syncing" : "Sync now"}</button>
+    <div style="height:28px"></div>
+    ${accounts.length ? group("Accounts", accounts.map((a) => `<button class="row" data-act="account" data-id="${a.id}"><span class="name">${esc(a.account_name || a.bank_name)}</span>
+      <span class="val">${accountValue(a)}</span>${icon("chev", 16)}</button>`), "<p>Bank emails never include a balance. Set it once and Tally keeps count from there.</p>") : ""}
+    ${s.state === "missing" ? "" : group("Emails", [`<button class="row" data-act="inbox"><span class="name">Email inbox</span>${icon("chev", 16)}</button>`,
+      `<button class="row" data-act="backfill"><span class="name">Get older purchases</span>${icon("chev", 16)}</button>`])}`);
 }
+ACT.account = (el) => {
+  const a = bank.accounts.find((x) => x.id === +el.dataset.id), set = a.balance !== null;
+  formSheet(a.account_name || a.bank_name, `${set ? `<p class="note">${accountValue(a)}, counted on from ${shortDay(a.balance_anchor_date)}.</p>` : ""}
+    ${field(a.is_card ? "What you owe now" : "Balance now", a.is_card ? "owed" : "balance", set ? (a.is_card ? -a.balance : a.balance).toFixed(2) : "", 'inputmode="text" placeholder="0.00"')}
+    ${SAVE("Save", `<button type="button" class="btn bad" data-act="askRemoveAccount" data-id="${a.id}">Remove</button>`)}`, async (v) => {
+    await api(`bank/accounts/${a.id}/balance`, "POST", v);
+    await closeLayer();
+    snack("Balance saved");
+    refresh();
+  });
+};
+ACT.askRemoveAccount = (el) => {
+  const a = bank.accounts.find((x) => x.id === +el.dataset.id);
+  openSheet(`Remove ${a.account_name || a.bank_name}?`, `<p class="note">Its transactions go too. The next sync brings back the ones your bank emailed you, without the changes you made to them.</p>
+    <div class="btns">${button("Keep it", "close", "")}${button("Remove", "removeAccount", "main bad", `data-id="${a.id}"`)}</div>`);
+};
+ACT.removeAccount = async (el) => {
+  el.disabled = true;
+  try { await api(`bank/accounts/${el.dataset.id}`, "DELETE"); } catch (e) { el.disabled = false; return problem(e); }
+  await closeLayer();
+  snack("Account removed");
+  refresh();
+};
 
-function renderDonut(breakdown, total) {
-  const size = 120, cx = 60, cy = 60, r = 45, sw = 18;
-  const circ = 2 * Math.PI * r;
-  let offset = 0; let paths = '';
-  for (let i = 0; i < Math.min(breakdown.length, 10); i++) {
-    const pct = total > 0 ? breakdown[i].total / total : 0;
-    const len = circ * pct;
-    paths += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${DONUT_COLORS[i % DONUT_COLORS.length]}" stroke-width="${sw}" stroke-dasharray="${len} ${circ - len}" stroke-dashoffset="${-offset}" transform="rotate(-90 ${cx} ${cy})"/>`;
-    offset += len;
-  }
-  return `<svg class="donut-svg" viewBox="0 0 ${size} ${size}">${paths}<text x="${cx}" y="${cy + 4}" text-anchor="middle" font-size="14" font-weight="600" fill="var(--text)">$${total.toFixed(0)}</text></svg>`;
-}
-
-// ══════════════════════════════════════════════════════════════════
-// EVENTS
-// ══════════════════════════════════════════════════════════════════
-async function loadEvents() {
+ACT.backfill = () => openSheet("Get older purchases", `<p class="note">Reads your bank’s alerts from further back. Nothing is added twice. A year can take a few minutes.</p>
+  <div class="group"><div class="rows">${[[90, "Last 3 months"], [180, "Last 6 months"], [365, "Last year"], [1095, "Last 3 years"]].map(([d, t]) =>
+    `<button class="row do" data-act="syncBack" data-v="${d}">${t}</button>`).join("")}</div></div>`);
+ACT.syncBack = async (el) => { await closeLayer(); sync(+el.dataset.v); };
+ACT.sync = () => sync();
+async function sync(days) {
+  if (bank.progress) return;
+  bank.progress = { pct: 0 };
+  drawBank();
+  if (shown() !== "bank") snack("Reading your bank emails", { kind: "work" });
+  const timer = setInterval(async () => {
+    const p = await api("bank/ingest/progress").catch(() => null);
+    if (p?.running && bank.progress) { bank.progress = p; drawBank(); }
+  }, 800);
+  let done;
   try {
-    const d = await api("/events");
-    if (d.events.length === 0) {
-      document.getElementById("events-content").innerHTML = `<div class="empty-state"><div class="icon">&#128197;</div><div class="msg">No events yet</div></div>`;
-      return;
-    }
-    const colors = ["#1a6b3c","#2563eb","#dc2626","#f59e0b","#7c3aed","#14b8a6"];
-    let html = '';
-    for (const e of d.events) {
-      const c = colors[e.color_index % colors.length];
-      const s = e.summary || {};
-      html += `<div class="card event-card" style="border-left-color:${c}" onclick="showEventDetail(${e.id})"><div class="event-name">${esc(e.name)}</div><div class="event-dates">${esc(e.start_date)} to ${esc(e.end_date)}</div><div class="event-summary"><span>&#128176; $${(s.total || 0).toFixed(2)}</span><span>&#128179; ${s.count || 0} txns</span></div></div>`;
-    }
-    document.getElementById("events-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("events-content").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
-  }
+    const r = await api("bank/ingest", "POST", days ? { lookback_days: days } : {});
+    done = () => snack(r.added ? `Added ${plural(r.added, "transaction")}` : "Nothing new");
+  } catch (e) { done = () => problem(e, () => sync(days)); }
+  clearInterval(timer);
+  bank.progress = null;
+  done();
+  activity.d = null;
+  refresh();
 }
 
-async function showEventDetail(id) {
+// ── Settings ────────────────────────────────────────────────────────────────
+const setup = { v: null, status: null };
+SCREENS.settings = {
+  draw: () => { setView(`${header("Settings", "", { pushed: true })}<main id="body" class="body"></main>`); drawSettings(); },
+  load: () => loadSetup().then(drawSettings).catch(problem),
+};
+const loadSetup = async () => { [setup.v, setup.status] = await Promise.all([api("settings"), api("bank/status")]); };
+const setRow = (name, value, act, bad) =>
+  `<button class="row" data-act="${act}"><span class="name">${name}</span><span class="val${bad ? " bad" : ""}">${esc(value)}</span>${icon("chev", 16)}</button>`;
+const doRow = (name, act, bad) => `<button class="row do${bad ? " bad" : ""}" data-act="${act}">${name}</button>`;
+function drawSettings() {
+  const { v, status: s } = setup;
+  if (!v) return;
+  const state = { missing: "Not set up", new: "Not checked yet", ok: "Connected", error: "Needs a look" }[s.state];
+  setBody("settings", group("Your bank", [setRow("Email inbox", state, "inbox", s.state === "error"),
+      setRow("Look back", plural(+v.imap_lookback_days || 30, "day"), "lookback"), ...(s.state === "missing" ? [] : [doRow("Sync now", "sync")])])
+    + group("App", [themeRow(), setRow("Sort with Gemini", v.gemini_api_key ? "On" : "Off", "gemini"), ...appRows()])
+    + group("Your data", [setRow("Cloud backup", !v.cloud_api_key ? "Not set up" : v.cloud_backed_up_at ? ago(v.cloud_backed_up_at) : "Ready", "cloud"),
+      doRow("Export a copy", "export"), doRow("Restore from a copy", "restore"),
+      doRow(v.demo ? "Remove demo data" : "Load demo data", "demo"), doRow("Erase everything", "askErase", true)]));
+}
+const secret = (label, name, saved) => field(label, name, "", `type="password" autocomplete="new-password" placeholder="${saved ? "Saved. Type to replace it" : ""}"`);
+// An empty secret means "keep the saved one".
+const save = (v, ...secrets) => api("settings", "POST", Object.fromEntries(Object.entries(v).filter(([k, x]) => x || !secrets.includes(k))));
+
+ACT.inbox = async () => {
+  try { await loadSetup(); } catch (e) { return problem(e); }
+  const { v, status: s } = setup;
+  formSheet("Email inbox", `<p class="note">Tally reads your Scotiabank alerts and nothing else. It never changes your mail. Gmail needs an app password, not your normal one: turn on 2-step verification, then make one at myaccount.google.com/apppasswords.</p>
+    ${field("Email address", "imap_user", v.imap_user, 'type="email" autocapitalize="none" spellcheck="false"')}${secret("App password", "imap_app_password", v.imap_app_password)}
+    ${field("Mail server", "imap_host", v.imap_host, 'inputmode="url" autocapitalize="none" spellcheck="false"')}${field("Mailbox", "imap_mailbox", v.imap_mailbox, 'autocapitalize="none" spellcheck="false"')}
+    ${SAVE("Save and check")}`, async (x) => {
+    $("#note").classList.remove("bad");
+    $("#note").textContent = "Checking";
+    await save({ ...x, imap_host: x.imap_host || "imap.gmail.com", imap_mailbox: x.imap_mailbox || "INBOX" }, "imap_app_password");
+    await api("bank/check", "POST");
+    await closeLayer();
+    snack("Your inbox is connected", { action: "Sync now", onAction: () => sync() });
+    refresh();
+  });
+  if (s.state === "error") { $("#note").textContent = s.error; $("#note").classList.add("bad"); }
+};
+ACT.lookback = () => formSheet("Look back", `<p class="note">How far back each sync reads. A longer look is slower. Nothing is added twice.</p>
+  ${field("Days", "imap_lookback_days", setup.v.imap_lookback_days, 'inputmode="numeric"')}${SAVE()}`, async (x) => {
+  await save(x);
+  await closeLayer();
+  snack("Saved");
+  refresh();
+});
+ACT.gemini = () => formSheet("Sort with Gemini", `<p class="note">When you add something Tally can’t place, it sends the description to Google’s Gemini to pick a category. Bank emails are never sent. Keys are free at aistudio.google.com.</p>
+  ${secret("API key", "gemini_api_key", setup.v.gemini_api_key)}${SAVE("Save", setup.v.gemini_api_key ? '<button type="button" class="btn" data-act="geminiOff">Turn off</button>' : "")}`, async (x) => {
+  if (!x.gemini_api_key) throw new Error("Paste a key first.");
+  await save(x);
+  await closeLayer();
+  snack("Gemini is on");
+  refresh();
+});
+ACT.geminiOff = async () => {
+  try { await save({ gemini_api_key: "" }); } catch (e) { return problem(e); }
+  await closeLayer();
+  snack("Gemini is off");
+  refresh();
+};
+
+ACT.cloud = () => {
+  const { v } = setup;
+  formSheet("Cloud backup", `<p class="note">Keeps a copy of your transactions and plans at jsonbin.io, a separate company. It is private to your key but not encrypted.</p>
+    ${secret("JSONBin key", "cloud_api_key", v.cloud_api_key)}${field("Bin ID", "cloud_bin_id", v.cloud_bin_id, 'placeholder="Filled in after the first backup" autocapitalize="none" spellcheck="false"')}
+    ${SAVE("Back up now", v.cloud_bin_id ? '<button type="button" class="btn" data-act="cloudRestore">Restore</button>' : "")}`, async (x) => {
+    await save(x, "cloud_api_key");
+    await api("cloud/backup", "POST");
+    await closeLayer();
+    snack("Backed up");
+    refresh();
+  });
+};
+const restored = (r) => snack(r.transactions ? `Restored ${plural(r.transactions, "transaction")}` : "Restored. No transactions were missing");
+ACT.cloudRestore = async (el) => {
+  el.disabled = true;
   try {
-    const e = await api(`/events/${id}`);
-    const modal = document.getElementById("modal-root");
-    let txnHtml = '';
-    for (const t of (e.transactions || [])) txnHtml += txnRowHtml(t);
-    if (!txnHtml) txnHtml = '<div style="padding:12px;color:var(--text-muted)">No transactions</div>';
-    const s = e.summary || {};
-    modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()" style="max-height:80vh;overflow-y:auto"><h3>${esc(e.name)}</h3><div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">${esc(e.start_date)} to ${esc(e.end_date)}</div><div style="font-size:14px;font-weight:600;margin-bottom:8px">Total: $${(s.total || 0).toFixed(2)} (${s.count} txns)</div>${txnHtml}<div class="modal-btns"><button class="cancel" onclick="deleteEvent(${e.id})">Delete</button><button class="confirm" onclick="closeModal()">Close</button></div></div></div>`;
-  } catch (e) { alert(e.message); }
-}
-
-async function showAddEvent() {
-  const modal = document.getElementById("modal-root");
-  const today = new Date().toISOString().slice(0, 10);
-  modal.innerHTML = `<div class="modal-overlay" onclick="closeModal()"><div class="modal" onclick="event.stopPropagation()"><h3>New Event</h3><div class="form-group"><input type="text" id="evt-name" placeholder="Event name"></div><div class="form-group"><input type="date" id="evt-start" value="${today}"></div><div class="form-group"><input type="date" id="evt-end" value="${today}"></div><div class="form-group"><input type="text" id="evt-keyword" placeholder="Location keyword (auto-match)"></div><div class="modal-btns"><button class="cancel" onclick="closeModal()">Cancel</button><button class="confirm" onclick="doAddEvent()">Create</button></div></div></div>`;
-}
-
-async function doAddEvent() {
-  const name = document.getElementById("evt-name").value;
-  if (!name) return alert("Name required");
+    await save(values(el.closest("form")), "cloud_api_key");
+    const r = await api("cloud/restore", "POST");
+    await closeLayer();
+    restored(r);
+    refresh();
+  } catch (e) { el.disabled = false; $("#note").textContent = e.message; $("#note").classList.add("bad"); }
+};
+ACT.export = async () => {
   try {
-    await api("/events", { method: "POST", body: { name, start_date: document.getElementById("evt-start").value, end_date: document.getElementById("evt-end").value, location_keyword: document.getElementById("evt-keyword").value } });
-    closeModal(); loadEvents();
-  } catch (e) { alert(e.message); }
-}
+    const d = await api("data/export");
+    const a = Object.assign(document.createElement("a"), {
+      href: URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" })),
+      download: `tally-${d.exported_at.slice(0, 10)}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    snack("Copy saved to your downloads");
+  } catch (e) { problem(e); }
+};
+ACT.restore = () => {
+  const pick = Object.assign(document.createElement("input"), { type: "file", accept: ".json,application/json" });
+  pick.onchange = async () => {
+    try {
+      let copy;
+      try { copy = JSON.parse(await pick.files[0].text()); } catch { throw new Error("That file is not a Tally copy."); }
+      restored(await api("data/import", "POST", copy));
+      refresh();
+    } catch (e) { problem(e); }
+  };
+  pick.click();
+};
+ACT.demo = async (el) => {
+  const remove = setup.v.demo;
+  el.disabled = true;
+  try { await api("data/demo", remove ? "DELETE" : "POST"); } catch (e) { problem(e); }
+  snack(remove ? "Demo data removed" : "Demo data loaded");
+  refresh();
+};
+ACT.askErase = () => openSheet("Erase everything?", `<p class="note">Every transaction, account, budget, goal and event goes for good. Your inbox and other settings stay.</p>
+  ${button("Export a copy first", "export", "full")}<div class="btns">${button("Keep it all", "close", "")}${button("Erase", "erase", "main bad")}</div>`);
+ACT.erase = async (el) => {
+  el.disabled = true;
+  try { await api("data/clear", "POST", {}); } catch (e) { el.disabled = false; return problem(e); }
+  home = activity.d = trends.d = plan.budgets = plan.goals = plan.events = bank.accounts = null;
+  await closeLayer();
+  snack("Everything is erased");
+  refresh();
+};
 
-async function deleteEvent(id) {
-  if (!confirm("Delete this event?")) return;
-  try { await api(`/events/${id}`, { method: "DELETE" }); closeModal(); loadEvents(); } catch (e) { alert(e.message); }
-}
-
-// ══════════════════════════════════════════════════════════════════
-// BANK
-// ══════════════════════════════════════════════════════════════════
-async function loadBankAccounts() {
-  try {
-    const d = await api("/bank/accounts");
-    let html = `<div class="card">
-      <div class="setting-hint" style="margin-bottom:10px">Tally reads your Scotiabank alert emails and turns them into transactions. Set up your inbox in Settings, then sync.</div>
-      <div class="setting-group">
-        <div class="setting-label">Sync window</div>
-        <select id="sync-window" onchange="document.getElementById('sync-window-custom').style.display = this.value==='custom' ? 'block' : 'none'">
-          <option value="">Default (Settings)</option>
-          <option value="90">Last 3 months</option>
-          <option value="180">Last 6 months</option>
-          <option value="365">Last 1 year</option>
-          <option value="custom">Custom…</option>
-        </select>
-        <input type="number" id="sync-window-custom" min="1" placeholder="days" style="display:none;margin-top:6px">
-      </div>
-      <div class="btn-row">
-        <button class="btn-success" onclick="syncEmail()">&#128231; Sync Alert Emails</button>
-        <button class="btn-outline" onclick="mockBankConnect()">Load Demo Data</button>
-      </div>
-      <div id="ingest-status" style="margin-top:8px"></div>
-    </div>`;
-    if (d.accounts.length === 0) {
-      html += `<div class="empty-state"><div class="icon">&#127974;</div><div class="msg">No accounts yet — run a sync</div></div>`;
-    } else {
-      for (const a of d.accounts) {
-        const bal = (a.balance === null || a.balance === undefined)
-          ? `<span style="color:var(--text-muted)">no balance set</span>`
-          : `$${Number(a.balance).toFixed(2)}`;
-        html += `<div class="card bank-card">
-          <div class="bank-icon">&#127974;</div>
-          <div class="bank-info">
-            <div class="bank-name">${esc(a.account_name || a.bank_name)}</div>
-            <div class="bank-detail">Balance: ${bal}${a.balance_anchor_date ? ` &middot; as of ${esc(a.balance_anchor_date)}` : ''}</div>
-            <div class="bank-detail">Last sync: ${a.last_sync ? new Date(a.last_sync).toLocaleDateString() : 'never'}</div>
-          </div>
-          <div style="display:flex;gap:4px;flex-direction:column">
-            <button class="btn-sm btn-outline" onclick="setBalance(${a.id})">Set balance</button>
-            <button class="btn-sm btn-outline" onclick="deleteBankAccount(${a.id})" style="color:var(--error);border-color:var(--error)">Remove</button>
-          </div>
-        </div>`;
-      }
-      html += `<div class="setting-hint" style="padding:0 4px">Debit alerts carry no merchant, so those rows show "Interac Debit" — edit them from Transactions. No alert carries a running balance; set it manually above and Tally derives it forward.</div>`;
-    }
-    document.getElementById("bank-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("bank-content").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
-  }
-}
-
-async function syncFromSettings() {
-  // Persist the fields first so the sync uses the lookback/creds just entered,
-  // then ingest. Long backfills (lookback 365) can take a couple of minutes.
-  await saveAllSettings();
-  showStatus("imap-sync-status", "Syncing… (a year backfill can take 1–3 min)", "ok");
-  try {
-    const d = await api("/bank/ingest", { method: "POST" });
-    showStatus("imap-sync-status", `Scanned ${d.scanned}, added ${d.added}, skipped ${d.skipped} (already seen).`, "ok");
-    loadDashboard();
-  } catch (e) { showStatus("imap-sync-status", e.message, "err"); }
-}
-
-async function syncEmail() {
-  const sel = document.getElementById("sync-window");
-  const body = {};
-  if (sel) {
-    let days = sel.value;
-    if (days === "custom") days = (document.getElementById("sync-window-custom").value || "").trim();
-    if (days) {
-      const n = parseInt(days, 10);
-      if (isNaN(n) || n < 1) { showStatus("ingest-status", "Enter a valid number of days.", "err"); return; }
-      body.lookback_days = n;
-    }
-  }
-  const statusEl = document.getElementById("ingest-status");
-  statusEl.innerHTML = `
-    <div style="background:var(--border,#ddd);border-radius:6px;height:10px;overflow:hidden;margin:4px 0">
-      <div id="sync-bar" style="height:100%;width:0%;background:var(--success,#1a6b3c);transition:width .3s"></div>
-    </div>
-    <div id="sync-msg" class="setting-hint">Starting…</div>`;
-
-  let polling = true;
-  (async function poll() {
-    while (polling) {
-      try {
-        const p = await api("/bank/ingest/progress");
-        const bar = document.getElementById("sync-bar");
-        const msg = document.getElementById("sync-msg");
-        if (p.total > 0 && bar) bar.style.width = p.pct + "%";
-        if (msg) msg.textContent = p.total > 0
-          ? `${p.scanned}/${p.total} scanned · ${p.added} added · ${p.skipped} skipped`
-          : "Connecting to inbox…";
-      } catch (e) { /* keep polling */ }
-      await new Promise((r) => setTimeout(r, 700));
-    }
-  })();
-
-  try {
-    const d = await api("/bank/ingest", { method: "POST", body });
-    polling = false;
-    const bar = document.getElementById("sync-bar");
-    if (bar) bar.style.width = "100%";
-    const msg = document.getElementById("sync-msg");
-    if (msg) msg.textContent = `Done — scanned ${d.scanned}, added ${d.added}, skipped ${d.skipped} (already seen).`;
-    loadDashboard();
-    // Refresh account cards (balances) after a beat so the result stays readable.
-    setTimeout(loadBankAccounts, 3000);
-  } catch (e) {
-    polling = false;
-    showStatus("ingest-status", e.message, "err");
-  }
-}
-
-async function setBalance(id) {
-  const val = prompt("Current balance for this account (e.g. 1234.56):");
-  if (val === null) return;
-  const balance = parseFloat(val);
-  if (isNaN(balance)) { alert("Enter a number."); return; }
-  try {
-    await api(`/bank/accounts/${id}/balance`, { method: "POST", body: { balance } });
-    loadBankAccounts();
-    loadDashboard();
-  } catch (e) { alert(e.message); }
-}
-
-async function mockBankConnect() {
-  try {
-    const d = await api("/bank/connect/mock", { method: "POST", body: { username: "demo", password: "demo" } });
-    if (d.message) alert(d.message);
-    else alert(`Loaded ${d.accounts} accounts, ${d.transactions} transactions.`);
-    loadBankAccounts();
-    loadDashboard();
-  } catch (e) { alert(e.message); }
-}
-
-async function deleteBankAccount(id) {
-  if (!confirm("Remove this account and all its transactions?")) return;
-  try {
-    await api(`/bank/accounts/${id}`, { method: "DELETE" });
-    loadBankAccounts();
-    loadDashboard();
-  } catch (e) { alert(e.message); }
-}
-
-// ══════════════════════════════════════════════════════════════════
-// SETTINGS
-// ══════════════════════════════════════════════════════════════════
-async function loadSettings() {
-  try {
-    const d = await api("/settings");
-    const isDark = localStorage.getItem("cs_dark") === "1";
-    let html = `
-      <div class="card">
-        <div class="toggle-row">
-          <div class="toggle-label">Dark Mode</div>
-          <button class="toggle ${isDark ? 'on' : ''}" onclick="toggleDark(this)"></button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Classification</div>
-        <div class="setting-group">
-          <div class="setting-label">Gemini API Key</div>
-          <input type="password" id="set-gemini" placeholder="${d.gemini_api_key === '***' ? 'Saved (hidden)' : 'For auto-classification'}">
-          <div class="setting-hint">Free at aistudio.google.com — classifies unknown transactions</div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Email Inbox (bank alerts)</div>
-        <div class="setting-hint" style="margin-bottom:10px">Tally reads Scotiabank alert emails over IMAP. Use a Gmail <b>app password</b> (needs 2-step verification on), not your normal password. Read-only.</div>
-        <div class="setting-group">
-          <div class="setting-label">IMAP Host</div>
-          <input type="text" id="set-imap-host" value="${esc(d.imap_host || 'imap.gmail.com')}" placeholder="imap.gmail.com">
-        </div>
-        <div class="setting-group">
-          <div class="setting-label">Email Address</div>
-          <input type="text" id="set-imap-user" value="${esc(d.imap_user || '')}" placeholder="you@gmail.com">
-        </div>
-        <div class="setting-group">
-          <div class="setting-label">App Password</div>
-          <input type="password" id="set-imap-pass" placeholder="${d.imap_app_password === '***' ? 'Saved (hidden)' : '16-char Gmail app password'}">
-        </div>
-        <div class="setting-group">
-          <div class="setting-label">Mailbox</div>
-          <input type="text" id="set-imap-mailbox" value="${esc(d.imap_mailbox || 'INBOX')}" placeholder="INBOX">
-        </div>
-        <div class="setting-group">
-          <div class="setting-label">Lookback (days)</div>
-          <input type="text" id="set-imap-lookback" value="${esc(d.imap_lookback_days || '30')}" placeholder="30">
-          <div class="setting-hint">How far back each sync scans. Dedup means re-scanning is safe. Set 365 once to backfill a year.</div>
-        </div>
-        <button class="btn-success" style="width:100%" onclick="syncFromSettings()">&#128231; Save &amp; Sync Now</button>
-        <div id="imap-sync-status" style="margin-top:8px"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Cloud Backup</div>
-        <div class="setting-group">
-          <div class="setting-label">JSONBin API Key</div>
-          <input type="password" id="set-cloud-key" placeholder="${d.cloud_api_key === '***' ? 'Saved (hidden)' : 'jsonbin.io API key'}">
-        </div>
-        <div class="setting-group">
-          <div class="setting-label">Bin ID</div>
-          <input type="text" id="set-cloud-bin" value="${esc(d.cloud_bin_id || '')}" placeholder="Auto-created on first backup">
-        </div>
-        <div class="btn-row">
-          <button class="btn-success" onclick="cloudBackup()">Backup</button>
-          <button class="btn-outline" onclick="cloudRestore()">Restore</button>
-        </div>
-        <div id="cloud-status"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-title">Data Management</div>
-        <div class="btn-row" style="margin-bottom:8px">
-          <button class="btn-outline" onclick="exportData()">Export JSON</button>
-          <button class="btn-outline" onclick="seedDemo()">Load Demo Data</button>
-        </div>
-        <button class="btn-danger btn-sm" style="width:100%;padding:10px" onclick="confirmClear()">Clear All Data</button>
-      </div>
-
-      <button class="btn-primary" onclick="saveAllSettings()" style="margin-bottom:12px">Save All Settings</button>
-      <div id="settings-status"></div>
-    `;
-    document.getElementById("settings-content").innerHTML = html;
-  } catch (e) {
-    document.getElementById("settings-content").innerHTML = `<div class="empty-state"><div class="msg">${esc(e.message)}</div></div>`;
-  }
-}
-
-function toggleDark(btn) {
-  const isDark = document.body.classList.toggle("dark");
-  btn.classList.toggle("on", isDark);
-  localStorage.setItem("cs_dark", isDark ? "1" : "0");
-}
-
-async function saveAllSettings() {
-  const body = {};
-  const gemini = document.getElementById("set-gemini").value;
-  const imapPass = document.getElementById("set-imap-pass").value;
-  if (gemini) body.gemini_api_key = gemini;
-  body.imap_host = document.getElementById("set-imap-host").value;
-  body.imap_user = document.getElementById("set-imap-user").value;
-  if (imapPass) body.imap_app_password = imapPass;
-  body.imap_mailbox = document.getElementById("set-imap-mailbox").value;
-  body.imap_lookback_days = document.getElementById("set-imap-lookback").value;
-  try {
-    await api("/settings", { method: "POST", body });
-    showStatus("settings-status", "Settings saved!", "ok");
-  } catch (e) { showStatus("settings-status", e.message, "err"); }
-}
-
-async function cloudBackup() {
-  const key = document.getElementById("set-cloud-key").value;
-  const bin = document.getElementById("set-cloud-bin").value;
-  if (key) await api("/settings", { method: "POST", body: { cloud_api_key: key, cloud_bin_id: bin } });
-  try {
-    const d = await api("/cloud/backup", { method: "POST" });
-    if (d.success) {
-      showStatus("cloud-status", "Backup complete!", "ok");
-      if (d.bin_id) document.getElementById("set-cloud-bin").value = d.bin_id;
-    } else showStatus("cloud-status", d.error, "err");
-  } catch (e) { showStatus("cloud-status", e.message, "err"); }
-}
-
-async function cloudRestore() {
-  const key = document.getElementById("set-cloud-key").value;
-  const bin = document.getElementById("set-cloud-bin").value;
-  if (key) await api("/settings", { method: "POST", body: { cloud_api_key: key, cloud_bin_id: bin } });
-  if (!confirm("Import data from cloud backup?")) return;
-  try {
-    const d = await api("/cloud/restore", { method: "POST" });
-    if (d.success) showStatus("cloud-status", "Restore complete!", "ok");
-    else showStatus("cloud-status", d.error, "err");
-  } catch (e) { showStatus("cloud-status", e.message, "err"); }
-}
-
-async function exportData() {
-  try {
-    const d = await api("/data/export");
-    const blob = new Blob([JSON.stringify(d, null, 2)], { type: "application/json" });
-    const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
-    a.download = `tally-export-${new Date().toISOString().slice(0,10)}.json`; a.click();
-  } catch (e) { alert(e.message); }
-}
-
-async function confirmClear() {
-  if (!confirm("This will delete ALL data. Are you sure?")) return;
-  if (!confirm("Really? This cannot be undone.")) return;
-  try {
-    await api("/data/clear", { method: "POST", body: {} });
-    alert("All data cleared.");
-    loadDashboard();
-  } catch (e) { alert(e.message); }
-}
-
-async function seedDemo() {
-  try {
-    await api("/data/demo", { method: "POST" });
-    alert("Demo data loaded!");
-    loadDashboard(); loadMonthOptions();
-  } catch (e) { alert(e.message); }
-}
-
-// ══════════════════════════════════════════════════════════════════
-// HELPERS
-// ══════════════════════════════════════════════════════════════════
-function closeModal() { document.getElementById("modal-root").innerHTML = ""; }
-
-function showStatus(id, msg, type) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.className = "status-msg " + type;
-  el.textContent = msg;
-  setTimeout(() => { el.textContent = ""; el.className = "status-msg"; }, 4000);
-}
-
-function renderMonthNav(containerId, month, onChange) {
-  const d = new Date(month + "-01");
-  const label = d.toLocaleDateString("en", { year: "numeric", month: "long" });
-  document.getElementById(containerId).innerHTML = `<div class="month-nav"><button onclick="navMonth('${containerId}', '${month}', -1)">&#9664;</button><div class="month-label">${label}</div><button onclick="navMonth('${containerId}', '${month}', 1)">&#9654;</button></div>`;
-  document.getElementById(containerId)._onChange = onChange;
-}
-
-function navMonth(containerId, current, delta) {
-  const [y, m] = current.split("-").map(Number);
-  let nm = m + delta, ny = y;
-  if (nm > 12) { nm = 1; ny++; }
-  if (nm < 1) { nm = 12; ny--; }
-  const newMonth = `${ny}-${String(nm).padStart(2, "0")}`;
-  const fn = document.getElementById(containerId)._onChange;
-  if (fn) fn(newMonth);
-}
+// ── Start ───────────────────────────────────────────────────────────────────
+show("home");

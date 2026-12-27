@@ -1,25 +1,10 @@
 /* CineQueue PWA — thin client, all logic in the API */
 "use strict";
 
-const API = "api";
 const TABS = [["watch", "Watch", "screen"], ["suggest", "Suggest", "cards"], ["downloads", "Downloads", "down"],
               ["friends", "Friends", "people"], ["stats", "Stats", "bars"]];
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
-async function api(path, method = "GET", body) {
-  let r;
-  try {
-    r = await fetch(`${API}/${path}`, {
-      method, keepalive: method !== "GET",      // still sent if the app is being closed
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body && JSON.stringify(body),
-    });
-  } catch { throw new Error("Couldn’t reach CineQueue."); }
-  const data = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Something went wrong.");
-  return data;
-}
-
 const proxied = (url) => `${API}/poster?url=${encodeURIComponent(url)}`;
 const blank = (title) => `<div class="poster blank" aria-hidden="true">${esc(title)}</div>`;
 function poster(m) {
@@ -34,72 +19,15 @@ document.addEventListener("error", (e) => {
 }, true);
 
 const hours = (min) => !min ? "" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
-const facts = (...xs) => xs.filter(Boolean).join(", ");
-const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 function country(code) {
   const c = { UK: "GB" }[code] || code;
   try { return new Intl.DisplayNames(["en"], { type: "region" }).of(c); } catch { return code; }
-}
-function ago(iso) {
-  const min = Math.round((Date.now() - new Date(iso)) / 60000);
-  if (!iso || isNaN(min)) return "";
-  if (min < 1) return "just now";
-  if (min < 60) return `${min} min ago`;
-  if (min < 60 * 24) return `${Math.round(min / 60)} h ago`;
-  const days = Math.round(min / 1440);
-  return days === 1 ? "yesterday" : days < 30 ? `${days} days ago`
-    : new Date(iso).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
 }
 const frames = (pct, n = 22) => {
   const on = pct > 0 ? Math.max(1, Math.round(n * Math.min(pct, 100) / 100)) : 0;
   return `<div class="frames" role="img" aria-label="${Math.round(pct)} percent">${
     Array.from({ length: n }, (_, i) => `<i${i < on ? ' class="on"' : ""}></i>`).join("")}</div>`;
 };
-const failed = (e, act) => empty("That didn’t load", e.message, button("Try again", act));
-
-// ── Moving around ───────────────────────────────────────────────────────────
-let tab = "watch";          // the tab underneath
-let page = null;            // a pushed page on top of it: settings, logs, friend
-const shown = () => page || tab;
-const SCREENS = {};         // name -> { draw(), load() }
-
-function header(title, buttons = "", { pushed = false } = {}) {
-  return pushed
-    ? `<header class="top pushed">${iconButton("back", "Back", "close")}<h1>${esc(title)}</h1>${buttons}</header>`
-    : `<header class="top band"><h1>${esc(title)}</h1>${buttons}${iconButton("gear", "Settings", "settings")}</header>`;
-}
-
-function setView(html) {
-  $("#view").innerHTML = html;
-  $("#nav").hidden = !!page;
-  $("#snack").className = page ? "low" : tab === "suggest" ? "high" : "";
-  paintStatusBar();
-}
-// Redraw the scrolling part only, so the header and scroll position stay put.
-function setBody(name, html) {
-  if (shown() === name && $("#body")) $("#body").innerHTML = html;
-}
-
-function show(name) {
-  tab = name;
-  $("#nav").innerHTML = TABS.map(([id, label, i]) =>
-    `<button data-act="tab" data-v="${id}"${id === tab ? ' aria-current="page"' : ""}>${icon(i, 23)}${label}</button>`).join("");
-  SCREENS[name].draw();
-  SCREENS[name].load();
-}
-ACT.tab = (el) => {
-  if (el.dataset.v === tab) return $("#body")?.scrollTo({ top: 0, behavior: "smooth" });
-  show(el.dataset.v);
-};
-function pushPage(name) {
-  const under = page;
-  page = name;
-  pushLayer(() => { page = under; const s = SCREENS[shown()]; s.draw(); s.load(); });
-  SCREENS[name].draw();
-  SCREENS[name].load();
-}
-ACT.settings = () => pushPage("settings");
-
 // ── Films ───────────────────────────────────────────────────────────────────
 let films = [];             // what data-film numbers point at
 const resetFilms = () => { films = []; };
@@ -249,7 +177,7 @@ ACT.hideSeen = () => { watch.hideSeen = !watch.hideSeen; localStorage.setItem("c
 const SWIPE = 90;           // px of drag that counts as a decision
 const deck = { cards: [], log: [], state: {}, loading: false, failed: null, sending: Promise.resolve(), timer: null };
 
-SCREENS.suggest = { draw: drawSuggest, load: () => { if (deck.cards.length < 5) dealMore(); } };
+SCREENS.suggest = { snack: "high", draw: drawSuggest, load: () => { if (deck.cards.length < 5) dealMore(); } };
 function drawSuggest() {
   const disc = (act, label, i, size, cls = "") =>
     `<button class="disc ${cls}" data-act="${act}" aria-label="${label}">${icon(i, size, 2.4)}</button>`;
@@ -669,7 +597,7 @@ const CONNECTIONS = {
     "Lets you turn things on and off below. It uses the same address as Plex."],
 };
 const SERVICES = [["plex", "Plex"], ["qbit_proj", "VPN and qBittorrent"], ["arr_proj", "Radarr, Sonarr, Prowlarr"]];
-const setup = { values: {}, conn: null, services: null, servicesNote: "", build: "", editing: null, install: null };
+const setup = { values: {}, conn: null, services: null, servicesNote: "", build: "", editing: null };
 
 SCREENS.settings = { draw: () => { setView(`${header("Settings", "", { pushed: true })}<main id="body" class="body"></main>`); drawSettings(); }, load: loadSettings };
 function loadSettings() {
@@ -701,13 +629,11 @@ function drawSettings() {
   setBody("settings", group("Connections", conn)
     + group("Running on the NAS", svc, setup.servicesNote ? `<p>${esc(setup.servicesNote)}</p>` : "")
     + group("App", [
-      `<div class="row"><span class="name">Theme</span>${seg("Theme", "theme", [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]], themeChoice())}</div>`,
+      themeRow(),
       `<button class="row" data-act="logs"><span class="name">Server logs</span>${icon("chev", 16)}</button>`,
-      setup.install ? '<button class="row do" data-act="install">Add to home screen</button>' : "",
-      '<button class="row do" data-act="update">Update the app</button>',
-    ].filter(Boolean), setup.build ? `<p>This version is from ${esc(setup.build)}.</p>` : ""));
+      ...appRows(),
+    ], setup.build ? `<p>This version is from ${esc(setup.build)}.</p>` : ""));
 }
-ACT.theme = (el) => { setTheme(el.dataset.v); drawSettings(); };
 
 ACT.conn = (el) => {
   const id = setup.editing = el.dataset.v, [name, fields, about] = CONNECTIONS[id], c = setup.conn?.[id];
@@ -793,26 +719,6 @@ function drawLogs() {
       `<div class="log ${esc(l.level)}"><small>${esc(l.ts.replace("T", " "))}, ${esc(l.source)}</small><b>${esc(l.message)}</b></div>`).join("")
       : empty(logs.only === "all" ? "No logs yet" : "No problems")}</main>`);
 }
-
-// ── Installing and updating ─────────────────────────────────────────────────
-addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); setup.install = e; drawSettings(); });
-ACT.install = async () => { setup.install.prompt(); await setup.install.userChoice; setup.install = null; drawSettings(); };
-
-// Clearing the cache AND removing the worker is the only reliable way out of a
-// stale copy from inside the app.
-ACT.update = async () => {
-  snack("Updating", { kind: "work" });
-  try {
-    navigator.serviceWorker?.controller?.postMessage("clear-cache");
-    await Promise.all((await caches.keys()).map((k) => caches.delete(k)));
-    const regs = await navigator.serviceWorker.getRegistrations();
-    await Promise.all(regs.map((r) => r.unregister()));
-    // A plain reload can still be answered from the HTTP cache.
-    const url = new URL(location.href);
-    url.searchParams.set("fresh", Date.now());
-    location.replace(url);
-  } catch { problem(new Error("Couldn’t update the app."), ACT.update); }
-};
 
 // ── Start ───────────────────────────────────────────────────────────────────
 // Older versions kept a copy of every setting on the phone, the TMDB key included.

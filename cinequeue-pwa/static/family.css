@@ -1,4 +1,4 @@
-/* Shared design for Tally, CineQueue and Bookworm.
+/* Shared design for Tally, CineQueue and Bookworm, one identical copy in each.
    Each app sets its own colours in style.css; everything here is common. */
 @font-face { font-family: "Hanken Grotesk"; src: url("fonts/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
   font-weight: 100 900; font-display: swap; }
@@ -42,6 +42,10 @@ button:disabled { opacity: .5; }
 .nav [aria-current] { color: var(--accent); font-weight: 700; box-shadow: inset 0 3px 0 var(--accent); }
 .nav [aria-current] .i { stroke-width: 2.1; }
 .nav :focus-visible { outline-offset: -4px; }
+
+.find { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: #fff; color: #1d1b20; appearance: none; }
+.find::placeholder { color: #5f5c63; opacity: 1; }
+.top.finding { padding-left: 12px; }
 
 /* Messages: one place, one style */
 #snack { position: fixed; z-index: 20; left: 12px; right: 12px; bottom: calc(80px + env(safe-area-inset-bottom));

@@ -17,6 +17,7 @@ from __future__ import annotations
 import email
 import imaplib
 import re
+import socket
 from datetime import datetime, timedelta
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
@@ -160,6 +161,50 @@ def _extract_text(msg: email.message.Message) -> str:
     return re.sub(r"<[^>]+>", " ", html)
 
 
+def _connect(host: str) -> imaplib.IMAP4_SSL:
+    # The timeout argument arrived in Python 3.9 and the NAS runs 3.8.
+    before = socket.getdefaulttimeout()
+    socket.setdefaulttimeout(30)
+    try:
+        return imaplib.IMAP4_SSL(host)
+    finally:
+        socket.setdefaulttimeout(before)
+
+
+def explain(error: Exception) -> str:
+    """What went wrong, in words that say what to do about it."""
+    if isinstance(error, RuntimeError):
+        return str(error)
+    if isinstance(error, (socket.gaierror, ConnectionRefusedError)):
+        return "The mail server could not be found. Check its address."
+    if isinstance(error, socket.timeout):
+        return "The mail server took too long to answer. Try again."
+    if isinstance(error, imaplib.IMAP4.error):
+        text = str(error).lower()
+        if "auth" in text or "credential" in text or "login" in text or "password" in text:
+            return "The mail server refused the sign-in. Check the address and app password."
+    return "The inbox could not be read. Try again."
+
+
+def check_inbox(db) -> None:
+    """Sign in and open the mailbox, or raise."""
+    user, password = db.get_setting("imap_user"), db.get_setting("imap_app_password")
+    mailbox = db.get_setting("imap_mailbox", "INBOX")
+    if not user or not password:
+        raise RuntimeError("Add your email address and app password first.")
+    conn = _connect(db.get_setting("imap_host", "imap.gmail.com"))
+    try:
+        conn.login(user, password)
+        typ, _ = conn.select('"' + mailbox.replace('"', "") + '"', readonly=True)
+        if typ != "OK":
+            raise RuntimeError(f"There is no mailbox called {mailbox}.")
+    finally:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+
 def fetch_and_ingest(db, lookback_days: int = 30, limit: int = 300,
                      progress: dict | None = None) -> dict:
     """Connect over IMAP, parse Scotiabank alerts since `lookback_days` ago, and
@@ -176,18 +221,21 @@ def fetch_and_ingest(db, lookback_days: int = 30, limit: int = 300,
     password = db.get_setting("imap_app_password")
     mailbox = db.get_setting("imap_mailbox", "INBOX")
     if not user or not password:
-        raise RuntimeError("Email not configured — set your address and app password in Settings.")
+        raise RuntimeError("Add your email address and app password first.")
 
     since = (datetime.now() - timedelta(days=lookback_days)).strftime("%d-%b-%Y")
-    conn = imaplib.IMAP4_SSL(host)
+    conn = _connect(host)
     added = skipped = 0
     touched: set[int] = set()
     try:
         conn.login(user, password)
-        conn.select(mailbox)
+        # readonly: opening an alert here must not mark it as read in the inbox.
+        typ, _ = conn.select('"' + mailbox.replace('"', "") + '"', readonly=True)
+        if typ != "OK":
+            raise RuntimeError(f"There is no mailbox called {mailbox}.")
         typ, data = conn.search(None, "FROM", SENDER, "SINCE", since)
         if typ != "OK":
-            raise RuntimeError(f"IMAP search failed: {typ}")
+            raise RuntimeError("The inbox could not be searched.")
         ids = data[0].split()[-limit:]
         _bump(total=len(ids), scanned=0, added=0, skipped=0)
         for num in ids:
@@ -203,23 +251,18 @@ def fetch_and_ingest(db, lookback_days: int = 30, limit: int = 300,
                 continue
             try:
                 dt = parsedate_to_datetime(msg.get("Date"))
+                if dt.tzinfo:  # often UTC, which is already tomorrow on a Toronto evening
+                    dt = dt.astimezone()
             except Exception:
                 dt = datetime.now()
             parsed = parse_alert(_decode(msg.get("Subject")), _extract_text(msg), dt)
             if not parsed:
                 continue
             acct_id = db.get_or_create_email_account(parsed["account"])
-            # Category: local keyword rules only (offline); Gemini is not called per
-            # row during bulk ingest. apply_classification_rules runs once at the end.
-            result = db.classify_description(parsed["description"])
-            if parsed["type"] == "transfer":
-                category = "Transfer"
-            elif result:
-                category = result[0]
-            else:
-                category = "Other"
+            # Local rules only: nothing is sent to Gemini during a sync.
+            category, type_ = db.file_under(parsed["description"], parsed["type"], parsed["source"])
             db.add_transaction(
-                amount=parsed["amount"], type_=parsed["type"], category=category,
+                amount=parsed["amount"], type_=type_, category=category,
                 description=parsed["description"], trans_date=parsed["date"],
                 source=parsed["source"], bank_account_id=acct_id, external_id=msgid,
             )

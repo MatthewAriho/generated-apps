@@ -1,7 +1,7 @@
 # Tally PWA — Status (2026-12-18)
 
 Forked from `clearspend-pwa` and reworked to drop Plaid. Same budgeting app
-(Home / Txns / Budget / Goals / Trends / Events / Bank / Settings), but the live
+(Home / Activity / Plan / Trends / Bank), but the live
 bank feed now comes from **parsing Scotiabank alert emails over IMAP** instead
 of the Plaid aggregator + Flask proxy.
 
@@ -37,7 +37,7 @@ are the simplest live source that needs no aggregator.
 1. Gmail: enable 2-step verification, mint a 16-char **app password**.
 2. Settings tab → Email Inbox: host `imap.gmail.com`, your address, the app
    password, mailbox `INBOX`.
-3. Bank tab → **Sync Alert Emails**. Set a balance per account once.
+3. Bank tab → **Sync now**. Set a balance per account once.
 4. For "live" updates, cron `POST /api/bank/ingest` every N minutes.
 
 ## Deploy

@@ -1,9 +1,38 @@
 """SQLite database — all schema + CRUD for Tally PWA."""
 from __future__ import annotations
 
+import calendar
+import math
 import os
+import re
 import sqlite3
 from datetime import datetime, date
+
+# What the bank's own emails say about money moving. A built-in word list must
+# not overrule them ("Interac" in a debit purchase does not make it a transfer).
+BANK_SOURCES = ("email:debit", "email:etransfer", "email:payment")
+UNSORTED = "Other"
+
+
+def month_shift(ym: str, by: int) -> str:
+    y, m = map(int, ym.split("-"))
+    n = y * 12 + (m - 1) + by
+    return f"{n // 12:04d}-{n % 12 + 1:02d}"
+
+
+def month_name(ym: str) -> str:
+    y, m = map(int, ym.split("-"))
+    return f"{calendar.month_name[m]} {y}"
+
+
+def word_in(keyword: str, text: str) -> bool:
+    """True if the keyword starts a word in the text. Short ones must also end
+    it, so "rent" is not found in "current", nor "gas" in "gasket"."""
+    kw = (keyword or "").strip().lower()
+    if not kw:
+        return False
+    end = r"(?![a-z0-9])" if len(kw) <= 5 else ""
+    return re.search(r"(?<![a-z0-9])" + re.escape(kw) + end, (text or "").lower()) is not None
 
 
 def _get_db_path() -> str:
@@ -35,6 +64,7 @@ class Database:
         self._create_tables()
         self._seed_categories()
         self._seed_classification_rules()
+        self._migrate()
 
     # ------------------------------------------------------------------ schema
     def _create_tables(self):
@@ -131,13 +161,38 @@ class Database:
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+
+            -- Bank emails whose transaction was deleted here. Without this the
+            -- next sync would bring it straight back.
+            CREATE TABLE IF NOT EXISTS deleted_external (
+                external_id TEXT PRIMARY KEY
+            );
         """)
+        for table, column in (("transactions", "edited INTEGER NOT NULL DEFAULT 0"),
+                              ("bank_accounts", "balance_anchor_txn INTEGER NOT NULL DEFAULT 0")):
+            have = [c["name"] for c in self.conn.execute(f"PRAGMA table_info({table})")]
+            if column.split()[0] not in have:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         self.conn.commit()
+
+    def _migrate(self):
+        """Put right what older versions stored wrongly. Runs once per database."""
+        if self.conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+        # "interac" was a built-in transfer rule, so every debit purchase was filed
+        # as a transfer, and one you had re-filed also dropped out of your spending.
+        self.conn.execute(
+            "DELETE FROM classification_rules WHERE keyword='interac' AND source='builtin'")
+        self.conn.execute(
+            "UPDATE transactions SET category=?, type='expense' "
+            "WHERE source='email:debit' AND category='Transfer'", (UNSORTED,))
+        self.conn.execute("PRAGMA user_version = 1")
+        self.conn.commit()
+        self.apply_classification_rules()
 
     # Built-in classification rules
     _BUILTIN_RULES = [
         ("e-transfer",          "Transfer",        "transfer"),
-        ("interac",             "Transfer",        "transfer"),
         ("transfer to",         "Transfer",        "transfer"),
         ("transfer from",       "Transfer",        "income"),
         ("tfsa",                "Investment",      "transfer"),
@@ -162,6 +217,7 @@ class Database:
         ("google play",         "Subscriptions",   "expense"),
         ("amazon prime",        "Subscriptions",   "expense"),
         ("disney+",             "Subscriptions",   "expense"),
+        ("disney plus",         "Subscriptions",   "expense"),
         ("tim hortons",         "Food & Dining",   "expense"),
         ("starbucks",           "Food & Dining",   "expense"),
         ("mcdonalds",           "Food & Dining",   "expense"),
@@ -219,18 +275,37 @@ class Database:
 
     # --------------------------------------------------------- classification
     def classify_description(self, description: str) -> tuple[str, str] | None:
+        found = self._match_rule(description)
+        return found[:2] if found else None
+
+    def _match_rule(self, description: str) -> tuple[str, str, bool] | None:
+        """(category, type, whether the rule is the user's own)."""
         if not description:
             return None
-        desc_lower = description.lower()
-        cur = self.conn.execute(
-            """SELECT keyword, category, type FROM classification_rules
+        rows = self.conn.execute(
+            """SELECT keyword, category, type, source FROM classification_rules
                ORDER BY CASE source WHEN 'user' THEN 0 ELSE 1 END, LENGTH(keyword) DESC"""
         )
-        for row in cur.fetchall():
-            keyword = (row[0] or "").lower()
-            if keyword and keyword in desc_lower:
-                return row[1], row[2]
+        for row in rows:
+            if row["source"] == "user":
+                hit = row["keyword"].lower() in description.lower()
+            else:
+                hit = word_in(row["keyword"], description)
+            if hit:
+                return row["category"], row["type"], row["source"] == "user"
         return None
+
+    def file_under(self, description: str, type_: str, source: str) -> tuple[str, str]:
+        """Category and type for a transaction that came from the bank."""
+        from .classifier import classify_keyword
+        found = self._match_rule(description)
+        if found and (found[2] or source not in BANK_SOURCES):
+            return found[0], found[1]
+        if type_ == "transfer":
+            return "Transfer", type_
+        if source in BANK_SOURCES:
+            return UNSORTED, type_
+        return classify_keyword(description) or UNSORTED, type_
 
     def save_user_rule(self, keyword: str, category: str, type_: str):
         self.conn.execute(
@@ -240,39 +315,31 @@ class Database:
         )
         self.conn.commit()
 
-    def get_unclassified_transactions(self, bank_account_id: int | None = None) -> list[dict]:
-        query = """SELECT * FROM transactions
-                   WHERE (category IS NULL OR category = '' OR category = 'Other')
-                   AND source != 'manual'"""
-        params: list = []
-        if bank_account_id is not None:
-            query += " AND bank_account_id = ?"
-            params.append(bank_account_id)
-        query += " ORDER BY date DESC LIMIT 50"
-        rows = self.conn.execute(query, params).fetchall()
+    def get_unclassified_transactions(self) -> list[dict]:
+        rows = self.conn.execute(
+            """SELECT * FROM transactions
+               WHERE type = 'expense' AND (category IS NULL OR category IN ('', ?)) AND edited = 0
+               ORDER BY date DESC LIMIT 50""", (UNSORTED,)).fetchall()
         return [dict(r) for r in rows]
 
-    def apply_classification_rules(self, bank_account_id: int | None = None) -> int:
-        query = """SELECT id, description, category FROM transactions
-                   WHERE source != 'manual'"""
-        params: list = []
-        if bank_account_id is not None:
-            query += " AND bank_account_id = ?"
-            params.append(bank_account_id)
-        rows = self.conn.execute(query, params).fetchall()
+    def apply_classification_rules(self) -> int:
+        """File bank transactions by the current rules. Anything the user has
+        changed by hand stays exactly as they left it."""
+        rows = self.conn.execute(
+            "SELECT id, description, category, type, source FROM transactions "
+            "WHERE source LIKE 'email:%' AND edited = 0").fetchall()
         updated = 0
         for row in rows:
-            result = self.classify_description(row[1] or "")
-            if result:
-                new_cat, new_type = result
-                if new_cat != row[2]:
-                    self.conn.execute(
-                        "UPDATE transactions SET category=?, type=? WHERE id=?",
-                        (new_cat, new_type, row[0]),
-                    )
-                    updated += 1
-        if updated:
-            self.conn.commit()
+            category, type_ = self.file_under(row["description"] or "", row["type"], row["source"])
+            # Only a rule may move something already filed; a guess fills gaps.
+            filed = row["category"] not in (None, "", UNSORTED)
+            if category == UNSORTED or (filed and not self._match_rule(row["description"] or "")):
+                continue
+            if (category, type_) != (row["category"], row["type"]):
+                self.conn.execute("UPDATE transactions SET category=?, type=? WHERE id=?",
+                                  (category, type_, row["id"]))
+                updated += 1
+        self.conn.commit()
         return updated
 
     # --------------------------------------------------------- transactions
@@ -297,29 +364,43 @@ class Database:
             (amount, type_, category, description, trans_date, source,
              bank_account_id, external_id),
         )
+        self._link_events(cur.lastrowid, description, trans_date)
         self.conn.commit()
         return cur.lastrowid
 
+    def _link_events(self, transaction_id: int, description: str, day: str):
+        """A purchase that arrives after its event was made still belongs to it."""
+        for e in self.conn.execute(
+            "SELECT id, location_keyword FROM events "
+            "WHERE location_keyword != '' AND ? BETWEEN start_date AND end_date", (day,)).fetchall():
+            if e["location_keyword"] in (description or "").lower():
+                self.conn.execute("INSERT OR IGNORE INTO event_transactions VALUES(?,?)",
+                                  (e["id"], transaction_id))
+
     def transaction_exists_external(self, external_id: str) -> bool:
-        """True if a row was already ingested under this external id (dedup)."""
+        """True if this email was already read, even if its row was deleted since."""
         if not external_id:
             return False
         row = self.conn.execute(
-            "SELECT 1 FROM transactions WHERE external_id = ? LIMIT 1", (external_id,)
-        ).fetchone()
+            "SELECT 1 FROM transactions WHERE external_id = ? "
+            "UNION SELECT 1 FROM deleted_external WHERE external_id = ? LIMIT 1",
+            (external_id, external_id)).fetchone()
         return row is not None
 
     def update_transaction(self, transaction_id: int, amount: float, type_: str,
                            category: str, description: str, trans_date: str):
         self.conn.execute(
             """UPDATE transactions
-               SET amount=?, type=?, category=?, description=?, date=?
+               SET amount=?, type=?, category=?, description=?, date=?, edited=1
                WHERE id=?""",
             (amount, type_, category, description, trans_date, transaction_id),
         )
         self.conn.commit()
 
     def delete_transaction(self, transaction_id: int):
+        self.conn.execute(
+            "INSERT OR IGNORE INTO deleted_external "
+            "SELECT external_id FROM transactions WHERE id = ? AND external_id != ''", (transaction_id,))
         self.conn.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
         self.conn.commit()
 
@@ -327,35 +408,67 @@ class Database:
         row = self.conn.execute("SELECT * FROM transactions WHERE id = ?", (transaction_id,)).fetchone()
         return dict(row) if row else None
 
+    @staticmethod
+    def _filters(year_month=None, type_=None, category=None, search=None) -> tuple[str, list]:
+        where, params = "WHERE 1=1", []
+        for clause, value in ((" AND date LIKE ?", f"{year_month}%" if year_month else None),
+                              (" AND type = ?", type_)):
+            if value:
+                where += clause
+                params.append(value)
+        if category:
+            # "Other" is also where rows without any category show up.
+            where += " AND COALESCE(NULLIF(category, ''), ?) = ?"
+            params += [UNSORTED, category]
+        if search:
+            where += " AND (description LIKE ? OR category LIKE ?)"
+            params += [f"%{search}%", f"%{search}%"]
+        return where, params
+
     def get_transactions(self, year_month: str | None = None, type_: str | None = None,
                          category: str | None = None, search: str | None = None,
                          limit: int = 100, offset: int = 0) -> list[dict]:
-        query = "SELECT * FROM transactions WHERE 1=1"
-        params: list = []
-        if year_month:
-            query += " AND date LIKE ?"
-            params.append(f"{year_month}%")
-        if type_:
-            query += " AND type = ?"
-            params.append(type_)
-        if category:
-            query += " AND category = ?"
-            params.append(category)
-        if search:
-            query += " AND (description LIKE ? OR category LIKE ?)"
-            params += [f"%{search}%", f"%{search}%"]
-        query += " ORDER BY date DESC, id DESC LIMIT ? OFFSET ?"
-        params += [limit, offset]
-        cur = self.conn.execute(query, params)
+        where, params = self._filters(year_month, type_, category, search)
+        cur = self.conn.execute(
+            f"SELECT * FROM transactions {where} ORDER BY date DESC, id DESC LIMIT ? OFFSET ?",
+            params + [limit, offset])
         return [dict(r) for r in cur]
 
-    def get_transaction_count(self, year_month: str | None = None) -> int:
-        query = "SELECT COUNT(*) as c FROM transactions WHERE 1=1"
-        params: list = []
-        if year_month:
-            query += " AND date LIKE ?"
-            params.append(f"{year_month}%")
-        return self.conn.execute(query, params).fetchone()["c"]
+    def get_transaction_totals(self, year_month: str | None = None, type_: str | None = None,
+                               category: str | None = None, search: str | None = None) -> dict:
+        where, params = self._filters(year_month, type_, category, search)
+        row = self.conn.execute(
+            f"""SELECT COUNT(*) AS total,
+                       COALESCE(SUM(CASE WHEN type='expense' THEN amount END), 0) AS spent,
+                       COALESCE(SUM(CASE WHEN type='income' THEN amount END), 0) AS income,
+                       COALESCE(SUM(CASE WHEN type='transfer' THEN amount END), 0) AS moved
+                FROM transactions {where}""", params).fetchone()
+        return {"total": row["total"], "spent": round(row["spent"], 2),
+                "income": round(row["income"], 2), "moved": round(row["moved"], 2)}
+
+    def count_unsorted(self, year_month: str | None = None) -> int:
+        where, params = self._filters(year_month, "expense", UNSORTED)
+        return self.conn.execute(
+            f"SELECT COUNT(*) FROM transactions {where} AND edited = 0", params).fetchone()[0]
+
+    def spent_by_day(self, year_month: str, day: int) -> float:
+        """Spending in a month up to and including a day of it."""
+        return round(self.conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type='expense' AND date BETWEEN ? AND ?",
+            (f"{year_month}-01", f"{year_month}-{day:02d}")).fetchone()[0], 2)
+
+    def compare_to_last_month(self, today: date | None = None) -> dict | None:
+        """This month against the same days of last month. A part month is never
+        set against a whole one. None when last month has nothing to compare."""
+        today = today or date.today()
+        ym = today.strftime("%Y-%m")
+        last = month_shift(ym, -1)
+        before = self.spent_by_day(last, today.day)
+        if before <= 0:
+            return None
+        now = self.spent_by_day(ym, today.day)
+        return {"month": month_name(last).split()[0], "before": before, "now": now,
+                "pct": round((now - before) / before * 100)}
 
     def get_monthly_summary(self, year_month: str | None = None) -> dict:
         if year_month is None:
@@ -400,10 +513,10 @@ class Database:
         if year_month is None:
             year_month = datetime.now().strftime("%Y-%m")
         cur = self.conn.execute(
-            """SELECT category, SUM(amount) as total
+            """SELECT COALESCE(NULLIF(category, ''), 'Other') AS category, ROUND(SUM(amount), 2) AS total
                FROM transactions
                WHERE type='expense' AND date LIKE ?
-               GROUP BY category ORDER BY total DESC""",
+               GROUP BY 1 ORDER BY total DESC""",
             (f"{year_month}%",),
         )
         return [dict(r) for r in cur]
@@ -432,6 +545,7 @@ class Database:
         accounts = [dict(r) for r in cur]
         for a in accounts:
             a["balance"] = self.get_account_balance(a["id"])
+            a["is_card"] = "credit" in (a["account_name"] or "").lower()
         return accounts
 
     def get_or_create_email_account(self, kind: str, masked: str = "") -> int:
@@ -455,30 +569,32 @@ class Database:
         self.conn.commit()
 
     def set_balance_anchor(self, account_id: int, balance: float, anchor_date: str | None = None):
-        """Pin a known balance for an account. The live balance is then derived as
-        anchor + net of transactions dated on/after the anchor — because alert emails
-        never carry a running balance, so there is nothing to read it from directly."""
-        if anchor_date is None:
-            anchor_date = date.today().isoformat()
+        """Pin a known balance. Alert emails never carry one, so the live balance
+        is this plus whatever came in afterwards. A card's balance is negative
+        when money is owed on it."""
+        newest = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
         self.conn.execute(
-            "UPDATE bank_accounts SET balance_anchor=?, balance_anchor_date=? WHERE id=?",
-            (balance, anchor_date, account_id),
+            "UPDATE bank_accounts SET balance_anchor=?, balance_anchor_date=?, balance_anchor_txn=? WHERE id=?",
+            (balance, anchor_date or date.today().isoformat(), newest, account_id),
         )
         self.conn.commit()
 
     def get_account_balance(self, account_id: int) -> float | None:
         row = self.conn.execute(
-            "SELECT balance_anchor, balance_anchor_date FROM bank_accounts WHERE id=?",
+            "SELECT balance_anchor, balance_anchor_date, balance_anchor_txn FROM bank_accounts WHERE id=?",
             (account_id,),
         ).fetchone()
         if not row or not row["balance_anchor_date"]:
             return None
+        # A transfer leaves the account, except a payment arriving on the card.
+        # On the day the balance was set, only what came in afterwards counts:
+        # the figure the user typed already included the rest.
         net = self.conn.execute(
-            """SELECT COALESCE(SUM(CASE WHEN type='income' THEN amount
-                                        WHEN type='expense' THEN -amount
-                                        ELSE 0 END), 0) AS net
-               FROM transactions WHERE bank_account_id=? AND date >= ?""",
-            (account_id, row["balance_anchor_date"]),
+            """SELECT COALESCE(SUM(CASE WHEN type='income' OR source='email:payment' THEN amount
+                                        ELSE -amount END), 0) AS net
+               FROM transactions
+               WHERE bank_account_id=? AND (date > ? OR (date = ? AND id > ?))""",
+            (account_id, row["balance_anchor_date"], row["balance_anchor_date"], row["balance_anchor_txn"]),
         ).fetchone()
         return round((row["balance_anchor"] or 0) + (net["net"] or 0), 2)
 
@@ -508,23 +624,26 @@ class Database:
             month = datetime.now().strftime("%Y-%m")
         budgets = {b["category"]: b["amount"] for b in self.get_budgets(month)}
         breakdown = {r["category"]: r["total"] for r in self.get_category_breakdown(month)}
-        now = datetime.now()
-        days_in_month = 30
-        days_elapsed = min(now.day, days_in_month)
+        today = date.today()
+        y, m = map(int, month.split("-"))
+        # A forecast only means something while the month is under way, and the
+        # first few days are too little to go on.
+        running = month == today.strftime("%Y-%m") and today.day >= 5
         result = []
         for cat, budget_amt in budgets.items():
             spent = breakdown.get(cat, 0.0)
-            pct = min(spent / budget_amt, 1.0) if budget_amt > 0 else 0.0
-            forecast = (spent / days_elapsed * days_in_month) if days_elapsed > 0 else 0.0
+            forecast = spent / today.day * calendar.monthrange(y, m)[1] if running else None
+            state = "over" if spent > budget_amt else "near" if spent > budget_amt * 0.8 else "ok"
             result.append({
                 "category": cat,
                 "budget": budget_amt,
                 "spent": round(spent, 2),
                 "remaining": round(budget_amt - spent, 2),
-                "pct": round(pct, 3),
-                "forecast": round(forecast, 2),
+                "pct": round(spent / budget_amt, 3) if budget_amt > 0 else 0.0,
+                "state": state,
+                "forecast": round(forecast, 2) if forecast is not None else None,
             })
-        return result
+        return sorted(result, key=lambda b: -b["pct"])
 
     def copy_budgets(self, from_month: str, to_month: str) -> int:
         existing = self.get_budgets(to_month)
@@ -536,22 +655,37 @@ class Database:
         return len(prev)
 
     # --------------------------------------------------------- trends
-    def get_recurring_transactions(self) -> list[dict]:
-        cur = self.conn.execute(
-            """SELECT description, category,
-                      COUNT(DISTINCT strftime('%Y-%m', date)) AS month_count,
-                      AVG(amount) AS avg_amount,
+    def get_recurring_transactions(self, today: date | None = None) -> list[dict]:
+        """Places that turn up month after month, with what they cost a month."""
+        today = today or date.today()
+        this_month = today.strftime("%Y-%m")
+        rows = self.conn.execute(
+            """SELECT MAX(description) AS description, MAX(category) AS category,
+                      strftime('%Y-%m', date) AS month, SUM(amount) AS total, COUNT(*) AS times,
                       MAX(date) AS last_date
                FROM transactions
-               WHERE type='expense'
-                 AND description IS NOT NULL
-                 AND TRIM(description) != ''
-               GROUP BY LOWER(TRIM(description))
-               HAVING month_count >= 2
-               ORDER BY month_count DESC, avg_amount DESC
-               LIMIT 20"""
-        )
-        return [dict(r) for r in cur]
+               WHERE type='expense' AND TRIM(COALESCE(description, '')) != ''
+                 AND source != 'email:debit'
+               GROUP BY LOWER(TRIM(description)), month ORDER BY month"""
+        ).fetchall()
+        places: dict = {}
+        for r in rows:
+            places.setdefault((r["description"] or "").strip().lower(), []).append(r)
+        result = []
+        for months in places.values():
+            last = months[-1]
+            # Two months or more, and not something that has since stopped.
+            if len(months) < 2 or last["month"] < month_shift(this_month, -1):
+                continue
+            # This month is not over yet, so it would pull the average down.
+            whole = [m for m in months if m["month"] < this_month] or months
+            result.append({
+                "description": last["description"].strip(), "category": last["category"] or UNSORTED,
+                "month_count": len(months), "last_date": last["last_date"],
+                "per_month": round(sum(m["total"] for m in whole) / len(whole), 2),
+                "times": round(sum(m["times"] for m in whole) / len(whole)),
+            })
+        return sorted(result, key=lambda r: -r["per_month"])[:20]
 
     # --------------------------------------------------------- goals
     def add_goal(self, name: str, target: float, saved: float = 0.0,
@@ -586,7 +720,7 @@ class Database:
             (new_saved, completed, goal_id),
         )
         self.conn.commit()
-        return dict(row) | {"saved": new_saved, "completed": completed}
+        return {**dict(row), "saved": new_saved, "completed": completed}
 
     def delete_goal(self, goal_id: int):
         self.conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
@@ -665,6 +799,17 @@ class Database:
         return {"total": round(total, 2), "income": round(income, 2),
                 "count": len(rows), "by_category": by_cat}
 
+    def get_transaction_event(self, transaction_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT event_id FROM event_transactions WHERE transaction_id=? LIMIT 1", (transaction_id,)).fetchone()
+        return row["event_id"] if row else None
+
+    def set_transaction_event(self, transaction_id: int, event_id: int | None):
+        self.conn.execute("DELETE FROM event_transactions WHERE transaction_id=?", (transaction_id,))
+        if event_id:
+            self.conn.execute("INSERT INTO event_transactions VALUES(?,?)", (event_id, transaction_id))
+        self.conn.commit()
+
     def add_transaction_to_event(self, event_id: int, transaction_id: int):
         self.conn.execute(
             "INSERT OR IGNORE INTO event_transactions VALUES(?,?)",
@@ -692,99 +837,174 @@ class Database:
         self.conn.commit()
 
     # --------------------------------------------------------- export / backup
+    def _dump(self, sql: str) -> list[dict]:
+        return [dict(r) for r in self.conn.execute(sql)]
+
     def export_to_dict(self) -> dict:
         return {
-            "transactions": self.get_transactions(limit=100000),
-            "bank_accounts": self.get_bank_accounts(),
-            "budgets": [dict(r) for r in self.conn.execute("SELECT * FROM budgets").fetchall()],
-            "goals": self.get_goals(),
-            "events": self.get_events(),
+            "transactions": self._dump("SELECT * FROM transactions ORDER BY id"),
+            "bank_accounts": self._dump("SELECT * FROM bank_accounts ORDER BY id"),
+            "budgets": self._dump("SELECT * FROM budgets"),
+            "goals": self._dump("SELECT * FROM goals"),
+            "events": self._dump("SELECT * FROM events"),
+            "event_transactions": self._dump("SELECT * FROM event_transactions"),
+            "rules": self._dump("SELECT keyword, category, type FROM classification_rules WHERE source='user'"),
+            "deleted_external": [r["external_id"] for r in self._dump("SELECT * FROM deleted_external")],
             "exported_at": datetime.now().isoformat(),
-            "schema_version": 2,
+            "schema_version": 3,
         }
 
-    def import_from_dict(self, data: dict):
-        for t in data.get("transactions", []):
-            existing = self.conn.execute(
-                "SELECT id FROM transactions WHERE date=? AND amount=? AND description=? LIMIT 1",
-                (t.get("date"), t.get("amount"), t.get("description")),
-            ).fetchone()
-            if not existing:
-                self.add_transaction(
-                    amount=t["amount"],
-                    type_=t["type"],
-                    category=t.get("category", "Other"),
-                    description=t.get("description", ""),
-                    trans_date=t.get("date"),
-                    source=t.get("source", "restore"),
-                )
+    def _copy_row(self, table: str, row: dict, **changes) -> int:
+        """Insert a row from a backup under a new id, ignoring columns we don't have."""
+        have = [c["name"] for c in self.conn.execute(f"PRAGMA table_info({table})")]
+        values = {k: v for k, v in {**row, **changes}.items() if k in have and k != "id"}
+        cur = self.conn.execute(
+            f"INSERT INTO {table}({', '.join(values)}) VALUES({', '.join('?' * len(values))})",
+            list(values.values()))
+        return cur.lastrowid
+
+    def import_from_dict(self, data: dict) -> dict:
+        """Bring a copy back without doubling what is already here. All of it
+        goes in, or none of it does."""
+        if not isinstance(data, dict) or not isinstance(data.get("transactions"), list):
+            raise ValueError("That file is not a Tally copy.")
+        try:
+            added = self._import(data)
+            self.conn.commit()
+            return added
+        except (KeyError, TypeError, AttributeError, sqlite3.Error) as e:
+            self.conn.rollback()
+            raise ValueError("That copy is damaged, so nothing was restored.") from e
+
+    def _import(self, data: dict) -> dict:
+        accounts, new_accounts, txns, events = {}, [], {}, {}
+        for a in data.get("bank_accounts", []):
+            row = self.conn.execute(
+                "SELECT id FROM bank_accounts WHERE bank_name=? AND COALESCE(account_name,'')=? "
+                "AND COALESCE(account_number_masked,'')=?",
+                (a["bank_name"], a.get("account_name") or "", a.get("account_number_masked") or "")).fetchone()
+            accounts[a.get("id")] = row["id"] if row else self._copy_row("bank_accounts", a)
+            if not row:
+                new_accounts.append(a)
+        # Two identical coffees on one day are two rows, so count, don't just look.
+        seen: dict = {}
+        added = 0
+        for t in data["transactions"]:
+            ext = t.get("external_id") or ""
+            key = (t["date"], t["amount"], t.get("description") or "")
+            if ext:
+                match = self.conn.execute("SELECT id FROM transactions WHERE external_id=?", (ext,)).fetchone()
+            else:
+                n = seen[key] = seen.get(key, -1) + 1
+                match = self.conn.execute(
+                    "SELECT id FROM transactions WHERE date=? AND amount=? AND COALESCE(description,'')=? "
+                    "AND external_id='' ORDER BY id LIMIT 1 OFFSET ?", key + (n,)).fetchone()
+            if match:
+                txns[t.get("id")] = match["id"]
+                continue
+            txns[t.get("id")] = self._copy_row(
+                "transactions", t, external_id=ext, source=t.get("source") or "restore",
+                bank_account_id=accounts.get(t.get("bank_account_id")))
+            added += 1
+        for a in new_accounts:
+            old = a.get("balance_anchor_txn") or 0
+            newest = max([new for was, new in txns.items() if was and was <= old] or [0])
+            self.conn.execute("UPDATE bank_accounts SET balance_anchor_txn=? WHERE id=?",
+                              (newest, accounts[a.get("id")]))
+        for b in data.get("budgets", []):
+            self.conn.execute("INSERT OR REPLACE INTO budgets(month, category, amount) VALUES(?,?,?)",
+                              (b["month"], b["category"], b["amount"]))
+        for g in data.get("goals", []):
+            if not self.conn.execute("SELECT 1 FROM goals WHERE name=? AND COALESCE(created_at,'')=?",
+                                     (g["name"], g.get("created_at") or "")).fetchone():
+                self._copy_row("goals", g)
+        for e in data.get("events", []):
+            row = self.conn.execute(
+                "SELECT id FROM events WHERE name=? AND start_date=? AND end_date=?",
+                (e["name"], e["start_date"], e["end_date"])).fetchone()
+            events[e.get("id")] = row["id"] if row else self._copy_row("events", e)
+        for link in data.get("event_transactions", []):
+            if link["event_id"] in events and link["transaction_id"] in txns:
+                self.conn.execute("INSERT OR IGNORE INTO event_transactions VALUES(?,?)",
+                                  (events[link["event_id"]], txns[link["transaction_id"]]))
+        for rule in data.get("rules", []):
+            self.conn.execute(
+                "INSERT OR REPLACE INTO classification_rules(keyword, category, type, source) VALUES(?,?,?,'user')",
+                (rule["keyword"], rule["category"], rule["type"]))
+        for ext in data.get("deleted_external", []):
+            self.conn.execute("INSERT OR IGNORE INTO deleted_external VALUES(?)", (ext,))
+        return {"transactions": added, "accounts": len(new_accounts)}
 
     # --------------------------------------------------------- demo data
+    def has_demo_data(self) -> bool:
+        return self.conn.execute("SELECT 1 FROM transactions WHERE source='demo' LIMIT 1").fetchone() is not None
+
     def seed_demo_data(self):
+        """Made-up entries to look around with. They are marked, so they can be
+        taken out again, and a budget you already set is left alone."""
         import random
-        now = datetime.now()
-        year = now.year
-        month = now.month
-
-        months = []
-        for offset in range(3):
-            m = month - offset
-            y = year
-            while m <= 0:
-                m += 12
-                y -= 1
-            months.append(f"{y:04d}-{m:02d}")
-
-        expense_items = [
-            ("Food & Dining",      "Grocery run",          35.00, 85.00),
-            ("Restaurants",        "Lunch with team",      15.00, 55.00),
-            ("Restaurants",        "Dinner out",           25.00, 70.00),
-            ("Transportation",    "Gas fillup",           40.00, 75.00),
-            ("Rides (Uber/Lyft)", "Uber to downtown",     12.00, 28.00),
-            ("Entertainment",     "Movie tickets",        14.00, 22.00),
-            ("Shopping",          "Amazon order",         20.00, 90.00),
-            ("Utilities",         "Electric bill",        60.00, 95.00),
-            ("Utilities",         "Internet bill",        55.00, 65.00),
-            ("ATM / Cash",        "ATM withdrawal",       40.00, 100.00),
-            ("Subscriptions",     "Netflix",              15.99, 15.99),
-            ("Subscriptions",     "Spotify",               9.99,  9.99),
-            ("Nightlife / Bars",  "Friday drinks",        30.00, 65.00),
-            ("Healthcare",        "Pharmacy",             12.00, 45.00),
-            ("Food & Dining",     "Coffee shop",           4.50,  7.50),
-            ("Shopping",          "Clothing store",        35.00, 80.00),
-        ]
-
-        income_items = [
-            ("Salary / Income",   "Paycheck",           2200.00, 2800.00),
-            ("Freelance",         "Side project",        200.00,  600.00),
-        ]
-
+        if self.has_demo_data():
+            return
+        today = date.today()
+        this_month = today.strftime("%Y-%m")
         rng = random.Random(42)
-        for ym in months:
-            y, m = map(int, ym.split("-"))
-            n_expenses = rng.randint(10, 14)
-            for _ in range(n_expenses):
-                cat, desc, lo, hi = rng.choice(expense_items)
-                amount = round(rng.uniform(lo, hi), 2)
-                day = rng.randint(1, 28)
-                tx_date = f"{y:04d}-{m:02d}-{day:02d}"
-                self.add_transaction(amount=amount, type_="expense", category=cat,
-                                     description=desc, trans_date=tx_date, source="demo")
-            for inc_cat, inc_desc, inc_lo, inc_hi in income_items:
-                if rng.random() < 0.85:
-                    amount = round(rng.uniform(inc_lo, inc_hi), 2)
-                    day = 1 if "Paycheck" in inc_desc else rng.randint(5, 25)
-                    tx_date = f"{y:04d}-{m:02d}-{day:02d}"
-                    self.add_transaction(amount=amount, type_="income", category=inc_cat,
-                                         description=inc_desc, trans_date=tx_date, source="demo")
+        chequing, card = [
+            self._copy_row("bank_accounts", {
+                "bank_name": "Demo bank", "account_name": name, "account_number_masked": "", "source_type": "demo",
+                "balance_anchor": balance, "balance_anchor_date": f"{month_shift(this_month, -5)}-01",
+                "last_sync": datetime.now().isoformat()})
+            for name, balance in (("Demo chequing", 2400.0), ("Demo credit", -120.0))]
+        shops = [("Food & Dining", "Corner Grocer", 32, 88), ("Food & Dining", "Coffee Stop", 4, 8),
+                 ("Restaurants", "Noodle House", 18, 46), ("Restaurants", "Taqueria Sol", 14, 38),
+                 ("Transportation", "Transit pass top-up", 20, 40), ("Rides (Uber/Lyft)", "Uber trip", 11, 27),
+                 ("Entertainment", "Cinema", 14, 24), ("Shopping", "Bookshop", 15, 60),
+                 ("Shopping", "Clothing store", 35, 90), ("Healthcare", "Pharmacy", 9, 40)]
+        bills = [("Subscriptions", "Netflix", 16.99, 3), ("Subscriptions", "Spotify", 10.99, 8),
+                 ("Utilities", "Internet bill", 65.0, 12), ("Utilities", "Hydro bill", 74.0, 18)]
 
-        current_ym = months[0]
-        budget_limits = [
-            ("Food & Dining", 200.00), ("Restaurants", 150.00),
-            ("Transportation", 100.00), ("Rides (Uber/Lyft)", 50.00),
-            ("Entertainment", 60.00), ("Shopping", 120.00),
-            ("Nightlife / Bars", 80.00), ("ATM / Cash", 100.00),
-            ("Subscriptions", 40.00),
-        ]
-        for cat, amt in budget_limits:
-            self.set_budget(current_ym, cat, amt)
+        def add(ym, day, amount, type_, category, description, account):
+            when = f"{ym}-{day:02d}"
+            if when <= today.isoformat():
+                self.add_transaction(round(amount, 2), type_, category, description, when, "demo", account)
+        for back in range(5, -1, -1):
+            ym = month_shift(this_month, -back)
+            for cat, desc, amount, day in bills:
+                add(ym, day, amount, "expense", cat, desc, card)
+            for _ in range(rng.randint(13, 21)):
+                cat, desc, low, high = rng.choice(shops)
+                add(ym, rng.randint(1, 28), rng.uniform(low, high), "expense", cat, desc, rng.choice((chequing, card)))
+            add(ym, 1, 2350.0, "income", "Salary / Income", "Paycheque", chequing)
+            add(ym, 15, 300.0, "transfer", "Transfer", "To savings", chequing)
+        mine = []
+        for cat, amount in (("Food & Dining", 250.0), ("Restaurants", 120.0), ("Rides (Uber/Lyft)", 60.0),
+                            ("Shopping", 150.0)):
+            cur = self.conn.execute("INSERT OR IGNORE INTO budgets(month, category, amount) VALUES(?,?,?)",
+                                    (this_month, cat, amount))
+            if cur.rowcount:
+                mine.append(str(cur.lastrowid))
+        self.set_setting("demo_budgets", ",".join(mine))
+
+    def remove_demo_data(self):
+        self.conn.execute("DELETE FROM transactions WHERE source='demo'")
+        self.conn.execute("DELETE FROM bank_accounts WHERE source_type='demo'")
+        for budget_id in filter(None, self.get_setting("demo_budgets").split(",")):
+            self.conn.execute("DELETE FROM budgets WHERE id=?", (int(budget_id),))
+        self.set_setting("demo_budgets", "")
+
+    def clear_everything(self):
+        """Every entry, plan and account goes. Settings and the inbox stay."""
+        for table in ("event_transactions", "events", "transactions", "bank_accounts", "budgets", "goals",
+                      "notifications_log", "deleted_external"):
+            self.conn.execute(f"DELETE FROM {table}")
+        self.conn.execute("DELETE FROM classification_rules WHERE source='user'")
+        self.conn.commit()
+
+    # --------------------------------------------------------- coins
+    def coin_stacks(self, months: list[dict]) -> dict:
+        """Months of spending as stacks of coins: what one coin is worth, and how
+        many each month gets. The tallest stack is at most ten."""
+        most = max([m["expense"] for m in months] or [0])
+        worth = next((v for v in (5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000)
+                      if most <= v * 10), None) or math.ceil(most / 10)
+        return {"worth": worth, "months": [
+            {**m, "coins": max(1, round(m["expense"] / worth)) if m["expense"] > 0 else 0} for m in months]}

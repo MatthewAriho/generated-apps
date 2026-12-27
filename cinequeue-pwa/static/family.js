@@ -1,5 +1,6 @@
-/* Shared pieces for Tally, CineQueue and Bookworm: icons, messages, sheets,
-   pushed pages and light/dark. No app logic lives here. */
+/* Shared by Tally and CineQueue, one identical copy in each: icons, messages,
+   sheets, tabs, pushed pages, light/dark and updating. No app logic lives here.
+   An app sets TABS, fills in SCREENS and ACT, then calls show("first-tab"). */
 "use strict";
 
 const ICONS = {
@@ -18,11 +19,14 @@ const ICONS = {
   down: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
   people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-4 3-6 6.5-6s6 2 6.5 6M16 5a3.5 3.5 0 010 6.5M18 14.5c2 .8 3.2 2.6 3.5 5.5"/>',
   bars: '<path d="M5 20v-7M12 20V5M19 20v-10"/>',
+  home: '<path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/>', list: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/>',
+  bank: '<path d="M4 10l8-5 8 5zM6 10v7M10 10v7M14 10v7M18 10v7M4 19h16"/>',
 };
 const icon = (name, size = 24, weight) =>
   `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true"${weight ? ` style="stroke-width:${weight}"` : ""}>${ICONS[name]}</svg>`;
 const iconButton = (name, label, act, dot) =>
-  `<button class="ib" data-act="${act}" aria-label="${label}">${icon(name)}${dot ? '<i class="dot"></i>' : ""}</button>`;
+  `<button type="button" class="ib" data-act="${act}" aria-label="${label}">${icon(name)}${dot ? '<i class="dot"></i>' : ""}</button>`;
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
@@ -102,26 +106,136 @@ document.addEventListener("DOMContentLoaded", () => {
 // ── Small builders ──────────────────────────────────────────────────────────
 const seg = (label, act, options, chosen) =>
   `<div class="seg" role="group" aria-label="${esc(label)}">${options.map(([v, t]) =>
-    `<button data-act="${act}" data-v="${esc(v)}" aria-pressed="${v === chosen}">${esc(t)}</button>`).join("")}</div>`;
+    `<button type="button" data-act="${act}" data-v="${esc(v)}" aria-pressed="${v === chosen}">${esc(t)}</button>`).join("")}</div>`;
 const group = (title, rows, after = "") =>
   `<section class="group">${title ? `<h2>${esc(title)}</h2>` : ""}<div class="rows">${rows.join("")}</div>${after}</section>`;
 const empty = (title, text = "", button = "") =>
   `<div class="empty"><h2>${esc(title)}</h2>${text ? `<p>${esc(text)}</p>` : ""}${button}</div>`;
 const button = (text, act, cls = "main", data = "") =>
-  `<button class="btn ${cls}" data-act="${act}" ${data}>${esc(text)}</button>`;
+  `<button type="button" class="btn ${cls}" data-act="${act}" ${data}>${esc(text)}</button>`;
 
 // ── Light and dark ──────────────────────────────────────────────────────────
-const themeChoice = () => localStorage.getItem("theme") || "auto";
+// Every app here shares one address, and so one localStorage: the key names the app.
+const APP = location.pathname.split("/")[1];
+const themeChoice = () => localStorage.getItem(`${APP}-theme`) || "auto";
 const _dark = matchMedia("(prefers-color-scheme: dark)");
 function applyTheme() {
   const c = themeChoice();
   document.documentElement.dataset.theme = c === "auto" ? (_dark.matches ? "dark" : "light") : c;
   paintStatusBar();
 }
-function setTheme(c) { localStorage.setItem("theme", c); applyTheme(); }
+function setTheme(c) { localStorage.setItem(`${APP}-theme`, c); applyTheme(); }
 _dark.addEventListener("change", applyTheme);
 // The phone's status bar continues whatever colour the page has at the top.
 function paintStatusBar() {
   const top = $(".top.band") ? "--band" : "--bg";
   $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue(top).trim();
 }
+
+const themeRow = () => `<div class="row"><span class="name">Theme</span>${
+  seg("Theme", "theme", [["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]], themeChoice())}</div>`;
+ACT.theme = (el) => {
+  setTheme(el.dataset.v);
+  for (const b of el.parentElement.children) b.setAttribute("aria-pressed", b === el);
+};
+
+// ── Installing and updating ─────────────────────────────────────────────────
+let _install = null;
+addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); _install = e; });
+ACT.install = async (el) => { _install.prompt(); await _install.userChoice; _install = null; el.remove(); };
+
+// Clearing the cache AND removing the worker is the only reliable way out of a
+// stale copy from inside the app. Only this app's own: its neighbours at the
+// same address keep theirs.
+ACT.update = async () => {
+  snack("Updating", { kind: "work" });
+  try {
+    navigator.serviceWorker?.controller?.postMessage("clear-cache");
+    await Promise.all((await caches.keys()).filter((k) => k.startsWith(`${APP}-`)).map((k) => caches.delete(k)));
+    const regs = await navigator.serviceWorker.getRegistrations();
+    await Promise.all(regs.filter((r) => new URL(r.scope).pathname.startsWith(`/${APP}`)).map((r) => r.unregister()));
+    // A plain reload can still be answered from the HTTP cache.
+    const url = new URL(location.href);
+    url.searchParams.set("fresh", Date.now());
+    location.replace(url);
+  } catch { problem(new Error("Couldn’t update the app."), ACT.update); }
+};
+
+const appRows = () => [
+  _install ? '<button class="row do" data-act="install">Add to home screen</button>' : "",
+  '<button class="row do" data-act="update">Update the app</button>'].filter(Boolean);
+
+// ── Talking to the app's server ─────────────────────────────────────────────
+const API = `/${APP}/api`;
+async function api(path, method = "GET", body) {
+  let r;
+  try {
+    r = await fetch(`${API}/${path}`, {
+      method, keepalive: method !== "GET",      // still sent if the app is being closed
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body && JSON.stringify(body),
+    });
+  } catch { throw new Error(`Couldn’t reach ${document.title}.`); }
+  const data = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(typeof data?.detail === "string" ? data.detail : "Something went wrong.");
+  return data;
+}
+
+const facts = (...xs) => xs.filter(Boolean).join(", ");
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+function ago(iso) {
+  const min = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (!iso || isNaN(min)) return "";
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 60 * 24) return `${Math.round(min / 60)} h ago`;
+  const days = Math.round(min / 1440);
+  return days === 1 ? "yesterday" : days < 30 ? `${days} days ago`
+    : new Date(iso).toLocaleDateString("en", { day: "numeric", month: "short", year: "numeric" });
+}
+
+// ── Moving around ───────────────────────────────────────────────────────────
+let tab = "";               // the tab underneath
+let page = null;            // a pushed page on top of it, such as settings
+const shown = () => page || tab;
+const SCREENS = {};         // name -> { draw(), load(), snack: where messages go }
+
+function header(title, buttons = "", { pushed = false } = {}) {
+  return pushed
+    ? `<header class="top pushed">${iconButton("back", "Back", "close")}<h1>${esc(title)}</h1>${buttons}</header>`
+    : `<header class="top band"><h1>${esc(title)}</h1>${buttons}${iconButton("gear", "Settings", "settings")}</header>`;
+}
+
+function setView(html) {
+  $("#view").innerHTML = html;
+  $("#nav").hidden = !!page;
+  $("#snack").className = page ? "low" : SCREENS[tab].snack || "";
+  paintStatusBar();
+}
+// Redraw the scrolling part only, so the header and scroll position stay put.
+function setBody(name, html) {
+  if (shown() === name && $("#body")) $("#body").innerHTML = html;
+}
+
+function show(name) {
+  tab = name;
+  $("#nav").innerHTML = TABS.map(([id, label, i]) =>
+    `<button data-act="tab" data-v="${id}"${id === tab ? ' aria-current="page"' : ""}>${icon(i, 23)}${label}</button>`).join("");
+  SCREENS[name].draw();
+  SCREENS[name].load();
+}
+ACT.tab = (el) => {
+  if (el.dataset.v === tab) return $("#body")?.scrollTo({ top: 0, behavior: "smooth" });
+  show(el.dataset.v);
+};
+function pushPage(name) {
+  const under = page;
+  page = name;
+  pushLayer(() => { page = under; const s = SCREENS[shown()]; s.draw(); s.load(); });
+  SCREENS[name].draw();
+  SCREENS[name].load();
+}
+ACT.settings = () => pushPage("settings");
+
+// ── Failing ─────────────────────────────────────────────────────────────────
+const failed = (e, act) => empty("That didn’t load", e.message, button("Try again", act));

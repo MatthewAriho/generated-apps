@@ -5,6 +5,8 @@ import json
 import urllib.error
 import urllib.request
 
+from .database import word_in
+
 _KEYWORD_RULES: list[tuple[list[str], str]] = [
     (["tim horton", "timhorton", "tims"],               "Food & Dining"),
     (["starbucks", "second cup", "coffee"],              "Food & Dining"),
@@ -49,10 +51,11 @@ _KEYWORD_RULES: list[tuple[list[str], str]] = [
     (["pharmacy", "shoppers drug", "rexall", "london drug",
       "cvs", "walgreen", "guardian pharmacy"],           "Healthcare"),
     (["clinic", "hospital", "dental", "dentist", "physio",
-      "chiro", "optometrist", "doctor", "medical"],      "Healthcare"),
+      "chiro", "optometrist", "doctor", "medical",
+      "fitness", "gym"],      "Healthcare"),
     (["atm", "cash withdrawal", "withdrawal"],           "ATM / Cash"),
     (["payroll", "paycheck", "salary", "paycheque", "direct deposit",
-      "e-transfer receive", "transfer in"],              "Salary / Income"),
+      "e-transfer received", "transfer in"],              "Salary / Income"),
     (["freelance", "invoice", "client payment"],         "Freelance"),
 ]
 
@@ -78,9 +81,8 @@ _SYSTEM_PROMPT = (
 def classify_keyword(description: str) -> str | None:
     if not description:
         return None
-    lower = description.lower()
     for fragments, category in _KEYWORD_RULES:
-        if any(f in lower for f in fragments):
+        if any(word_in(f, description) for f in fragments):
             return category
     return None
 

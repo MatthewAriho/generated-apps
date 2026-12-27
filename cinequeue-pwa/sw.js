@@ -12,7 +12,9 @@
 // Now: code and markup are network-first (fresh whenever online, cached copy
 // when not), and only static assets that change name when they change content
 // are cache-first.
-const CACHE_VERSION = "cinequeue-v12";
+const CACHE_VERSION = "cinequeue-v13";
+// The other apps share this address, so their caches show up here too.
+const OURS = "cinequeue-";
 
 // Only genuinely static assets are pre-cached. The shell and code are fetched
 // fresh, so they can't be served stale after a deploy.
@@ -41,7 +43,7 @@ self.addEventListener("activate", (e) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k)))
+        Promise.all(keys.filter((k) => k.startsWith(OURS) && k !== CACHE_VERSION).map((k) => caches.delete(k)))
       )
       .then(() => self.clients.claim())
   );
@@ -106,5 +108,5 @@ self.addEventListener("fetch", (e) => {
 // rather than by clearing browser data.
 self.addEventListener("message", (e) => {
   if (e.data !== "clear-cache") return;
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith(OURS)).map((k) => caches.delete(k)))));
 });

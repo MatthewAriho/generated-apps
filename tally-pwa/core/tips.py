@@ -17,15 +17,6 @@ def generate_tips(db) -> list[dict]:
     income = summary["income"]
     expense = summary["expense"]
 
-    # Previous month
-    pm = now.month - 1
-    py = now.year
-    if pm <= 0:
-        pm = 12
-        py -= 1
-    prev = db.get_monthly_summary(f"{py:04d}-{pm:02d}")
-    prev_expense = prev["expense"]
-
     # 1. Spending vs income ratio
     if income > 0:
         ratio = expense / income
@@ -38,17 +29,16 @@ def generate_tips(db) -> list[dict]:
                          "body": f"You're spending only {ratio*100:.0f}% of your income. Consider investing the surplus.",
                          "severity": "good"})
 
-    # 2. Month-over-month
-    if prev_expense > 0 and expense > 0:
-        delta_pct = (expense - prev_expense) / prev_expense * 100
-        prev_label = datetime(py, pm, 1).strftime("%b")
-        if delta_pct > 25:
-            tips.append({"icon": "trending-up", "title": f"Spending up {delta_pct:.0f}% vs {prev_label}",
-                         "body": f"Expenses rose from ${prev_expense:,.0f} to ${expense:,.0f}.",
+    # 2. Against the same days of last month
+    last = db.compare_to_last_month()
+    if last and expense > 0:
+        if last["pct"] > 25:
+            tips.append({"icon": "warn", "title": f"Spending is up {last['pct']}%",
+                         "body": f"${last['now']:,.0f} so far, against ${last['before']:,.0f} at this point in {last['month']}.",
                          "severity": "warn"})
-        elif delta_pct < -15:
-            tips.append({"icon": "trending-down", "title": f"Spending down {abs(delta_pct):.0f}% vs {prev_label}",
-                         "body": f"You spent ${abs(expense - prev_expense):,.0f} less than {prev_label}.",
+        elif last["pct"] < -15:
+            tips.append({"icon": "check", "title": f"Spending is down {abs(last['pct'])}%",
+                         "body": f"${last['before'] - last['now']:,.0f} less than at this point in {last['month']}.",
                          "severity": "good"})
 
     # 3. Category checks
@@ -70,8 +60,8 @@ def generate_tips(db) -> list[dict]:
     subs = cat_map.get("Subscriptions", 0)
     sub_count = sum(1 for r in recurring if r.get("category") == "Subscriptions")
     if subs > 80:
-        tips.append({"icon": "repeat", "title": f"${subs:,.0f}/mo in subscriptions",
-                     "body": f"You have ~{sub_count} recurring subscriptions. Review which ones you use.",
+        tips.append({"icon": "repeat", "title": f"${subs:,.0f} a month on subscriptions",
+                     "body": f"{sub_count} of them repeat every month. Check which ones you still use.",
                      "severity": "info"})
 
     # 5. No investments
@@ -98,17 +88,12 @@ def generate_tips(db) -> list[dict]:
     on_track = [s for s in statuses if s["spent"] <= s["budget"]]
     if statuses and not over:
         tips.append({"icon": "shield-check", "title": "All budgets on track",
-                     "body": f"You're within budget on all {len(on_track)} categories.",
+                     "body": f"You're within budget in {len(on_track)} of {len(statuses)} categories.",
                      "severity": "good"})
     elif over:
         names = ", ".join(s["category"] for s in over[:3])
-        tips.append({"icon": "shield-alert", "title": f"{len(over)} budget(s) exceeded",
-                     "body": f"Over budget in: {names}.",
+        tips.append({"icon": "shield-alert", "title": "1 budget is over" if len(over) == 1 else f"{len(over)} budgets are over",
+                     "body": names + ".",
                      "severity": "warn"})
-
-    if not tips:
-        tips.append({"icon": "lightbulb", "title": "Add more transactions",
-                     "body": "Once you have income and expense data, personalized tips will appear.",
-                     "severity": "info"})
 
     return tips

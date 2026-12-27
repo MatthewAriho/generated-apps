@@ -41,8 +41,10 @@ handing out the cached copy, so UI changes never appear. Bookworm's SW is the
 reference (`bookworm/frontend/public/sw.js`). Copy its three moves:
 
 1. **Build-stamped cache name** — `CACHE_NAME = "<app>-<buildid>"` (timestamp or
-   git sha), NOT a hand-bumped `v1`/`v2`. `activate` deletes every cache whose
-   name ≠ current, so each deploy wipes old caches automatically.
+   git sha), NOT a hand-bumped `v1`/`v2`. `activate` deletes every cache that
+   starts with `<app>-` and isn't the current one, so each deploy wipes old caches
+   automatically. Never delete the rest: every app here shares one origin, so the
+   others' caches, workers and `localStorage` are visible too. Prefix all three.
 2. **Network-first for HTML/navigations** — `request.mode === "navigate"` or the
    document → always `fetch()` fresh, fall back to cache only offline. This keeps
    `index.html` current so it references the latest asset URLs.

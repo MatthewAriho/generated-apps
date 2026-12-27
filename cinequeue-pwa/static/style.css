@@ -21,9 +21,6 @@
 .reel { display: flex; gap: 12px; padding: 4px 20px 8px; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding: 20px; }
 .reel .film { flex: none; width: 148px; scroll-snap-align: start; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 18px 12px; padding: 12px 20px; }
-.find { flex: 1; min-width: 0; height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: #fff; color: #24181a; appearance: none; }
-.find::placeholder { color: #6b595b; opacity: 1; }
-.top.finding { padding-left: 12px; }
 
 /* Film sheet */
 .about { display: flex; gap: 16px; margin-top: 8px; }
