@@ -6,6 +6,7 @@ sudo, npm and the rest, from an "old" folder and then a "new" one.
 """
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -22,7 +23,7 @@ SKIP = shutil.ignore_patterns("node_modules", "dist", "__pycache__", ".env", "*.
 
 FAKES = {
     "sudo": 'exec "$@"',
-    "npm": "exit 0",
+    "npm": '[ "$1 $2" = "run build" ] && mkdir -p ../nginx/dist && cp public/sw.js ../nginx/dist/; exit 0',
     "tailscale": 'if [ "$1" = status ]; then echo \'{"Self": {"DNSName": "nas.example."}}\'; fi',
     # Knows of one running copy: the folder named in $RUNNING.
     "docker": '''echo "$*" >> "$CALLS"
@@ -63,9 +64,16 @@ def nas(tmp_path):
             env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "SUDO"))}
             env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
                        PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
+            def code():
+                return {f: f.read_bytes() for f in Path(where).rglob("*")
+                        if f.is_file() and not f.is_symlink() and f.suffix in (".js", ".ts", ".py", ".html", ".css", ".yml", ".sh")
+                        and "dist" not in f.parts}
+            before = code()
             r = subprocess.run(["bash", "deploy.sh"], cwd=where, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
             assert (r.returncode == 0) == ok, r.stdout
+            # sw.js was rewritten on every deploy, and then git refused to pull.
+            assert code() == before, "deploying changed files that are in git"
             return r.stdout
     return Nas()
 
@@ -115,6 +123,8 @@ def test_bookworm_new_copy_takes_over_settings_and_library(nas):
     assert (s["SECRET_KEY"], s["PROWLARR_API_KEY"], s["DOWNLOADS_PATH"], s["PUID"]) == ("mine", "abc=", "/volume1/torrents", "1026")
     assert Path(s["DATA_PATH"], "db/main.db").read_text() == "the library"
     assert not s["DATA_PATH"].startswith((str(old), str(new)))
+    assert 'CACHE_NAME = "bookworm-' in (new / "nginx/dist/sw.js").read_text()
+    assert (new / "nginx/dist/sw.js").read_text() != (new / "frontend/public/sw.js").read_text()
     assert (new / ".env").resolve() == nas.home / ".bookworm/settings.env"
 
     # The old folder can go now, and a third copy still has everything.
@@ -172,6 +182,8 @@ def test_tally_new_copy_replaces_the_running_one(nas):
         nas.deploy(new)
         where, pid = folder()
         assert where == new and db.stat().st_ino == made
+        sw = urllib.request.urlopen("http://127.0.0.1:8310/sw.js").read().decode()
+        assert re.search(r'BUILD_ID = "\d{10}"', sw)
 
         # One that kept its data elsewhere: what was in use stays in use, the other is kept.
         os.kill(pid, 15)

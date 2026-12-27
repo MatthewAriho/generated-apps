@@ -82,16 +82,11 @@ if command -v npm &>/dev/null; then
   # Fix ownership — Docker/Claude may create files as root
   sudo chown -R "$(whoami)" "$APP_DIR/frontend" "$APP_DIR/nginx" 2>/dev/null || true
   npm install
-  # Bump the service-worker cache version every deploy. A changed sw.js is what
-  # makes the browser detect a new SW; the in-app `controllerchange` handler
-  # then auto-reloads clients to the fresh bundle. Epoch seconds => unique and
-  # monotonically increasing. The `^const CACHE_NAME` anchor targets only that
-  # one line.
-  SW_FILE="$APP_DIR/frontend/public/sw.js"
-  NEW_SW_VER="bookworm-$(date +%s)"
-  sed -i "s/^const CACHE_NAME = \".*\";/const CACHE_NAME = \"$NEW_SW_VER\";/" "$SW_FILE"
-  echo "   SW cache version -> $NEW_SW_VER"
   npm run build
+  # Bump the service-worker cache version every deploy: a changed sw.js is what
+  # tells an installed copy to update. Done to the built file, not the one in
+  # git, where it left a change that stopped the next git pull.
+  sed -i "s/^const CACHE_NAME = \".*\";/const CACHE_NAME = \"bookworm-$(date +%s)\";/" "$APP_DIR/nginx/dist/sw.js"
   echo "   Frontend built to nginx/dist/"
 else
   echo "   npm not found, using existing dist/"

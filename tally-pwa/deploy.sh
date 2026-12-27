@@ -13,6 +13,8 @@ PERSON_HOME="$HOME"
 if [ -n "${SUDO_USER:-}" ] && [ ! -e "$HOME/.tally/tally.db" ]; then PERSON_HOME="$(eval echo "~$SUDO_USER")"; fi
 DATA_DIR="${TALLY_DATA_DIR:-$PERSON_HOME/.tally}"
 LOG="$DATA_DIR/server.log"
+# The server puts this in sw.js as it sends it, so phones drop older saved files.
+# Writing it into the file here left a change that stopped the next git pull.
 BUILD="$(date +%s)"
 
 # No Plaid proxy, no second server, no secrets, no OAuth callback. Tally's only
@@ -25,10 +27,6 @@ BUILD="$(date +%s)"
 echo "=== Deploying $APP ==="
 
 mkdir -p "$DATA_DIR"
-
-# Stamp the service-worker cache name with this deploy's timestamp so clients
-# drop every older cache on activate (prevents stale app.js after a redeploy).
-sed -i "s/const BUILD_ID = \"[^\"]*\";/const BUILD_ID = \"$BUILD\";/" static/sw.js
 
 # Ensure deps are present in whatever Python is active (this venv ran ClearSpend
 # via Docker, so it has no fastapi/uvicorn until now).

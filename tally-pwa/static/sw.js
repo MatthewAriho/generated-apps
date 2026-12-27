@@ -1,6 +1,6 @@
-// Build-stamped cache name — deploy.sh rewrites BUILD_ID each deploy, so
-// `activate` wipes every older cache automatically (no hand-bumped v1/v2).
-const BUILD_ID = "1797640283";
+// Named after the deploy, so `activate` clears older ones. The server fills in
+// BUILD_ID (service_worker in main.py); this file never changes on the NAS.
+const BUILD_ID = "dev";
 // The other apps share this address, so their caches show up here too.
 const OURS = "tally-";
 const CACHE_NAME = OURS + BUILD_ID;

@@ -4,7 +4,7 @@ Why (bug hit 2026-08-07): an installed PWA keeps serving the OLD cached JS/CSS
 after a redeploy unless the browser detects a NEW service worker. The app's
 main.ts reloads clients on the SW `controllerchange` event, but that only fires
 if sw.js actually changed. deploy.sh therefore rewrites CACHE_NAME (to epoch
-seconds) before `npm run build`, so every deploy ships a fresh SW and clients
+seconds) in the built sw.js, so every deploy ships a fresh SW and clients
 auto-update. If this bump is removed, on-device deploys silently go stale again.
 
 This test fails if deploy.sh no longer rewrites CACHE_NAME in the SW file.
@@ -31,15 +31,14 @@ def test_sw_declares_cache_name():
 
 def test_deploy_bumps_sw_cache_version():
     text = DEPLOY.read_text()
-    # A sed that targets the CACHE_NAME declaration, and it runs before build.
+    # A sed that targets the CACHE_NAME declaration.
     assert re.search(r"sed .*CACHE_NAME", text), (
         "deploy.sh must sed-rewrite CACHE_NAME to bump the SW version each "
         "deploy, else installed PWAs keep serving stale assets."
     )
     assert "sw.js" in text, "deploy.sh should reference the sw.js file it bumps."
-    bump_idx = text.find("CACHE_NAME")
-    build_idx = text.find("npm run build")
-    assert 0 <= bump_idx < build_idx, (
-        "the SW version bump must happen BEFORE `npm run build` so the new "
-        "version is copied into nginx/dist."
+    assert text.index("npm run build") < text.index("sed -i \"s/^const CACHE_NAME"), (
+        "the bump goes into the built nginx/dist/sw.js: changing the file in git "
+        "stops the next `git pull` on the NAS."
     )
+    assert "frontend/public/sw.js" not in text

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from core.database import Database, month_name, month_shift
@@ -125,8 +125,9 @@ async def manifest():
 
 @_app.get("/sw.js")
 async def service_worker():
-    return FileResponse(
-        str(_STATIC / "sw.js"),
+    code = (_STATIC / "sw.js").read_text(encoding="utf-8")
+    return Response(
+        code.replace('BUILD_ID = "dev"', f'BUILD_ID = "{os.environ.get("TALLY_BUILD", "dev")}"'),
         media_type="application/javascript",
         headers={"Service-Worker-Allowed": "/"},
     )
