@@ -244,7 +244,7 @@ SCREENS.runs = {
   },
   html() {
     if (!list) return "";
-    if (!list.months.length) return list.strava ? empty(syncing ? "Getting your runs" : "No runs yet", syncing ? "The first time takes a minute." : "Runs you record on Strava show up here.")
+    if (!list.months.length) return list.problem && !syncing ? empty("Strava isn’t sharing your runs", list.problem, button("Bring in a file", "import")) : list.strava ? empty(syncing ? "Getting your runs" : "No runs yet", syncing ? "The first time takes a minute." : "Runs you record on Strava show up here.")
       : empty("Your runs go here", "They come from Strava by themselves, or from a file.", getRuns);
     return `<div class="pad">${list.months.map((m) => `<div class="month"><h2>${esc(m.label)}</h2><span class="sub">${m.km} km</span></div><div class="rows">${m.runs.map((r) =>
       `<button class="row line" data-act="run" data-id="${esc(r.id)}"><span class="name">${esc(r.name)}<span class="sub">${facts(esc(r.day), r.time, r.heart && `heart ${r.heart}`)}</span></span>
@@ -264,7 +264,12 @@ async function sync(auto) {
     syncing = false;
     if (r.asked && ["plan", "runs", "progress"].includes(shown())) SCREENS[shown()].load();
     if (!auto) snack(r.new ? `${plural(r.new, "new run")}` : "No new runs");
-  } catch (e) { syncing = false; end?.(); if (!auto || shown() === "runs") problem(e, () => sync()); }
+  } catch (e) {
+    syncing = false; end?.();
+    if (shown() === "runs") await SCREENS.runs.load();
+    // The empty page already says why.
+    if ((!auto || shown() === "runs") && !(shown() === "runs" && list?.problem && !list.months.length)) problem(e, () => sync());
+  }
   if (shown() === "runs") setBody("runs", SCREENS.runs.html());
 }
 ACT.sync = () => (list && !list.strava ? ACT.strava() : sync());
@@ -339,7 +344,7 @@ SCREENS.settings = {
       ${group("Your runs", conf.strava ? [`<div class="row"><span class="name">Strava</span><span class="val">Connected</span></div>`,
           `<div class="row"><span class="name">Last checked</span><span class="val">${conf.synced ? ago(conf.synced) : "never"}</span></div>`,
           '<button class="row do" data-act="sync">Check now</button>', '<button class="row do" data-act="disconnect">Disconnect Strava</button>']
-        : ['<button class="row do" data-act="strava">Connect Strava</button>'])}
+        : ['<button class="row do" data-act="strava">Connect Strava</button>'], conf.problem ? `<p>${esc(conf.problem)}</p>` : "")}
       ${group("", ['<button class="row do" data-act="import">Bring in runs from a file</button>'], "<p>Strava’s activities.csv, Samsung Health’s exercise file, or a table with date, distance in km and time.</p>")}
       ${group("App", [themeRow(), ...appRows()])}` : ""}</main>`);
   },

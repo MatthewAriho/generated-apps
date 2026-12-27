@@ -248,6 +248,25 @@ def test_starting_again_keeps_the_first_try(pretend, monkeypatch):
     assert paste(first).status_code == 200 and pretend.web.get("/api/settings").json()["strava"]
 
 
+@pytest.mark.parametrize("said, has", [
+    ('{"message":"Forbidden","errors":[{"resource":"Application","field":"Status","code":"Inactive"}]}', "paid Strava subscription"),
+    ('{"message":"Authorization Error","errors":[{"resource":"AccessToken","field":"activity:read_permission","code":"missing"}]}', "every box ticked"),
+    ('{"message":"Forbidden","errors":[{"resource":"Something","field":"new","code":"odd"}]}', "Strava said: Forbidden Something new odd."),
+    ("<html>", "Connect it again in Settings."), ('["x"]', "Connect it again in Settings.")])
+def test_why_strava_wont_give_the_runs(web, monkeypatch, said, has):
+    """Connected, but every sync said to connect again, which would never have helped."""
+    import io
+    import urllib.error
+
+    def answer(request, timeout=0):
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, io.BytesIO(said.encode()))
+    monkeypatch.setattr(strava.urllib.request, "urlopen", answer)
+    main.store().put("strava", {"id": "1", "secret": "s", "access": "a", "refresh": "r", "until": 9e12})
+    r = web.post("/api/strava/sync")
+    assert r.status_code == 502 and has in r.json()["detail"]
+    assert web.get("/api/runs").json()["problem"] == r.json()["detail"] == web.get("/api/settings").json()["problem"]
+
+
 @pytest.mark.parametrize("code, said, starts", [(400, '{"errors":[{"field":"redirect_uri","code":"invalid"}]}', "Strava has a different"),
                                                 (400, '{"errors":[{"field":"client_id"}]}', "Strava doesn’t know"), (302, "", ""), (500, "redirect_uri", "")])
 def test_strava_is_asked_before_going_there(monkeypatch, code, said, starts):

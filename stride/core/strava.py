@@ -28,6 +28,23 @@ class Refused(StravaError):
     pass
 
 
+def _why(e) -> str:
+    """Strava says why in a line of code: {"errors": [{"resource": "Application", "field": "Status", "code": "Inactive"}]}."""
+    try:
+        said = e.read(5000).decode("utf-8", "replace")
+        answer = json.loads(said)
+        parts = [str(x.get(k) or "") for x in answer.get("errors") or [] for k in ("resource", "field", "code")]
+        words = " ".join(x for x in [str(answer.get("message") or ""), *parts] if x)[:150]
+    except (OSError, ValueError, AttributeError, TypeError):
+        words = ""
+    low = words.lower()
+    if "inactive" in low or "subscri" in low:
+        return "Strava has switched off this app’s access. It now only gives runs to apps whose owner has a paid Strava subscription. You can bring your runs in from a file instead."
+    if "permission" in low or "scope" in low:
+        return "Strava wasn’t allowed to share your runs. Connect it again, and leave every box ticked on Strava’s page."
+    return "Strava didn’t accept the connection. Connect it again in Settings." + (f" Strava said: {words}." if words else "")
+
+
 def _call(path, token=None, form=None):
     request = urllib.request.Request(SITE + path, data=urllib.parse.urlencode(form).encode() if form else None,
                                      headers={"Authorization": f"Bearer {token}"} if token else {})
@@ -36,7 +53,7 @@ def _call(path, token=None, form=None):
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         if e.code in (400, 401, 403) and (form or e.code != 400):
-            raise Refused("Strava didn’t accept the connection. Connect it again in Settings.")
+            raise Refused(_why(e))
         if e.code == 429:
             raise StravaError("Strava asked for a break. Try again in 15 minutes.")
         raise StravaError(f"Strava had a problem ({e.code}). Try again later.")
@@ -103,6 +120,7 @@ def finish(store, code, state):
     _keep(store, waiting, answer)
     store.put("strava_waiting", None)  # only once it worked, so a bad signal can be tried again
     store.put("strava_synced", None)
+    store.put("strava_problem", None)
 
 
 def _keep(store, who, answer):
@@ -130,6 +148,14 @@ def _run(a) -> dict:
 
 def sync(store) -> int:
     """Brings in what's new, and what changed lately. Returns how many are new."""
+    try:
+        return _sync(store)
+    except Refused as e:
+        store.put("strava_problem", str(e))
+        raise
+
+
+def _sync(store) -> int:
     token = _token(store)
     mine = [r for r in store.runs() if r["source"] == "strava"]
     since = None
@@ -153,6 +179,7 @@ def sync(store) -> int:
     # An imported file may already have some of these. Strava's knows more.
     store.delete_runs([o["id"] for o in store.runs() if o["source"] != "strava" and any(same(o, r) for r in found)])
     new = store.save_runs(found)
+    store.put("strava_problem", None)
     store.put("strava_synced", datetime.now(timezone.utc).isoformat())
     return new
 

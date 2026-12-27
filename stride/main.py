@@ -100,7 +100,7 @@ def _unit() -> str:
 @_app.get("/api/settings")
 def get_settings():
     synced = store().get("strava_synced")
-    return {**_settings(), "unit": _unit(), "strava": strava.connected(store()), "synced": synced, "runs": len(store().runs())}
+    return {**_settings(), "unit": _unit(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "runs": len(store().runs())}
 
 
 @_app.post("/api/settings")
@@ -201,7 +201,7 @@ def sound_track(sid: int):
 # ── runs ──
 @_app.get("/api/runs")
 def list_runs():
-    return {"months": runs.by_month(store().runs()), "strava": strava.connected(store())}
+    return {"months": runs.by_month(store().runs()), "strava": strava.connected(store()), "problem": store().get("strava_problem", "")}
 
 
 @_app.get("/api/runs/{rid}")
@@ -604,6 +604,6 @@ def strava_sync(auto: bool = False):
 @_app.delete("/api/strava")
 def strava_disconnect():
     """Forgets the connection. Runs already here stay."""
-    for key in ("strava", "strava_waiting", "strava_synced"):
+    for key in ("strava", "strava_waiting", "strava_synced", "strava_problem"):
         store().put(key, None)
     return {"ok": True}
