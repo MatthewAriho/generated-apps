@@ -67,20 +67,24 @@ def _is_days(row):
     return len(row) > 1 and row[0].lower() in ("day", "") and all(re.match(r"weeks? \d+", c, re.I) for c in row[1:])
 
 
-def _rows(text):
-    """Lines as rows. Some apps copy a table with every cell on its own line: that's put back together."""
+PLAN_TABLES = [(_is_weeks, lambda cells: bool(re.match(r"\d+$", cells[0]))), (_is_days, lambda cells: day_of(cells[0]) is not None)]
+
+
+def table_rows(text, tables=PLAN_TABLES):
+    """Lines as rows. Some apps copy a table with every cell on its own line: that's put back
+    together. `tables` says what a heading looks like, and what a row under it does."""
     rows = [r for r in map(_cells, text.replace("\r", "").replace("’", "'").replace("′", "'").split("\n")) if any(r)]
-    if any(_is_weeks(r) or _is_days(r) for r in rows):
+    if any(is_head(r) for r in rows for is_head, _ in tables):
         return rows
     flat, out, i = [r[0] if len(r) == 1 else ", ".join(r) for r in rows], [], 0
     while i < len(flat):
-        for n in range(8, 1, -1):
-            head = flat[i:i + n]
-            nxt = flat[i + n] if i + n < len(flat) else ""
-            if len(head) == n and (_is_weeks(head) and re.match(r"\d+$", nxt) or _is_days(head) and day_of(nxt) is not None):
+        for n in range(2, 9):  # narrowest first: a wider one could swallow the first rows
+            head, under = flat[i:i + n], flat[i + n:i + 2 * n]
+            is_row = next((row for is_head, row in tables if is_head(head) and len(under) == n and row(under)), None)
+            if is_row:
                 out.append(head)
                 i += n
-                while i + n <= len(flat) and (re.match(r"\d+$", flat[i]) if _is_weeks(head) else day_of(flat[i]) is not None):
+                while i + n <= len(flat) and is_row(flat[i:i + n]):
                     out.append(flat[i:i + n])
                     i += n
                 break
@@ -114,7 +118,7 @@ def read(text: str, start: date | None = None, today: date | None = None) -> dic
     """{"start": first Monday, "weeks": [[item, ...], ...]}. Raises ValueError in plain words."""
     today = today or date.today()
     weeks, spans, first, head, now = {}, [], None, None, None
-    for row in _rows(text):
+    for row in table_rows(text):
         if _is_weeks(row) or _is_days(row):
             head = row
             continue

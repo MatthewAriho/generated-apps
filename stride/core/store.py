@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, name TEXT, plan TEX
 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, source TEXT NOT NULL, name TEXT NOT NULL, start TEXT NOT NULL,
   metres REAL NOT NULL, seconds REAL NOT NULL, heart REAL, heart_max REAL, climb REAL, streams TEXT);
 CREATE INDEX IF NOT EXISTS runs_start ON runs(start);
+CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL, title TEXT NOT NULL, slot TEXT, done TEXT,
+  imported INTEGER NOT NULL DEFAULT 0, exercises TEXT NOT NULL);
 """
 NOW = "strftime('%Y-%m-%dT%H:%M:%f', 'now')"
 RUN_FIELDS = ("id", "source", "name", "start", "metres", "seconds", "heart", "heart_max", "climb")
@@ -112,3 +114,48 @@ class Store:
     def delete_runs(self, ids):
         with self._db() as db:
             db.executemany("DELETE FROM runs WHERE id = ?", [(i,) for i in ids])
+
+    # ── workouts ──
+    def workouts(self, finished=True) -> list[dict]:
+        """The latest first."""
+        with self._db() as db:
+            rows = db.execute(f"SELECT * FROM workouts WHERE done IS {'NOT ' if finished else ''}NULL ORDER BY date DESC, id DESC").fetchall()
+        return [{**dict(r), "exercises": json.loads(r["exercises"])} for r in rows]
+
+    def workout(self, wid):
+        with self._db() as db:
+            row = db.execute("SELECT * FROM workouts WHERE id = ?", (wid,)).fetchone()
+        return {**dict(row), "exercises": json.loads(row["exercises"])} if row else None
+
+    def add_workout(self, w) -> int:
+        with self._db() as db:
+            return db.execute("INSERT INTO workouts (id, date, title, slot, done, imported, exercises) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                              (w.get("id"), w["date"], w["title"], w.get("slot"), w.get("done"), w.get("imported", 0), json.dumps(w["exercises"]))).lastrowid
+
+    def change_workout(self, wid, work):
+        """Read, change and write in one go, so two quick taps can't undo each other."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM workouts WHERE id = ?", (wid,)).fetchone()
+            if not row:
+                return None
+            w = {**dict(row), "exercises": json.loads(row["exercises"])}
+            work(w)
+            db.execute("UPDATE workouts SET date = ?, title = ?, done = ?, exercises = ? WHERE id = ?",
+                       (w["date"], w["title"], w["done"], json.dumps(w["exercises"]), wid))
+            return w
+
+    def delete_workout(self, wid):
+        with self._db() as db:
+            return db.execute("DELETE FROM workouts WHERE id = ?", (wid,)).rowcount
+
+    def import_workouts(self, ws) -> int:
+        """One for each day. Bringing a newer copy in replaces the older one; what was logged here stays."""
+        with self._db() as db:
+            had = {r[0] for r in db.execute("SELECT date FROM workouts WHERE imported = 1")}
+            mine = {r[0] for r in db.execute("SELECT date FROM workouts WHERE imported = 0 AND done IS NOT NULL")}
+            ws = [w for w in ws if w["date"] not in mine]
+            db.executemany("DELETE FROM workouts WHERE imported = 1 AND date = ?", [(w["date"],) for w in ws])
+            db.executemany("INSERT INTO workouts (date, title, done, imported, exercises) VALUES (?, ?, ?, 1, ?)",
+                           [(w["date"], w["title"], w["date"], json.dumps(w["exercises"])) for w in ws])
+            return len([w for w in ws if w["date"] not in had])

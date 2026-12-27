@@ -12,7 +12,7 @@ Object.assign(ICONS, {
   sync: '<path d="M19.500 12a7.500 7.500 0 01-13.300 4.800M4.500 12a7.500 7.500 0 0113.300-4.800M18 3.500v4h-4M6 20.500v-4h4"/>',
   lock: '<rect x="5.500" y="10.500" width="13" height="9.500" rx="2"/><path d="M8.500 10.500V8a3.500 3.500 0 017 0v2.500"/>',
 });
-const TABS = [["plan", "Plan", "cal"], ["intervals", "Intervals", "timer"], ["runs", "Runs", "run"], ["progress", "Progress", "trend"]];
+const TABS = [["plan", "Plan", "cal"], ["intervals", "Intervals", "timer"], ["runs", "Runs", "run"], ["gym", "Gym", "bar"], ["progress", "Progress", "trend"]];
 const band = (title, inner, { pushed = false, buttons = "" } = {}) => `<section class="head">${pushed
   ? header(title, buttons, { pushed }).replace('class="top pushed"', 'class="top pushed band"') : header(title, buttons)}${inner ? `<div class="in">${inner}</div>` : ""}</section>`;
 const chev = () => icon("chev", 18);
@@ -32,7 +32,7 @@ SCREENS.plan = {
   html() {
     if (!plan.days.length) return empty("Nothing planned this week");
     return `<div class="pad">${plan.days.map((d) => `<section class="day${d.today ? " today" : ""}"><h2>${d.day}${d.today ? '<span class="sub">today</span>' : ""}</h2><div>${d.items.map((i) => `<div class="task"><span class="what">${icon(i.kind === "gym" ? "bar" : "run", 20)}</span>
-      <span class="name">${esc(i.title)}${i.sub ? `<span class="sub">${esc(i.sub)}</span>` : ""}${i.timer ? `<button class="go" data-act="plan-timer" data-key="${esc(i.key)}">Start the timer</button>` : ""}</span>
+      <span class="name">${esc(i.title)}${i.sub ? `<span class="sub">${esc(i.sub)}</span>` : ""}${i.timer ? `<button class="go" data-act="plan-timer" data-key="${esc(i.key)}">Start the timer</button>` : ""}${i.workout ? `<button class="go" data-act="gym-day" data-i="${i.workout.i}" data-week="${i.workout.week}">See the workout</button>` : ""}</span>
       <button class="tick" role="checkbox" data-act="tick" data-key="${esc(i.key)}" aria-checked="${i.done}" aria-label="${esc(`${i.title}, ${d.day}`)}"><i>${icon("check", 18, 2.6)}</i></button></div>`).join("")}</div></section>`).join("")}</div>`;
   },
   async load() {
@@ -294,13 +294,14 @@ ACT["delete-run"] = async () => { try { await api(`runs/${encodeURIComponent(one
 let prog = null;
 SCREENS.progress = {
   draw() {
+    if (progOf() === "gym") return gymProgress.draw();
     if (!prog) return setView(`${band("Progress", "")}<main class="body" id="body"></main>`);
-    if (!prog.any) return setView(`${band("Progress", "")}<main class="body" id="body">${empty("Nothing to show yet", "Your weekly distance and speed show here once your runs are in.", prog.strava ? "" : getRuns)}</main>`);
+    if (!prog.any) return setView(`${band("Progress", "")}<main class="body" id="body"><div class="pad">${progSeg()}</div>${empty("Nothing to show yet", "Your weekly distance and speed show here once your runs are in.", prog.strava ? "" : getRuns)}</main>`);
     const s = prog.speed, now = prog.weeks[prog.weeks.length - 1].km;
     const left = prog.plan && prog.plan.km > now, most = Math.max(prog.most, left ? prog.plan.km : 0), tall = (km) => most ? Math.round(km / most * 84) : 0;
     setView(`${band("Progress", s ? `<p class="big">${esc(s.title)}</p><p class="soft" style="margin-top:6px">${esc(s.text)}</p>`
       : `<p class="big">${prog.this} km this week</p>${prog.usual ? `<p class="soft" style="margin-top:6px">Your last four weeks averaged ${prog.usual} km</p>` : ""}`)}
-      <main class="body" id="body"><div class="pad">${s ? this.speed(s) : ""}
+      <main class="body" id="body"><div class="pad">${progSeg()}${s ? this.speed(s) : ""}
       <h2>Distance each week</h2><p class="sub">${left ? `Kilometres. This week ${prog.this} of about ${prog.plan.km} planned` : "Kilometres, by the Monday each week starts"}</p>
       <div class="bybars">${prog.weeks.map((w) => `<div class="${w.now ? "on" : ""}"><strong>${w.km ? Math.round(w.km * 10) / 10 : ""}</strong><span class="col${w.now && left ? " to-do" : ""}" style="height:${tall(w.now && left ? prog.plan.km : w.km)}px"><i style="height:${tall(w.km)}px"></i></span><span class="sub">${esc(w.label).replace(" ", "<br>")}</span></div>`).join("")}</div>
       <div class="rows" style="margin-top:14px"><div class="row"><span class="name">This week</span><strong>${prog.this} km, ${plural(prog.runs_this_week, "run")}</strong></div>
@@ -321,7 +322,8 @@ SCREENS.progress = {
       <div class="ends sub" style="width:86%"><span>${esc(s.points[0].label)}</span><span>${esc(last.label)}</span></div>`;
   },
   async load() {
-    try { prog = await api("progress"); if (shown() === "progress") this.draw(); } catch (e) { if (!prog) setBody("progress", failed(e, "again")); }
+    if (progOf() === "gym") return gymProgress.load();
+    try { prog = await api("progress"); if (shown() === "progress" && progOf() === "runs") this.draw(); } catch (e) { if (!prog) setBody("progress", failed(e, "again")); }
   },
 };
 
@@ -333,6 +335,7 @@ SCREENS.settings = {
     setView(`${header("Settings", "", { pushed: true })}<main class="body" id="body">${conf ? `
       ${group("When it’s time to switch", [toggle("beeps", "Beeps", "3, 2, 1, then a long one"), toggle("voice", "Voice", "“Walk, one thirty”"),
         toggle("music", "Keep my music playing", conf.music ? "Keep the screen on while you run" : "Off: works with the screen off, but stops your music")])}
+      ${group("Gym", [`<div class="row"><span class="name">Weights</span>${seg("Weights", "unit", [["lb", "lb"], ["kg", "kg"]], conf.unit)}</div>`])}
       ${group("Your runs", conf.strava ? [`<div class="row"><span class="name">Strava</span><span class="val">Connected</span></div>`,
           `<div class="row"><span class="name">Last checked</span><span class="val">${conf.synced ? ago(conf.synced) : "never"}</span></div>`,
           '<button class="row do" data-act="sync">Check now</button>', '<button class="row do" data-act="disconnect">Disconnect Strava</button>']
@@ -353,6 +356,12 @@ ACT.strava = () => openSheet("Connect Strava", `<ol class="steps"><li>Open <a hr
   <label class="field">Client ID<input id="s-id" inputmode="numeric" autocomplete="off"></label><label class="field">Client secret<input id="s-secret" type="password" autocomplete="off"></label>
   <p class="note" id="s-note"></p><div class="btns">${button("Continue to Strava", "strava-go")}</div>
   <p class="note">If Strava answers with “redirect_uri invalid”, use this instead. You can leave the codes empty if you’ve just typed them.</p><button class="do" data-act="strava-anywhere">Connect without the domain</button>`);
+ACT.unit = async (el) => {
+  const was = conf.unit;
+  conf.unit = el.dataset.v;
+  SCREENS.settings.draw();
+  try { await api("settings", "POST", { unit: conf.unit }); } catch (e) { conf.unit = was; SCREENS.settings.draw(); problem(e); }
+};
 const stravaCodes = (more) => api("strava/connect", "POST", { client_id: $("#s-id").value, client_secret: $("#s-secret").value, page: location.origin, ...more });
 const sheetNote = (text) => { $("#s-note").className = "note bad"; $("#s-note").textContent = text; $("#s-note").scrollIntoView({ block: "nearest" }); };
 ACT["strava-anywhere"] = async (el) => {

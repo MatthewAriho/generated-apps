@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import csv_import, plan, runs, sessions, strava, track
+from core import csv_import, gym, gymread, gymsheet, lifts, plan, runs, sessions, strava, track
 from core.store import Store
 
 _STATIC = Path(__file__).resolve().parent / "static"
@@ -93,15 +93,25 @@ def _settings() -> dict:
     return {**SETTINGS, **(store().get("sound") or {})}
 
 
+def _unit() -> str:
+    return store().get("unit", "lb")
+
+
 @_app.get("/api/settings")
 def get_settings():
     synced = store().get("strava_synced")
-    return {**_settings(), "strava": strava.connected(store()), "synced": synced, "runs": len(store().runs())}
+    return {**_settings(), "unit": _unit(), "strava": strava.connected(store()), "synced": synced, "runs": len(store().runs())}
 
 
 @_app.post("/api/settings")
 async def save_settings(request: Request):
     body = await _body(request)
+    if "unit" in body:
+        if body["unit"] not in lifts.UNITS:
+            raise HTTPException(400, "Weights are in lb or kg.")
+        store().put("unit", body.pop("unit"))
+        if not body:
+            return {**_settings(), "unit": _unit()}
     if not body or any(k not in SETTINGS or not isinstance(v, bool) for k, v in body.items()):
         raise HTTPException(400, "That setting isn’t one Stride has.")
     store().put("sound", {**_settings(), **body})
@@ -276,7 +286,18 @@ def _plan() -> dict:
 @_app.get("/api/plan")
 def get_plan(week: Optional[int] = None):
     p = store().get("plan")
-    return plan.view(p, store().get("ticks", {}), store().runs(), week) if p else {"none": True}
+    if not p:
+        return {"none": True}
+    v, g = plan.view(p, store().get("ticks", {}), store().runs(), week), store().get("gym")
+    for d in v["days"]:  # a gym day opens its workout
+        when = date.fromisoformat(d["date"])
+        i = next((i for i, x in enumerate(g["days"]) if x["day"] == when.weekday()), None) if g else None
+        for item in d["items"]:
+            if item["kind"] == "gym" and i is not None:
+                n = gym.week_now(g, when)
+                if g["weeks"] == 1 or 1 <= n <= g["weeks"]:
+                    item["workout"] = {"i": i, "week": n if g["weeks"] > 1 else 1}
+    return v
 
 
 @_app.post("/api/plan/tick")
@@ -299,6 +320,224 @@ async def plan_timer(request: Request):
         raise HTTPException(400, "That run doesn’t have a timer.")
     have = next((s["id"] for s in store().sessions() if s["plan"] == made), None)
     return {"id": have or store().save_session(made)}
+
+
+# ── gym ──
+def _gym() -> dict:
+    p = store().get("gym")
+    if not p:
+        raise HTTPException(404, "There’s no gym plan yet.")
+    return p
+
+
+def _day_of(body) -> tuple:
+    p, i, week = _gym(), body.get("day"), body.get("week", 1)
+    if type(i) is not int or type(week) is not int or not 0 <= i < len(p["days"]) or not 1 <= week <= p["weeks"]:
+        raise HTTPException(400, "That day isn’t in your gym plan any more.")
+    return p, i, week
+
+
+@_app.get("/api/gym")
+def get_gym(week: Optional[int] = None):
+    s = store()
+    return gym.home(s.get("gym"), s.workouts(), next(iter(s.workouts(finished=False)), None), _unit(), week)
+
+
+@_app.get("/api/gym/day")
+def gym_day(day: int, week: int = 1):
+    p, i, week = _day_of({"day": day, "week": week})
+    today, history = date.today(), store().workouts()
+    slot = gym.slot(p, week, i, today)
+    return {**gym.day_view(p, i, week, history, _unit()), "workout": next((w["id"] for w in history if w["slot"] == slot), None)}
+
+
+@_app.post("/api/gym/start")
+async def start_workout(request: Request):
+    """Starts a planned day, or an empty workout. One that's already going is carried on with."""
+    body, s, today = await _body(request), store(), date.today()
+    if body.get("day") is None:
+        w = {"date": today.isoformat(), "title": "Workout", "exercises": []}
+    else:
+        p, i, week = _day_of(body)
+        w = {"date": today.isoformat(), "title": gymread.label(p["days"][i]), "slot": gym.slot(p, week, i, today), "exercises": gym.planned(p, i, week)}
+        going = next((x for x in s.workouts(finished=False) if x["slot"] == w["slot"]), None)
+        if going:
+            return _workout(going["id"])
+        for e in w["exercises"]:  # no sets written: three to fill in
+            e["sets"] = e["sets"] or [dict(gym.EMPTY) for _ in range(3)]
+    return _workout(s.add_workout(w))
+
+
+def _workout(wid) -> dict:
+    w = store().workout(wid)
+    if not w:
+        raise HTTPException(404, "That workout isn’t here any more.")
+    return gym.view(w, store().workouts(), _unit())
+
+
+@_app.get("/api/gym/workouts/{wid}")
+def get_workout(wid: int):
+    return _workout(wid)
+
+
+@_app.post("/api/gym/workouts/{wid}")
+async def change_workout(wid: int, request: Request):
+    """A list of changes, in order. A phone that lost its signal sends them all later."""
+    changes, unit = (await _body(request)).get("changes"), _unit()
+    if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+        raise HTTPException(400, "Something was missing from that.")
+
+    def work(w):
+        for c in changes:
+            gym.change(w, c, unit)
+    try:
+        done = store().change_workout(wid, work)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not done:
+        raise HTTPException(404, "That workout isn’t here any more.")
+    return _workout(wid)
+
+
+def _tick_gym(w, done):
+    """The running plan's gym day goes with the workout: the day it was planned for, or the day it was."""
+    p, ticks, when = store().get("plan"), store().get("ticks", {}), date.fromisoformat(w["date"])
+    if not p:
+        return
+    planned = {i["key"] for i in plan.dated(p) if i["kind"] == "gym"}
+    days = [when]
+    g = store().get("gym")
+    if w["slot"] and g and w["slot"].startswith(f"{g['id']}:"):
+        _, first, i = w["slot"].split(":")
+        if g["days"][int(i)]["day"] is not None:
+            days.insert(0, date.fromisoformat(first) + timedelta(days=g["days"][int(i)]["day"]))
+    key = next((k for k in (f"{d}:gym:1" for d in days) if k in planned), None)
+    if key:
+        ticks.pop(key, None)
+        store().put("ticks", {**ticks, key: True} if done else ticks)
+
+
+@_app.post("/api/gym/workouts/{wid}/finish")
+def finish_workout(wid: int):
+    def work(w):
+        if not any(s.get("done") for e in w["exercises"] for s in e["sets"]):
+            raise ValueError("Tick a set first.")
+        w["done"] = w["done"] or datetime.now(timezone.utc).isoformat()
+    try:
+        w = store().change_workout(wid, work)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not w:
+        raise HTTPException(404, "That workout isn’t here any more.")
+    _tick_gym(w, True)
+    return gym.recent(w, _unit(), date.today())
+
+
+@_app.delete("/api/gym/workouts/{wid}")
+def delete_workout(wid: int):
+    w = store().workout(wid)
+    if not w:
+        raise HTTPException(404, "That workout isn’t here any more.")
+    store().delete_workout(wid)
+    if w["done"]:
+        _tick_gym(w, False)
+    store().put("gym_deleted", w)
+    return {"ok": True}
+
+
+@_app.post("/api/gym/undelete")
+def undelete_workout():
+    w = store().get("gym_deleted")
+    if not w:
+        raise HTTPException(400, "There’s nothing to bring back.")
+    store().add_workout(w)
+    store().put("gym_deleted", None)
+    if w["done"]:
+        _tick_gym(w, True)
+    return {"ok": True}
+
+
+@_app.get("/api/gym/lift")
+def get_lift(name: str):
+    return gym.lift_view(name[:80], store().workouts(), _unit())
+
+
+@_app.get("/api/gym/progress")
+def gym_progress():
+    return gym.progress(store().workouts(), _unit())
+
+
+def _read_gym(text, unit, fixes=None) -> dict:
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(400, "Paste your plan first.")
+    try:
+        got = gymread.read(text[:200000], unit if unit in lifts.UNITS else _unit(), fixes=fixes, force=unit in lifts.UNITS)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {**got, "tabs": [{"name": got["programme"]["name"], "programme": got["programme"]}]}
+
+
+@_app.post("/api/gym/check")
+async def check_gym(request: Request):
+    body = await _body(request)
+    got = _read_gym(body.get("text"), body.get("unit"))
+    store().put("gym_waiting", {"text": body["text"], "unit": got["programme"]["unit"]})
+    return gym.summary(got, _unit())
+
+
+@_app.post("/api/gym/file")
+async def check_gym_file(request: Request):
+    data = await request.body()
+    if len(data) > MAX_FILE:
+        raise HTTPException(400, "That file is too big. The most is 30 MB.")
+    try:
+        got = await run_in_threadpool(gymsheet.read, data)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store().put("gym_waiting", got)
+    return gym.summary(got, _unit())
+
+
+@_app.post("/api/gym/save")
+async def save_gym(request: Request):
+    """Uses what was just checked. {"tab", "start", "fixes": {"0": 9}, "history": true, "plan": true}"""
+    body, got = await _body(request), store().get("gym_waiting")
+    if not got:
+        raise HTTPException(400, "Read your plan again first.")
+    try:
+        fixes = {int(k): float(v) if v else None for k, v in (body.get("fixes") or {}).items()}
+        start = date.fromisoformat(body["start"]) if body.get("start") else None
+        if any(v is not None and not 1 <= v <= 10 for v in fixes.values()):
+            raise ValueError
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(400, "That date or RPE doesn’t look right.")
+    if "text" in got:
+        got = _read_gym(got["text"], got["unit"], fixes)
+    tab, added = body.get("tab", 0), 0
+    if type(tab) is not int or not 0 <= tab < len(got["tabs"]):
+        raise HTTPException(400, "Choose which part to use.")
+    if body.get("plan", True):
+        p = gym.with_seeds(got["tabs"][tab]["programme"])
+        if start or p["weeks"] > 1:
+            if not start and not p["start"]:
+                raise HTTPException(400, "Choose the day it starts.")
+            p["start"] = gym.monday(start or date.fromisoformat(p["start"])).isoformat()
+        p["id"] = store().get("gym_count", 0) + 1
+        store().put("gym_count", p["id"])
+        store().put("gym", p)
+    if body.get("history", True) and got["logged"]:
+        added = store().import_workouts(gym.as_history(got))
+    store().put("gym_waiting", None)
+    return {"added": added}
+
+
+@_app.post("/api/gym/restart")
+async def restart_gym(request: Request):
+    """Runs the plan again from this week."""
+    p = _gym()
+    p["start"] = gym.monday(date.today()).isoformat()
+    store().put("gym", p)
+    return {"ok": True}
 
 
 # ── Strava ──

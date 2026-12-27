@@ -1,12 +1,12 @@
 # Stride
 
-Your running plan, intervals that tell you when to switch, and your runs. Port 8320, `/stride`.
-Gym workouts are still to come.
+Your running plan, intervals that tell you when to switch, your runs and your gym workouts.
+Port 8320, `/stride`.
 
     source ~/venv/bin/activate   # the one your other apps use
     cd stride && ./deploy.sh     # not with sudo
 
-Your runs, sessions and Strava connection are in `~/.stride`.
+Your runs, workouts, sessions and Strava connection are in `~/.stride`.
 
 **Strava:** Settings, Connect Strava, and follow the three steps. Where you ran is
 never asked for or kept, because the app's address is public. If Strava refuses the
@@ -15,6 +15,13 @@ address, “Connect without the domain” goes through `localhost`, which it alw
 **The plan** is read from pasted text by `core/plan.py`: a table with a row for each
 week, or lines like "Week 1" and "Tue: 30 min easy". Runs tick themselves off when
 one is there that day or a day either side; your own ticks win.
+
+**Gym** reads a plan from pasted notes (`core/gymread.py`: "Back squat 255x5(8)/x5(9)" is
+weight x reps with RPE, a missing weight is the one before) or tables, or from a training
+spreadsheet (`core/gymsheet.py`, the two layouts LiftLog reads). What was already lifted
+comes in as history. `core/gym.py` picks the weights: percentages of today's top set, or
+a little more once every set reached the top of its range. Changes wait on the phone
+until the server has them. Weights keep the unit they were lifted in.
 
 **The timer** is one sound file for the whole session, made by `core/track.py` from
 the recordings in `cues/`. A phone keeps sound going with the screen off, and

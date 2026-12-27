@@ -1,0 +1,184 @@
+"""Sets: how they're written, how they're planned, and what they say about strength."""
+from __future__ import annotations
+
+import re
+
+LB = 2.2046226218
+UNITS = ("lb", "kg")
+STEP = {"lb": 5, "kg": 2.5}     # the smallest change worth suggesting
+MOST = {"lb": 1400, "kg": 600}  # more than anyone has lifted: a typo
+
+# How much of a one-rep max a set is, by RPE and reps. The same chart LiftLog uses.
+_CHART = {
+    10.0: [1, .955, .922, .892, .863, .837, .811, .786, .762, .739, .707, .680],
+    9.5: [.978, .939, .907, .878, .850, .824, .799, .774, .751, .723, .694, .667],
+    9.0: [.955, .922, .892, .863, .837, .811, .786, .762, .739, .707, .680, .653],
+    8.5: [.939, .907, .878, .850, .824, .799, .774, .751, .723, .694, .667, .640],
+    8.0: [.922, .892, .863, .837, .811, .786, .762, .739, .707, .680, .653, .626],
+    7.5: [.907, .878, .850, .824, .799, .774, .751, .723, .694, .667, .640, .613],
+    7.0: [.892, .863, .837, .811, .786, .762, .739, .707, .680, .653, .626, .599],
+    6.5: [.878, .850, .824, .799, .774, .751, .723, .694, .667, .640, .613, .586],
+    6.0: [.863, .837, .811, .786, .762, .739, .707, .680, .653, .626, .599, .572]}
+
+
+def convert(w, unit, to):
+    return w if unit == to else w * LB if to == "lb" else w / LB
+
+
+def nearest(w, unit):
+    """What can be loaded: to 5 lb or 2.5 kg."""
+    step = STEP[unit]
+    return max(step, round(w / step) * step)
+
+
+def num(x) -> str:
+    return f"{x:.2f}".rstrip("0").rstrip(".")
+
+
+def share(reps, rpe):
+    """The part of a one-rep max that `reps` at `rpe` is, or None when it says nothing."""
+    row = _CHART.get(round((rpe or 0) * 2) / 2)
+    return row[reps - 1] if row and 1 <= reps <= 12 else None
+
+
+def one_rep_max(w, reps, rpe=None):
+    """From RPE when there is one; without, as if the set was all you had (Epley)."""
+    if not w or not reps or reps > 12:
+        return None
+    if rpe:
+        part = share(reps, rpe)
+        return w / part if part else None
+    return w if reps == 1 else w * (1 + reps / 30)
+
+
+# ── sets as written in notes: 255x5(8)/x5(9) ──
+_SET = re.compile(r"^(?:(\d+(?:\.\d+)?)?\s*(?:lbs?|kg)?\s*[x×*]\s*)?(\d+)\s*(?:\(([^)\s]{1,6})\))?\s*[A-Za-z]?$", re.I)
+_LINE = re.compile(r"^(.*?[A-Za-z).])\s*:?\s+((?:\d+(?:\.\d+)?\s*(?:lbs?|kg)?\s*[x×*]\s*\d+|\d+\s*\(\d|\d+(?:\s*/\s*\d+)+).*)$", re.I)
+
+
+def _parts(text):
+    groups = re.split(r"\s+[-–]\s+", text.strip().strip("/"))
+    return [[p.strip() for p in re.split(r"\s*[/,]\s*", g) if p.strip()] for g in groups]
+
+
+def written(text) -> tuple[list[dict], list[tuple[str, int]]]:
+    """(sets, [(what was written, which set)] to check). A set with no weight has the one before's. Raises ValueError."""
+    sets, ask, w = [], [], None
+    groups = _parts(text)
+    for g, parts in enumerate(groups):
+        for p in parts:
+            m = _SET.match(p)
+            if not m:
+                raise ValueError(f"I couldn’t read “{p}”.")
+            if m[1]:
+                w = float(m[1])
+            rpe = None
+            if m[3]:
+                n = re.search(r"\d+(?:\.\d+)?", m[3])
+                rpe = float(n[0]) if n and 0 < float(n[0]) <= 10 else None
+                if not re.fullmatch(r"\s*(?:RPE\s*)?\d+(?:\.\d+)?\s*", m[3], re.I) or rpe is None:
+                    ask.append((p, len(sets)))
+            has_w = re.search(r"[x×*]", p, re.I)
+            sets.append({"w": w if has_w else None, "reps": int(m[2]), "rpe": rpe, "warm": len(groups) > 1 and g < len(groups) - 1})
+    heavy = max((s["w"] or 0 for s in sets), default=0)
+    first = next((i for i, s in enumerate(sets) if s["rpe"]), None)
+    climbing = len(sets) > 2 and all((a["w"] or 0) < (b["w"] or 0) for a, b in zip(sets, sets[1:]))
+    for i, s in enumerate(sets):
+        if len(groups) == 1 and s["w"]:
+            # Building up: no RPE, and lighter than what it leads to.
+            s["warm"] = s["w"] < heavy and i < first if first is not None else climbing and s["w"] < .85 * heavy
+    return sets, ask
+
+
+def is_log(text):
+    """Is "Name 255x5(8)/x5" on this line? (name, sets) or None. "Curl 3x12" is a plan, not a set."""
+    m = _LINE.match(text.strip())
+    if not m:
+        return None
+    parts = [p for g in _parts(m[2]) for p in g]
+    if not all(_SET.match(p) for p in parts):
+        return None
+    lead = re.match(r"(\d+(?:\.\d+)?)\s*(?:lbs?|kg)?\s*[x×*]", m[2], re.I)
+    if len(parts) == 1 and lead and float(lead[1]) <= 12 and "(" not in m[2]:
+        return None
+    return m[1].strip(), m[2]
+
+
+def write(sets) -> str:
+    """Sets back in the same shorthand."""
+    out, w = [], None
+    for s in sets:
+        text = "" if s["w"] is None else ("x" if s["w"] == w else f"{num(s['w'])}x")
+        w = s["w"] if s["w"] is not None else w
+        out.append(f"{text}{s['reps'] or 0}" + (f"({num(s['rpe'])})" if s.get("rpe") else ""))
+    return "/".join(out)
+
+
+# ── sets as planned: 1×3 @ RPE 7 (~97.5) + 3×5 @ −12% ──
+_PLAN = re.compile(r"(\d+)\s*[x×]\s*(AMRAP|\d+(?:\s*[–-]\s*\d+)?)\s*(s\b|sec\w*)?(\s*/\s*side)?", re.I)
+
+
+def effort(text) -> dict:
+    """RPE from "RPE 7–8", "2 RIR" (reps in reserve) or a bare number from an RPE column."""
+    m = re.search(r"RPE\s*(\d+(?:\.\d+)?)(?:\s*[–-]\s*(\d+(?:\.\d+)?))?", text, re.I)
+    if m:
+        a, b = float(m[1]), float(m[2] or m[1])
+        return {"rpe": (a + b) / 2, "effort": f"RPE {num(a)}" + (f"–{num(b)}" if b != a else "")}
+    m = re.search(r"(\d+)(?:\s*[–-]\s*(\d+))?\s*(?:RIR|reps? (?:left|in reserve))", text, re.I)
+    if m:
+        a, b = int(m[1]), int(m[2] or m[1])
+        many = f"{a}–{b}" if b != a else str(a)
+        return {"rpe": 10 - (a + b) / 2, "effort": f"{many} rep{'' if many == '1' else 's'} left in the tank"}
+    return {}
+
+
+def load(text, unit) -> dict:
+    """The weight part of a plan: "@ −12%", "80%", "(~130 kg)", "95 / 206", "same load"."""
+    out = {}
+    t = text.replace("−", "-").replace("–", "-")
+    m = re.search(r"(-)?\s*(\d+(?:\.\d+)?)\s*%", t)
+    if m:
+        out["off" if m[1] or re.search(r"\b(off|less|back)", t, re.I) else "pct"] = float(m[2]) / 100
+    if re.search(r"same (load|weight)|repeat", t, re.I):
+        out["off"] = 0.0
+    m = re.search(r"~\s*(\d+(?:\.\d+)?)\s*(kg|lb)?", t)
+    if m:
+        out.update(load=float(m[1]), unit=(m[2] or unit))
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*", t)
+    if m:
+        lo, hi = sorted((float(m[1]), float(m[2])))
+        if lo and 2 <= hi / lo <= 2.4:
+            out.update(load=lo, unit="kg")
+    m = re.fullmatch(r"\s*@?\s*(\d+(?:\.\d+)?)\s*(kg|lbs?)?\s*", t)
+    if m and float(m[1]) > 10:
+        out.update(load=float(m[1]), unit=(m[2] or unit)[:2].lower())
+    return out
+
+
+def planned(text, how="", unit="lb") -> list[dict]:
+    """Every set of "1×5 @ RPE 6 (~85) + 2×5 same load", one by one. Empty if there are none."""
+    found = list(_PLAN.finditer(text))
+    out = []
+    for m, nxt in zip(found, found[1:] + [None]):
+        rest = text[m.end():nxt.start() if nxt else len(text)]
+        nums = [int(n) for n in re.findall(r"\d+", m[2])]
+        one = {"reps": re.sub(r"\s*[–-]\s*", "–", m[2]), "lo": nums[0] if nums else None, "hi": nums[-1] if nums else None,
+               **({"time": True} if m[3] else {}), **({"side": True} if m[4] else {}), **(effort(rest) or effort(how)), **load(rest, unit)}
+        out += [dict(one) for _ in range(min(20, int(m[1])))]
+    return out
+
+
+def scheme(sets) -> str:
+    """"1 × 3 at RPE 7, then 3 × 5 at 12% less", or "3 × 8–10, 2 reps left in the tank"."""
+    out = []
+    working = [s for s in sets if not s.get("warm")] or sets
+    for s in working:
+        reps = (s.get("reps") or "?") + (" s" if s.get("time") else "") + (" a side" if s.get("side") else "")
+        share_of = f"at {round(s['off'] * 100)}% less" if s.get("off") else f"at {round(s['pct'] * 100)}%" if s.get("pct") else ""
+        if out and out[-1][1:] == [reps, share_of, s.get("effort", "")]:
+            out[-1][0] += 1
+        else:
+            out.append([1, reps, share_of, s.get("effort", "")])
+    if len({x[3] for x in out}) == 1:  # the same all through: say it once
+        return ", then ".join(f"{n} × {r} {a}".strip() for n, r, a, _ in out) + (f", {out[0][3]}" if out[0][3] else "")
+    return ", then ".join(f"{n} × {r} {a}".strip() + (f" at {e}" if e.startswith("RPE") else f", {e}" if e else "") for n, r, a, e in out)

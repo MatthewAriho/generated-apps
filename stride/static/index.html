@@ -30,6 +30,8 @@
   <script src="/stride/static/family.js"></script>
   <script src="/stride/static/track.js"></script>
   <script src="/stride/static/timer.js"></script>
+  <script src="/stride/static/road.js"></script>
+  <script src="/stride/static/gym.js"></script>
   <script src="/stride/static/app.js"></script>
   <script>
     if ("serviceWorker" in navigator) {
@@ -44,8 +46,8 @@
       let reloading = !navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener("controllerchange", () => {
         if (reloading) { reloading = false; return; }
-        // Never in the middle of a run: when the timer is closed.
-        window.strideReload = () => { if (!Timer.busy() && !reloading) { reloading = true; window.location.reload(); } };
+        // Never in the middle of a run or a workout: when that's closed.
+        window.strideReload = () => { if (!Timer.busy() && page !== "workout" && !reloading) { reloading = true; window.location.reload(); } };
         window.strideReload();
       });
     }
