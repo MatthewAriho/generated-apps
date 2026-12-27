@@ -26,6 +26,12 @@ spreadsheet (`core/gymsheet.py`, the two layouts LiftLog reads). `core/gym.py` p
 a little more once every set reached the top of its range. Changes wait on the phone
 until the server has them. Weights keep the unit they were lifted in.
 
+Plans don't have to say RPE or weights. `core/gymwords.py` knows the ways exercises get written
+("Curl: 3 sets of 12-15", "3x12 curl", "Dips 3 x failure", a table with Sets and Reps) and what a
+plan says about its weeks: "Week 2: 2 reps short. Add a set to rows and Saturday curls", "Week 5:
+deload with half the sets and 10% less weight". "3 ascending sets of 5" builds up to a top set. A
+weight in a plan is where to start; after that it's what you lifted, and a little more once you hit the target.
+
 **Progress, Gym** (`core/gymstats.py`, `static/gymstats.js`) has lifts, blocks and muscles. A block
 is a tab of a spreadsheet, a plan followed in Stride, or else a month. Settings, Estimated max
 picks the formula for every lift there; the weights Stride suggests always go by RPE.

@@ -6,6 +6,7 @@ import re
 
 LB = 2.2046226218
 UNITS = ("lb", "kg")
+LIGHTER, CLIMB = .1, .07     # what "lighter" takes off, and each step up to a top set
 STEP = {"lb": 5, "kg": 2.5}     # the smallest change worth suggesting
 MOST = {"lb": 1400, "kg": 600}  # more than anyone has lifted: a typo
 
@@ -148,7 +149,7 @@ def write(sets) -> str:
 
 
 # ── sets as planned: 1×3 @ RPE 7 (~97.5) + 3×5 @ −12% ──
-_PLAN = re.compile(r"(\d+)\s*[x×]\s*(AMRAP|\d+(?:\s*[–-]\s*\d+)?)\s*(s\b|sec\w*)?(\s*/\s*side)?", re.I)
+_PLAN = re.compile(r"(\d+)\s*[x×]\s*(AMRAP|\d+(?:\s*[–-]\s*\d+)?)\s*(s\b|sec\w*|min\w*|m\b|met(?:er|re)s?\b)?(\s*(?:/|per|each|a)\s*(?:side|leg|arm)\b)?", re.I)
 
 
 def effort(text) -> dict:
@@ -157,7 +158,7 @@ def effort(text) -> dict:
     if m:
         a, b = float(m[1]), float(m[2] or m[1])
         return {"rpe": (a + b) / 2, "effort": f"RPE {num(a)}" + (f"–{num(b)}" if b != a else "")}
-    m = re.search(r"(\d+)(?:\s*[–-]\s*(\d+))?\s*(?:RIR|reps? (?:left|in reserve))", text, re.I)
+    m = re.search(r"(\d+)(?:\s*[–-]\s*(\d+))?\s*(?:RIR|reps? (?:left|in reserve|short|from failure|shy))", text, re.I)
     if m:
         a, b = int(m[1]), int(m[2] or m[1])
         many = f"{a}–{b}" if b != a else str(a)
@@ -172,6 +173,8 @@ def load(text, unit) -> dict:
     m = re.search(r"(-)?\s*(\d+(?:\.\d+)?)\s*%", t)
     if m:
         out["off" if m[1] or re.search(r"\b(off|less|back)", t, re.I) else "pct"] = float(m[2]) / 100
+    elif re.search(r"\b(lighter|back-?off)\b", t, re.I):
+        out["off"] = LIGHTER
     if re.search(r"same (load|weight)|repeat", t, re.I):
         out["off"] = 0.0
     m = re.search(r"~\s*(\d+(?:\.\d+)?)\s*(kg|lb)?", t)
@@ -194,11 +197,23 @@ def planned(text, how="", unit="lb") -> list[dict]:
     out = []
     for m, nxt in zip(found, found[1:] + [None]):
         rest = text[m.end():nxt.start() if nxt else len(text)]
-        nums = [int(n) for n in re.findall(r"\d+", m[2])]
-        one = {"reps": re.sub(r"\s*[–-]\s*", "–", m[2]), "lo": nums[0] if nums else None, "hi": nums[-1] if nums else None,
-               **({"time": True} if m[3] else {}), **({"side": True} if m[4] else {}), **(effort(rest) or effort(how)), **load(rest, unit)}
-        out += [dict(one) for _ in range(min(20, int(m[1])))]
+        nums, unit_of = [int(n) for n in re.findall(r"\d+", m[2])], (m[3] or "").lower()
+        reps = re.sub(r"\s*[–-]\s*", "–", m[2])
+        if unit_of.startswith("min"):
+            nums = [n * 60 for n in nums]
+            reps = "–".join(map(str, nums))
+        one = {"reps": reps, "lo": nums[0] if nums else None, "hi": nums[-1] if nums else None,
+               **({"time": True} if m[3] else {}), **({"far": True} if unit_of in ("m",) or unit_of.startswith("met") else {}), **({"side": True} if m[4] else {}), **(effort(rest) or effort(how)), **load(rest, unit)}
+        n = min(20, int(m[1]))
+        # Building up: "up" is how many steps below the top set one is.
+        up = n > 1 and re.search(r"\b(building|ascending|ramping|climbing)\b", rest, re.I)
+        out += [{**one, **({"up": n - 1 - i} if up else {})} for i in range(n)]
     return out
+
+
+def unit_of(s) -> str:
+    """What a set counts: "s" or "m", or "" for reps. Metres are kept as "time" too, as neither says how strong you are."""
+    return "m" if s.get("far") else "s" if s.get("time") else ""
 
 
 def scheme(sets) -> str:
@@ -206,12 +221,13 @@ def scheme(sets) -> str:
     out = []
     working = [s for s in sets if not s.get("warm")] or sets
     for s in working:
-        reps = (s.get("reps") or "?") + (" s" if s.get("time") else "") + (" a side" if s.get("side") else "")
-        share_of = f"at {round(s['off'] * 100)}% less" if s.get("off") else f"at {round(s['pct'] * 100)}%" if s.get("pct") else ""
-        if out and out[-1][1:] == [reps, share_of, s.get("effort", "")]:
+        reps = (s.get("reps") or "") + (f" {unit_of(s)}" if s.get("time") else "") + (" a side" if s.get("side") else "")
+        share_of = f"at {round(s['off'] * 100)}% less" if s.get("off") else f"at {round(s['pct'] * 100)}%" if s.get("pct") else "building up" if "up" in s else ""
+        if out and out[-1][1:3] == [reps, share_of] and (out[-1][3] == s.get("effort", "") or s.get("up") == 0):
             out[-1][0] += 1
+            out[-1][3] = s.get("effort", "")
         else:
             out.append([1, reps, share_of, s.get("effort", "")])
     if len({x[3] for x in out}) == 1:  # the same all through: say it once
-        return ", then ".join(f"{n} × {r} {a}".strip() for n, r, a, _ in out) + (f", {out[0][3]}" if out[0][3] else "")
+        return ", then ".join(f"{n} × {r} {a}".strip() if r else f"{n} set{'' if n == 1 else 's'}" for n, r, a, _ in out) + (f", {out[0][3]}" if out[0][3] else "")
     return ", then ".join(f"{n} × {r} {a}".strip() + (f" at {e}" if e.startswith("RPE") else f", {e}" if e else "") for n, r, a, e in out)

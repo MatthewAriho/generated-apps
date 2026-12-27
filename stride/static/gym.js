@@ -210,7 +210,7 @@ SCREENS.workout = {
     const box = (s, j, f, value, unit, label, mode) => `<label class="fill${j === next && f !== "rpe" ? " on" : ""}"><input id="f-${n}-${j}-${f}" type="text" inputmode="${mode}" autocomplete="off" enterkeyhint="done" data-e="${n}" data-s="${j}" data-f="${f}" value="${esc(value)}" aria-label="${label}, ${s.n === "Warm up" ? "warm-up" : `set ${s.n}`}" placeholder="–"><span>${unit}</span></label>`;
     return `<section class="card"><div class="card-top"><h2>${esc(e.name)}</h2>${iconButton("more", `More for ${esc(e.name)}`, "ex-more")}</div>
       ${e.plan ? `<p class="sub">${esc(e.plan)}</p>` : ""}${e.note ? `<p class="sub">${esc(e.note)}</p>` : ""}${e.last ? `<p class="sub">${esc(e.last)}</p>` : ""}
-      ${e.sets.map((s, j) => `${s.say ? `<p class="say">${esc(s.say)}</p>` : ""}<div class="set${s.done ? " done" : ""}"><span class="n">${s.n}</span>${box(s, j, "w", s.w, work.unit, "Weight", "decimal")}${box(s, j, "r", s.r, s.unit, s.unit === "s" ? "Seconds" : "Reps", "numeric")}${box(s, j, "rpe", s.rpe, "RPE", "RPE, if you want", "decimal")}
+      ${e.sets.map((s, j) => `${s.say ? `<p class="say">${esc(s.say)}</p>` : ""}<div class="set${s.done ? " done" : ""}"><span class="n">${s.n}</span>${box(s, j, "w", s.w, work.unit, "Weight", "decimal")}${box(s, j, "r", s.r, s.unit, s.unit === "s" ? "Seconds" : s.unit === "m" ? "Metres" : "Reps", "numeric")}${box(s, j, "rpe", s.rpe, "RPE", "RPE, if you want", "decimal")}
         <button class="did" id="t-${n}-${j}" role="checkbox" aria-checked="${s.done}" data-act="did" data-e="${n}" data-s="${j}" aria-label="${s.n === "Warm up" ? "Warm-up" : `Set ${s.n}`} done">${icon("check", 22, 2.6)}</button></div>`).join("")}
       ${next >= 0 ? `<div class="quick">${[["w", -step, `−${step} ${work.unit}`], ["w", step, `+${step} ${work.unit}`], ["r", -1, e.sets[next].unit === "s" ? "−5 s" : "−1 rep"], ["r", 1, e.sets[next].unit === "s" ? "+5 s" : "+1 rep"]].map(([f, by, t], k) => `<button id="q-${k}" data-act="nudge" data-e="${n}" data-s="${next}" data-f="${f}" data-by="${by}">${t}</button>`).join("")}</div>` : ""}
       ${e.max ? `<p class="say">Estimated one-rep max today: <b>${esc(e.max)}</b></p>` : ""}
@@ -222,7 +222,7 @@ ACT.ex = (el) => { const n = +el.dataset.e; openEx = n; SCREENS.workout.draw(); 
 const shownSet = (e, s) => ({ w: $(`#f-${e}-${s}-w`).value, r: $(`#f-${e}-${s}-r`).value, rpe: $(`#f-${e}-${s}-rpe`).value });
 ACT.did = (el) => {
   const e = +el.dataset.e, s = +el.dataset.s, set = work.exercises[e].sets[s], now = shownSet(e, s);
-  if (!set.done && !now.r.trim()) { $(`#f-${e}-${s}-r`).focus(); return snack(set.unit === "s" ? "How many seconds?" : "How many reps?", { kind: "warn" }); }
+  if (!set.done && !now.r.trim()) { $(`#f-${e}-${s}-r`).focus(); return snack(set.unit === "s" ? "How many seconds?" : set.unit === "m" ? "How many metres?" : "How many reps?", { kind: "warn" }); }
   Object.assign(set, now, { done: !set.done });
   work.done += set.done ? 1 : -1;
   const ex = work.exercises[e];
@@ -351,9 +351,10 @@ SCREENS["add-gym"] = {
       ${f.logged ? `<div class="rows" style="margin-top:12px">${sw("history", "Bring in what you lifted", `${plural(f.logged, "workout")}, ${f.from === f.to ? esc(f.from) : `${esc(f.from)} to ${esc(f.to)}`}`)}${sw("plan", "Use it as your plan", gym && !gym.none ? "Replaces the one you have" : "The days below")}</div>` : gym && !gym.none ? '<p class="note">This replaces the gym plan you have. Your workouts stay.</p>' : ""}
       ${f.undated ? `<p class="note">${plural(f.undated, "workout")} had no date, so what you lifted there is left out. “Bring in old workouts” on the Gym page can add it.</p>` : ""}
       ${f.skipped.length ? `<h2>Couldn’t read</h2>${f.skipped.map((s) => `<p class="sub" style="font-size:15px">${esc(s)}</p>`).join("")}` : ""}
+      ${t.by_week?.length ? `<h2>Week by week</h2><div class="rows">${t.by_week.map((w) => `<div class="row line"><span class="name">Week ${w.week}<span class="sub">${esc(w.say)}</span></span></div>`).join("")}</div>` : ""}
       ${t.days.map((d) => `<h2>${esc(d.title)}${d.week || (d.day && !d.title.startsWith(d.day)) ? `<span class="sub" style="font-weight:400"> ${facts(d.day && !d.title.startsWith(d.day) && esc(d.day), d.week && `week ${d.week}`)}</span>` : ""}</h2><div class="rows">${d.exercises.map((e) => `<div class="row line"><span class="name">${esc(e.name)}<span class="sub">${esc(e.plan)}</span></span><span class="val">${esc(e.load)}</span></div>`).join("")}</div>`).join("")}`
-      : `<label class="field" style="margin-top:8px">Paste your plan or your notes<textarea id="gym-text" rows="11" placeholder="Monday&#10;Back squat 255x5(8)/x5(9)&#10;Calf raise 3x12">${esc(gpaste.text)}</textarea></label>
-      <p class="note">Put each day on a line, then its exercises. 255x5(8) is 255 for 5 at RPE 8. A table of exercise, sets and effort is fine too, and so is a whole document.</p>
+      : `<label class="field" style="margin-top:8px">Paste your plan or your notes<textarea id="gym-text" rows="11" placeholder="Monday&#10;Bench press 3x10&#10;Curl: 3 sets of 12-15">${esc(gpaste.text)}</textarea></label>
+      <p class="note">Put each day on a line, then its exercises and their sets. RPE and weights are optional: 255x5(8) is 255 for 5 at RPE 8. A table is fine too, and so is a whole document.</p>
       <p class="note">For a training spreadsheet, open the .xlsx file.</p>`}</div></main>
       <footer class="foot">${f ? button("Go back", "gym-back", "") + button(gpaste.plan ? "Use this plan" : "Bring them in", "gym-save") : button("Open a file", "gym-file", "") + button("Read it", "gym-read")}</footer>`);
   },

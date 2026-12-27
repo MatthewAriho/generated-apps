@@ -3,7 +3,7 @@
   - notes with what was lifted: "Monday 16th Oct", then "Back squat 255x5(8)/x5(9)"
   - a table of exercises for each day: "Exercise | Sets × reps | Effort"
   - a table with a row for each week and a column for each lift
-  - lines: "Calf raise 3×12, 2 RIR"
+  - lines: "Calf raise 3×12, 2 RIR", in any of the ways gymwords knows. Nothing has to say how hard it was
 Any of them, in the middle of a longer document.
 
 A programme is {"name", "unit", "weeks", "start", "days": [day]}, and a day is
@@ -15,10 +15,11 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from . import lifts
+from . import gymwords, lifts
 from .plan import DAYS, PLAN_TABLES, day_of, month_day, table_rows  # noqa: F401  DAYS is used by gym.py
 
 _DAY = r"(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?"
+SHORT = re.compile(r"(\d+\s*[x×]|\d+ sets)[^.]{0,30}$", re.I)  # "Curl | 3x12", two cells of a table without a heading
 _XY = re.compile(r"\d+\s*[x×]\s*(\d|AMRAP)", re.I)
 
 
@@ -31,13 +32,14 @@ def _is_block(row):
 
 
 TABLES = [(_is_list, lambda c: bool(_XY.match(c[1]))),
+          (gymwords.is_table, lambda c: bool(re.match(r"[A-Za-z]", c[0])) and sum(bool(re.match(r"\d", x)) for x in c[1:]) > 1),
           (_is_block, lambda c: bool(re.match(r"\d+$", c[0])) and any(_XY.search(x) for x in c[1:]))]
 
 
 def exercises(name, text, how, unit, note="") -> list[dict]:
     """One line of a plan. "Dead bug + side plank" with "2×8 + 2×30 s" is two exercises."""
     sets = lifts.planned(text, how, unit)
-    since = re.search(r"start(?:ing)? (?:in )?week (\d+)", f"{text} {note}", re.I)
+    since = re.search(r"(?:from|start(?:ing|s)?(?: in)?) week (\d+)", f"{text} {note}", re.I)
     inner = re.search(r"\s*\(([^)]*)\)\s*$", name)
     if inner:
         name, note = name[:inner.start()], ". ".join(x for x in (inner[1], note) if x)
@@ -45,6 +47,8 @@ def exercises(name, text, how, unit, note="") -> list[dict]:
     names, chunks = re.split(r"\s+\+\s+", name), re.split(r"\s+\+\s+", text)
     if len(names) > 1 and len(names) == len(chunks):
         return [x for n, c in zip(names, chunks) for x in exercises(n, c, how, unit, note)]
+    if len(names) > 1 and re.search(r"\beach\b(?! (?:side|leg|arm))", text, re.I):
+        return [x for n in names for x in exercises(n, re.sub(r"\s*\beach\b", "", text, flags=re.I), how, unit, note)]
     warm = "warm" in note.lower()
     if re.fullmatch(r"easy|controlled|light", how.strip(), re.I):
         note = ". ".join(x for x in (how.strip().capitalize(), note) if x)
@@ -103,7 +107,7 @@ def _join(text):
     """Put back lines that were cut in the middle of the sets."""
     out = []
     for line in text.replace("\r", "").split("\n"):
-        line = line.strip()
+        line = line.strip(" ") if "\t" in line.strip() else line.strip()  # an empty first cell counts
         if out and out[-1] and line and (re.match(r"\(\d", line) or out[-1].endswith("/") and re.match(r"[\dx×]", line)):
             out[-1] += line
         else:
@@ -140,8 +144,29 @@ def read(text, unit="lb", today=None, fixes=None, force=False, first=None) -> di
     first_line, closed = True, False
     # 4/16 can only be April: then every date here has the month first.
     month_first = any(int(b) > 12 and int(a) <= 12 for a, b in re.findall(r"^\D{0,12}(\d{1,2})[/.-](\d{1,2})\b", text, re.M))
-    rows = table_rows(text, TABLES + PLAN_TABLES)
+    rows = [r for r in table_rows(text, TABLES + PLAN_TABLES) if not all(re.fullmatch(r":?-{2,}:?", c) for c in r)]
+    said = [gymwords.bare(r[0]) if len(r) == 1 else "" for r in rows]
+    # With no days named, "Push" over some exercises is a day.
+    named = any(x and _heading(x, today, month_first) for x in said) or any(lifts.is_log(x) for x in said)
+    loose = lambda x: bool(x) and not lifts.is_log(x) and bool(gymwords.exercise(x))  # noqa: E731
+    said = [x or (y if len(r) < 5 and SHORT.match(r[-1]) and loose(y) else "") for x, r, y in ((x, r, " ".join(c for c in r if c)) for x, r in zip(said, rows))]
     for at, row in enumerate(rows):
+        if gymwords.is_table(row) and not (len(row) > 1 and _is_list(row) and at + 1 < len(rows) and len(rows[at + 1]) > 1 and _XY.match(rows[at + 1][1])):
+            head = row
+            continue
+        got = gymwords.table_row(head, row) if head and gymwords.is_table(head) and len(row) > 1 else None
+        if got:
+            title, sets, note, day = got
+            if day and (now is None or now.get("called") != day):
+                h = _heading(day, today, month_first) or (None, day, None)
+                now = {"day": h[0], "title": h[1], "date": h[2], "lines": [], "weekly": {}, "called": day}
+                days.append(now)
+            elif now is None:
+                now = {"day": None, "title": f"Day {len(days) + 1}", "date": None, "lines": [], "weekly": {}}
+                days.append(now)
+            now["lines"].append(("plan", exercises(title, sets, "", unit, note)))
+            now["table"] = True
+            continue
         if any(is_head(row) for is_head, _ in PLAN_TABLES) and not _is_block(row) and not _is_list(row):
             now, head, closed = None, None, True  # the running part of the document
             continue
@@ -171,27 +196,34 @@ def read(text, unit="lb", today=None, fixes=None, force=False, first=None) -> di
                     week += _cell(title, cell, unit)
             continue
         head = None
-        if len(row) > 1:
+        if len(row) > 1 and not said[at]:
             continue
-        line = row[0]
+        line = said[at]
         got = _heading(line, today, month_first)
         if not got and any(len(r) == 1 and lifts.is_log(r[0]) for r in rows[at + 1:at + 3]):
             got = _dated(line, today, month_first)
+        nxt = at + 1 < len(rows) and (loose(said[at + 1]) or gymwords.is_table(rows[at + 1]))
+        if not got and not named and nxt and not loose(line) and len(line) <= 40 and re.match(r"[A-Za-z]", line) and not re.search(r"[.!?,]$", line):
+            got = (None, re.sub(r"\s*\(.*?\)|:$", "", line).strip(), None)
         if got:
             closed = False
             now = {"day": got[0], "title": got[1], "date": got[2], "lines": [], "weekly": {}}
             days.append(now)
             continue
         log = lifts.is_log(line)
-        if now and now.get("table") and not log:  # the document has moved on from the workouts
+        if now and now.get("table") and not log and not loose(line):  # the document has moved on from the workouts
             now, closed = None, True
         if closed:
             continue
         if now is None:
-            if first_line and not log and len(line) < 60:
-                name = line
-            first_line = False
-            continue
+            if not named and loose(line):  # a list with no days at all is one workout
+                now = {"day": None, "title": "Workout", "date": None, "lines": [], "weekly": {}}
+                days.append(now)
+            else:
+                if first_line and not log and len(line) < 60:
+                    name = line
+                first_line = False
+                continue
         if log:
             try:
                 sets, odd = lifts.written(log[1])
@@ -204,20 +236,28 @@ def read(text, unit="lb", today=None, fixes=None, force=False, first=None) -> di
                 ask.append({"exercise": log[0], "wrote": wrote, "rpe": sets[i]["rpe"]})
             now["lines"].append(("log", log[0], sets))
             continue
-        m = re.match(r"^([A-Za-z0-9°][^,:;.→]{2,58}?)\s+(\d+\s*[x×]\s*(?:\d|AMRAP).{0,60})$", line, re.I)
-        if m and not line.endswith("."):
-            extra = re.search(r"\(([^)]*)\)\s*$", m[2])
-            now["lines"].append(("plan", exercises(m[1], m[2], m[2], unit, extra[1] if extra and "~" not in extra[1] else "")))
+        m = gymwords.exercise(line)
+        if m:
+            extra = re.search(r"\(([^)]*)\)\s*$", m[1])
+            now["lines"].append(("plan", exercises(m[0], m[1], m[1], unit, extra[1] if extra and "~" not in extra[1] else "")))
         elif _XY.search(line):
             skipped.append(line)
         elif re.match(r"(week|phase|block|cycle|deload|rest)\b", line, re.I):
             continue
         elif len(line.split()) <= 5 and re.fullmatch(r"[A-Za-z][\w' -]+", line):
             now["lines"].append(("name", line))
+    if not any(x[0] != "name" for d in days for x in d["lines"]) and not any(d["weekly"] for d in days):
+        # Only names under each day: three sets of each, to fill in as they're done.
+        for d in days:
+            d["lines"] = [("plan", [{"name": x[1][:1].upper() + x[1][1:], "note": "", "sets": [{"reps": "", "lo": None, "hi": None} for _ in range(3)]}])
+                          for x in d["lines"] if len(d["lines"]) > 1 and not re.match(r"(rest|off|walk|run|warm|cool|stretch|cardio)", x[1], re.I)]
     out, logged, undated = _days(days, today, first)
     if not any(d["exercises"] or d["weekly"] for d in out):
-        raise ValueError("I couldn’t find any exercises in that. It needs days with exercises under them, like “Monday” and then “Back squat 255x5(8)/x5(9)” or “Back squat 3×5”.")
-    weeks = max([1] + [w for d in out for w in d["weekly"]])
+        raise ValueError("I couldn’t find any exercises in that. Write each exercise on its own line with its sets, like “Bench press 3x10” or “Curl: 3 sets of 12”.")
+    more, lost, last = gymwords.weeks_said(said, out)
+    rules = rules or more
+    skipped += lost
+    weeks = max([last] + [w for d in out for w in d["weekly"]] + [e.get("since", 1) for d in out for e in d["exercises"]])
     return {"programme": {"name": name or "", "unit": unit, "weeks": weeks, "start": start.isoformat() if start else None, "rules": rules, "days": out},
             "logged": logged, "ask": ask, "skipped": skipped, "undated": undated}
 

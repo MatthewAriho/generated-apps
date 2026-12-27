@@ -6,12 +6,14 @@ A set keeps its plan as lifts.planned made it, and what was done beside it:
 """
 from __future__ import annotations
 
+import re
 from datetime import date, timedelta
 
-from . import gymread, lifts, muscles
+from . import gymread, gymwords, lifts, muscles
 from .lifts import convert, nearest, num
 
 EMPTY = {"reps": "", "lo": None, "hi": None}
+LIGHT = re.compile(r"\b(light|easy|rehab)\b", re.I)
 FRESH = 120  # days a one-rep max is trusted for
 
 
@@ -53,12 +55,24 @@ def planned(p, i, week) -> list[dict]:
         out.append({"name": e["name"], "note": e["note"], "sets": [dict(s) for s in e["sets"]]})
         if e in weekly.get(week, []):
             continue
+        sets, big = out[-1]["sets"], gymwords.is_big(e)
+        for s in sets:
+            if s.get("load") and p["start"]:  # a weight to start from: after that it's what was lifted
+                s["first"] = p["start"]
+        sets += [dict(sets[-1]) for a in e.get("adds", []) if a <= week and sets]
         for rule in p.get("rules", []):
             if rule["from"] <= week <= rule["to"] and out[-1]["sets"]:
                 sets = out[-1]["sets"]
-                if rule.get("half"):
-                    out[-1]["sets"] = [{**s, **{k: rule[k] for k in ("rpe", "effort") if k in rule}} for s in sets[:(len(sets) + 1) // 2]]
+                if "half" in rule:
+                    keep = (len(sets) + 1) // 2 if rule["half"] else len(sets)
+                    if any(s.get("up", 0) > 1 for s in sets):  # the top set stays, with one before it
+                        sets = [s for s in sets if s.get("up", 0) < 2] if rule["half"] else sets
+                    out[-1]["sets"] = [{**{k: v for k, v in s.items() if k not in ("rpe", "effort") or "less" not in rule}, **{k: rule[k] for k in ("rpe", "effort", "less") if k in rule}} for s in sets[:keep]]
                     out[-1]["note"] = "Deload week"
+                elif rule.get("effort"):
+                    how = rule["big"] if big and rule.get("big") else rule
+                    if not LIGHT.search(f"{e['name']} {e['note']}"):
+                        out[-1]["sets"] = [s if s.get("rpe") or s.get("up") or s.get("time") or s.get("warm") else {**s, "rpe": how["rpe"], "effort": how["effort"]} for s in sets]
                 elif e.get("star"):
                     sets += [dict(sets[-1]) for _ in range(rule["add"])]
     return out
@@ -86,7 +100,7 @@ def short(sets, unit) -> str:
     """"70 lb for 8, 8, 6", or "185 × 5, 195 × 3 lb" when the weight changed."""
     if not sets:
         return ""
-    reps = [f"{s['ar']}{' s' if s.get('time') else ''}" for s in sets]
+    reps = [f"{s['ar']} {lifts.unit_of(s)}".strip() for s in sets]
     ws = [s["aw"] and num(round(convert(s["aw"], s["au"], unit) * 2) / 2) for s in sets]
     if len(set(ws)) == 1:
         return f"{ws[0]} {unit} for {', '.join(reps)}" if ws[0] else ", ".join(reps)
@@ -110,6 +124,8 @@ def suggest(e, history, unit, today) -> list[dict]:
     plan = [s for s in e["sets"] if not s.get("warm")]
     ready = bool(last_sets) and bool(plan) and len(last_sets) >= len(plan) - 1 and all(
         s["ar"] >= (t["hi"] or 10**6) for s, t in zip(last_sets, plan)) and max(s.get("ae") or 0 for s in last_sets) < 9.5
+    ready = ready and not any(s.get("less") for s in plan) and not any((s.get("ae") or 0) > s["rpe"] + .5 for s in last_sets if s.get("up") == 0 and s.get("rpe"))
+    in_plan = lambda s: bool(before) and "first" in s and before[0][0] >= s["first"]  # noqa: E731
     out, top, today_w, n, warm = [], None, None, 0, 0
     for s in e["sets"]:
         w, r, tip = None, s["lo"], ""
@@ -122,11 +138,16 @@ def suggest(e, history, unit, today) -> list[dict]:
         elif "off" in s and top:
             w = top * (1 - s["off"])
             tip = f"{round(s['off'] * 100)}% off your top set" if s["off"] else "The same as your top set"
-        elif s.get("load"):
-            w = convert(s["load"], s["unit"], unit)
+        elif s.get("load") and not in_plan(s):
+            w = convert(s["load"], s["unit"], unit) * (1 - lifts.CLIMB * s.get("up", 0))
+        elif "up" in s and last_sets:
+            old = next((x for x in last_sets if x.get("up") == s["up"] and x.get("aw")), None)
+            high = max((convert(x["aw"], x["au"], unit) for x in last_sets if x.get("aw")), default=None)
+            w = convert(old["aw"], old["au"], unit) if old else high and high * (1 - lifts.CLIMB * s["up"])
+            w = w and w + (lifts.STEP[unit] if ready else 0)
         elif "pct" in s and one:
             w, tip = one * s["pct"], f"{round(s['pct'] * 100)}% of your one-rep max"
-        elif today_w:  # the weight you settled on in the last set
+        elif today_w and "up" not in s:  # the weight you settled on in the last set
             w = today_w
         elif s.get("rpe") and s["lo"] == s["hi"] and muscles.big(e["name"]) and one and lifts.share(s["hi"] or 0, s["rpe"]):
             w = one * lifts.share(s["hi"], s["rpe"])
@@ -138,8 +159,10 @@ def suggest(e, history, unit, today) -> list[dict]:
                 r = max(s["lo"], min(s["hi"], old["ar"]))
         elif s.get("seed"):
             w = convert(s["seed"], s["seed_unit"], unit)
+        if w and s.get("less") and "off" not in s and not (today_w and "up" not in s):
+            w, tip = w * (1 - s["less"]), f"{round(s['less'] * 100)}% lighter this week"
         if w:
-            w = nearest(w, unit) if abs(w * 4 - round(w * 4)) > .02 or tip or s.get("load") and s["unit"] != unit else round(w * 4) / 4
+            w = nearest(w, unit) if abs(w * 4 - round(w * 4)) > .02 or tip or s.get("up") or s.get("load") and s["unit"] != unit else round(w * 4) / 4
         out.append({"w": w, "r": r, "tip": tip})
         if s.get("warm"):
             continue
@@ -189,7 +212,7 @@ def view(w, history, unit, today=None) -> dict:
             tip = "" if s.get("warm") or rows and rows[-1]["tip"] == idea["tip"] else idea["tip"]
             rows.append({"n": "Warm up" if s.get("warm") else str(n), "w": num(round(weight * 100) / 100) if weight else "", "r": "" if reps is None else str(reps),
                          "rpe": num(s["ae"]) if s.get("ae") else "", "done": bool(s.get("done")), "tip": idea["tip"], "say": tip,
-                         "unit": "s" if s.get("time") else "reps", "rest": rest(e, s)})
+                         "unit": lifts.unit_of(s) or "reps", "rest": rest(e, s)})
             total += 1
             done += bool(s.get("done"))
             if not s.get("done") and now is None:
@@ -268,7 +291,7 @@ def change(w, c, unit):
             new["ae"] = _number(c["rpe"], 1, 10, "RPE") if str(c["rpe"] or "").strip() else None
         if "done" in c:
             if c["done"] and new.get("ar", s.get("ar")) is None:
-                raise ValueError("How many seconds?" if s.get("time") else "How many reps?")
+                raise ValueError("How many metres?" if s.get("far") else "How many seconds?" if s.get("time") else "How many reps?")
             new["done"] = bool(c["done"])
         s.update(new)
 
@@ -346,7 +369,8 @@ def summary(found, unit) -> dict:
         days = []
         for i, d in enumerate(p["days"]):
             first = min([int(w) for w in d["weekly"]], default=1)
-            es = planned({**p, "rules": []}, i, first) if d["weekly"] else planned({**p, "rules": []}, i, 99)
+            d = {**d, "exercises": [{k: v for k, v in e.items() if k != "adds"} for e in d["exercises"]]}
+            es = planned({**p, "rules": [], "days": p["days"][:i] + [d]}, i, first if d["weekly"] else 99)
             rows = []
             for e in es:
                 loads = [s.get("load") or s.get("seed") for s in e["sets"] if not s.get("warm")]
@@ -354,7 +378,7 @@ def summary(found, unit) -> dict:
                 heavy = max((x for x in loads if x), default=None)
                 rows.append({"name": e["name"], "plan": lifts.scheme(e["sets"]) or "No sets written, kept as planned", "load": f"{num(heavy)} {u}" if heavy else ""})
             days.append({"title": gymread.label(d), "day": gymread.DAYS[d["day"]] if d["day"] is not None else "", "week": first if d["weekly"] and p["weeks"] > 1 else None, "exercises": rows})
-        tabs.append({"name": t["name"], "weeks": p["weeks"], "start": p["start"], "unit": p["unit"], "days": days, "exercises": sum(len(d["exercises"]) for d in days)})
+        tabs.append({"name": t["name"], "weeks": p["weeks"], "start": p["start"], "unit": p["unit"], "days": days, "by_week": gymwords.week_words(p), "exercises": sum(len(d["exercises"]) for d in days)})
     dates, logs = sorted(x["date"] for x in found["logged"]), sorted(found["logged"], key=lambda x: x["date"])
     own = found["tabs"][0]["programme"]["unit"] if tabs else unit
     look = [{"when": f"{date.fromisoformat(x['date']):%a} {pretty(x['date'])}", "title": x["title"], "guessed": x.get("guessed", False), "exercises": [

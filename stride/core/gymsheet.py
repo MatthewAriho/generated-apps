@@ -14,7 +14,7 @@ import re
 import zipfile
 from datetime import date, datetime, timedelta
 
-from . import lifts
+from . import gymread, lifts
 from .plan import day_of
 
 FIELDS = {"name": ["exercise", "movement", "main movements", "lift", "accessories"], "sets": ["sets", "set"], "reps": ["reps", "rep", "repetitions"],
@@ -250,15 +250,24 @@ def read_book(data: bytes) -> dict:
         book = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     except (zipfile.BadZipFile, KeyError, ValueError, OSError):
         raise ValueError("That doesn’t open as an Excel workbook. In Google Sheets, use Download, then Microsoft Excel.")
-    tabs, calendar = [], []
+    tabs, calendar, plain = [], [], []
     for name in book.sheetnames:
         grid = [list(r) for r in book[name].iter_rows(values_only=True, max_row=1000, max_col=min(book[name].max_column or 250, 250))]
         got = None if NOT_TRAINING.search(name.strip()) else _tab(grid, name)
         if not got:
             calendar = max(calendar, _calendar(grid), key=len)
+            plain.append((name, grid))
             continue
         when = tab_date(name)
         tabs.append({"name": name, "programme": got[0], "logged": got[1], "left_out": got[2], "date": when and when.isoformat(), "how": "tab" if when else ""})
+    for name, grid in plain if not tabs else []:  # not laid out like either: read it as if it were pasted
+        lines = [[_text(c) for c in row] for row in grid]
+        lines = [next(c for c in r if c) if sum(map(bool, r)) == 1 else "\t".join(r).rstrip() for r in lines if any(r)]
+        try:
+            p = gymread.read("\n".join(lines))["programme"]
+        except ValueError:
+            continue
+        tabs.append({"name": name, "programme": {**p, "name": p["name"] or name}, "logged": [], "left_out": {}, "date": None, "how": ""})
     if not tabs:
         raise ValueError("I couldn’t find a training plan in that workbook. It needs columns for exercise, sets and reps.")
     # The calendar's blocks, when they can only be one run of the tabs without a date.
