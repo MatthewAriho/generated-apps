@@ -71,8 +71,8 @@ def times(name, history) -> list[tuple[str, dict]]:
     return [(w["date"], e) for w in history for e in w["exercises"] if key(e) == k and working(e)]
 
 
-def best_max(e, unit):
-    found = [lifts.one_rep_max(convert(s["aw"], s["au"], unit), s["ar"], s.get("ae")) for s in working(e) if s.get("aw")]
+def best_max(e, unit, how=lifts.one_rep_max):
+    found = [how(convert(s["aw"], s["au"], unit), s["ar"], s.get("ae")) for s in working(e) if s.get("aw")]
     return max((m for m in found if m), default=None)
 
 
@@ -195,7 +195,7 @@ def view(w, history, unit, today=None) -> dict:
             if not s.get("done") and now is None:
                 now = [i, j]
         before = times(e["name"], history)
-        today_max = best_max(e, unit)
+        today_max = best_max(e, unit, lifts.estimate)
         ds = working(e)
         out.append({"name": e["name"], "note": e["note"], "plan": lifts.scheme(e["sets"]) if any(s["reps"] for s in e["sets"]) else "",
                     "last": f"Last time {short(working(before[0][1]), unit)}" if before else "", "sets": rows,
@@ -335,52 +335,6 @@ def past(history, unit, today=None) -> list[dict]:
 def shares(a, b) -> bool:
     """Two records of one day are the same workout when they have an exercise in common."""
     return bool({key(e) for e in a["exercises"]} & {key(e) for e in b["exercises"]})
-
-
-# ── getting stronger ──
-def lift_view(name, history, unit, today=None) -> dict:
-    today = today or date.today()
-    did = times(name, history)
-    points = [{"date": d, "label": f"{date.fromisoformat(d).day} {date.fromisoformat(d):%b}", "max": round(m)} for d, m in
-              ((d, best_max(e, unit)) for d, e in reversed(did[:24])) if m]
-    heavy = max(((convert(s["aw"], s["au"], unit), s["ar"], d) for d, e in did for s in working(e) if s.get("aw")), default=None)
-    main, also = muscles.worked(name)
-    return {"name": did[0][1]["name"] if did else name, "unit": unit, "points": points, "main": main, "also": also,
-            "now": points[-1]["max"] if points else None,
-            "heaviest": f"{num(round(heavy[0] * 2) / 2)} {unit} for {heavy[1]}, {day_words(date.fromisoformat(heavy[2]), today)}" if heavy else "",
-            "times": [{"when": day_words(date.fromisoformat(d), today, True), "sets": short(working(e), unit)} for d, e in did[:40]]}
-
-
-def progress(history, unit, today=None) -> dict:
-    """Each lift's estimated one-rep max now against eight weeks ago, and sets for each muscle this week."""
-    today = today or date.today()
-    names, week = {}, {}
-    since, mid = (today - timedelta(days=56)).isoformat(), (today - timedelta(days=28)).isoformat()
-    for w in history:
-        for e in w["exercises"]:
-            sets = working(e)
-            if not sets:
-                continue
-            if w["date"] >= since:
-                m = best_max(e, unit)
-                if m:
-                    one = names.setdefault(key(e), {"name": e["name"], "times": 0, "new": 0, "old": 0})
-                    one["times"] += 1
-                    half = "new" if w["date"] >= mid else "old"
-                    one[half] = max(one[half], m)
-            if w["date"] > (today - timedelta(days=7)).isoformat():
-                for m in muscles.worked(e["name"])[0]:
-                    week[m] = week.get(m, 0) + len(sets)
-    rows = []
-    for one in sorted(names.values(), key=lambda o: (not muscles.big(o["name"]), -o["times"])):
-        by = round(one["new"]) - round(one["old"]) if one["new"] and one["old"] else None
-        rows.append({"name": one["name"], "max": f"{round(one['new'] or one['old'])} {unit}", "by": by,
-                     "change": "" if by is None else f"up {by} {unit}" if by > 0 else f"down {-by} {unit}" if by < 0 else "the same"})
-    up = max((r for r in rows if r["by"]), key=lambda r: r["by"], default=None)
-    most = max(week.values(), default=0)
-    return {"any": bool(history), "unit": unit, "lifts": rows[:20], "workouts": sum(w["date"] > (today - timedelta(days=7)).isoformat() for w in history),
-            "headline": f"{up['name']} {up['change']}" if up and up["by"] > 0 else "",
-            "muscles": [{"name": m.capitalize(), "sets": n, "width": round(n / most * 100)} for m, n in sorted(week.items(), key=lambda x: -x[1])]}
 
 
 # ── looking a programme over before it's used ──

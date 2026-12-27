@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import backup, csv_import, gym, gymread, gymsheet, lifts, muscles, parts, plan, runs, sessions, strava, track
+from core import backup, csv_import, gym, gymread, gymsheet, gymstats, lifts, muscles, parts, plan, runs, sessions, strava, track
 from core import today as today_page
 from core.store import Store
 
@@ -92,6 +92,18 @@ def health():
 
 
 # ── settings ──
+def _record():
+    s, plans = store(), dict(store().get("gym_plans") or {})
+    p = s.get("gym")
+    if p and p.get("id"):
+        plans[str(p["id"])] = _as_block(p)
+    return gymstats.Record(s.workouts(), _unit(), s.get("gym_books"), {k: v for k, v in plans.items() if v["weeks"] > 1}, s.get("block_names"))
+
+
+def _as_block(p):
+    return {"name": p["name"], "start": p["start"], "weeks": p["weeks"]}
+
+
 def _settings() -> dict:
     return {**SETTINGS, **(store().get("sound") or {})}
 
@@ -100,10 +112,27 @@ def _unit() -> str:
     return store().get("unit", "lb")
 
 
+def _formula() -> dict:
+    return {"key": lifts.FORMULA[0], "name": lifts.FORMULAE[lifts.FORMULA[0]][0]}
+
+
+@_app.get("/api/formulas")
+def formulas():
+    """Each way to estimate a max, and what it says about the main lift that was done most."""
+    r = _record()
+    one = max(r.main(), key=lambda x: r.count[x[1]], default=None)
+    found = r.now(one[1]) and [s for s in r.by_key[one[1]] if s["date"] > (date.fromisoformat(r.now(one[1])["date"]) - timedelta(days=gymstats.LATELY)).isoformat()] if one else []
+    was, out = lifts.FORMULA[0], []
+    for k, (name, about, how) in lifts.FORMULAE.items():
+        said = [(how(s["w"], s["r"]) if s["r"] > 1 else s["w"]) if how else lifts.one_rep_max(s["w"], s["r"], s["rpe"]) for s in found if s["r"] <= 12]
+        out.append({"key": k, "name": name, "about": about, "on": k == was, "max": gymstats.lb(max((x for x in said if x), default=0)) if any(said) else ""})
+    return {"lift": r.names[one[1]] if one else "", "unit": r.unit, "formulas": out}
+
+
 @_app.get("/api/settings")
 def get_settings():
     synced = store().get("strava_synced")
-    return {**_settings(), "unit": _unit(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "backup": _copied(), "runs": len(store().runs())}
+    return {**_settings(), "unit": _unit(), "formula": _formula(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "backup": _copied(), "runs": len(store().runs())}
 
 
 @_app.post("/api/settings")
@@ -115,6 +144,12 @@ async def save_settings(request: Request):
         store().put("unit", body.pop("unit"))
         if not body:
             return {**_settings(), "unit": _unit()}
+    if "formula" in body:
+        if body["formula"] not in list(lifts.FORMULAE):
+            raise HTTPException(400, "Choose one from the list.")
+        store().put("formula", body.pop("formula"))
+        if not body:
+            return {**_settings(), "formula": _formula()}
     if not body or any(k not in SETTINGS or not isinstance(v, bool) for k, v in body.items()):
         raise HTTPException(400, "That setting isn’t one Stride has.")
     store().put("sound", {**_settings(), **body})
@@ -503,12 +538,54 @@ def undelete_workout():
 
 @_app.get("/api/gym/lift")
 def get_lift(name: str):
-    return gym.lift_view(name[:80], store().workouts(), _unit())
+    return gymstats.lift_page(_record(), name[:80])
 
 
 @_app.get("/api/gym/progress")
 def gym_progress():
-    return gym.progress(store().workouts(), _unit())
+    return gymstats.lifts_page(_record())
+
+
+@_app.get("/api/gym/blocks")
+def gym_blocks():
+    return gymstats.blocks_page(_record())
+
+
+def _block(r, bid):
+    if bid not in r.at:
+        raise HTTPException(404, "That block isn’t here any more.")
+    return gymstats.block_page(r, bid)
+
+
+@_app.get("/api/gym/block")
+def gym_block(id: str):
+    return _block(_record(), id)
+
+
+@_app.post("/api/gym/block")
+async def rename_block(request: Request):
+    """{"id", "name"}. An empty name goes back to the first one."""
+    body = await _body(request)
+    bid, name = body.get("id"), body.get("name")
+    if not isinstance(bid, str) or not isinstance(name, str):
+        raise HTTPException(400, "Give the block a name.")
+    _block(_record(), bid)
+    names = {**(store().get("block_names") or {}), bid: " ".join(name.split())[:40]}
+    store().put("block_names", {k: v for k, v in names.items() if v})
+    return _block(_record(), bid)
+
+
+@_app.get("/api/gym/muscles")
+def gym_muscles():
+    return gymstats.muscles_page(_record())
+
+
+@_app.get("/api/gym/muscle")
+def gym_muscle(name: str, lift: str = ""):
+    r = _record()
+    if not any(name in b["muscles"] for b in r.blocks):
+        raise HTTPException(404, "Nothing here has worked that yet.")
+    return gymstats.muscle_page(r, name, lift[:80])
 
 
 def _read_gym(text, unit, fixes=None, first=None) -> dict:
@@ -644,6 +721,7 @@ async def save_gym(request: Request):
         p["id"] = store().get("gym_count", 0) + 1
         store().put("gym_count", p["id"])
         store().put("gym", p)
+        store().put("gym_plans", {**(store().get("gym_plans") or {}), str(p["id"]): _as_block(p)})
     if body.get("history", True) and got["logged"]:
         ws = gym.as_history(got)
         did = await run_in_threadpool(store().import_workouts, ws, gym.shares, {x["source"] for x in ws if x.get("source")})

@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import muscles, sessions
+from . import lifts, muscles, sessions
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -44,6 +44,8 @@ class Store:
 
     def names_changed(self):
         muscles.NAMES = self.get("lift_names") or {}
+        formula = self.get("formula")
+        lifts.FORMULA[0] = formula if formula in lifts.FORMULAE else "rpe"
 
     @contextmanager
     def _db(self):
@@ -67,7 +69,7 @@ class Store:
                 db.execute("DELETE FROM settings WHERE key = ?", (key,))
             else:
                 db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, json.dumps(value)))
-        if key == "lift_names":
+        if key in ("lift_names", "formula"):
             self.names_changed()
 
     # ── sessions ──

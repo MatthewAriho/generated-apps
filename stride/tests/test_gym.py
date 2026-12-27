@@ -224,7 +224,7 @@ def test_a_workout_from_start_to_finish(web):
     g = web.get("/api/gym").json()
     assert g["did"] == 1 and g["going"] is None and g["next"]["i"] == 0 and g["recent"][0]["id"] == w["id"]
     assert web.get("/api/gym/lift", params={"name": "pull-down"}).json()["times"][0]["when"] == "Today"
-    assert web.get("/api/gym/progress").json()["muscles"]
+    assert web.get("/api/gym/muscles").json()["muscles"]
     assert web.delete(f"/api/gym/workouts/{w['id']}").status_code == 200 and web.get("/api/gym").json()["did"] == 0
     assert web.post("/api/gym/undelete").status_code == 200 and web.get("/api/gym").json()["did"] == 1
 

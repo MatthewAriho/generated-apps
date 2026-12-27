@@ -2,7 +2,7 @@
    What to put on the bar, percentages and estimates come from the server. */
 "use strict";
 
-const GYM = ["gym-past", "gym", "gym-day", "workout", "lift", "lift-names", "add-gym"];
+const GYM = ["gym-past", "gym", "gym-day", "workout", "lift", "lift-names", "add-gym", "gym-block", "muscle"];
 const _setView = setView;
 setView = function (html) {             // eslint-disable-line no-func-assign
   document.documentElement.dataset.tone = GYM.includes(shown()) || (shown() === "progress" && progOf() === "gym") || (shown() === "today" && todayTone() === "gym") ? "gym" : "";
@@ -335,33 +335,6 @@ const Rest = (() => {
 ACT["rest-more"] = () => Rest.more();
 ACT["rest-skip"] = () => Rest.stop();
 
-// ── One lift over time ──────────────────────────────────────────────────────
-let lift = null;
-SCREENS.lift = {
-  draw() {
-    const l = lift;
-    setView(`${band(l.name, l.now ? `<p class="huge" style="font-size:40px">${l.now} ${l.unit}</p><p class="soft">Estimated one-rep max</p>` : "", { pushed: true })}<main class="body" id="body">${!l.times ? "" : !l.times.length ? empty("Not done yet", "What you lift shows here after your first workout with it.")
-      : `<div class="pad">${l.points.length > 1 ? this.chart(l) : ""}${l.heaviest ? `<h2>Heaviest</h2><p>${esc(l.heaviest)}</p>` : ""}
-        <h2>Every time</h2><div class="rows">${l.times.map((t) => `<div class="row line"><span class="name">${esc(t.sets)}<span class="sub">${esc(t.when)}</span></span></div>`).join("")}</div></div>`}</main>`);
-  },
-  chart(l) {
-    const day = (p) => +new Date(p.date), xs = l.points.map(day), ys = l.points.map((p) => p.max), x0 = xs[0], x1 = xs[xs.length - 1], lo = Math.min(...ys), hi = Math.max(...ys);
-    const pts = l.points.map((p) => [8 + (x1 > x0 ? (day(p) - x0) / (x1 - x0) : .5) * 290, 88 - (hi > lo ? (p.max - lo) / (hi - lo) : .5) * 58]);
-    const [[sx, sy], [ex, ey]] = [pts[0], pts[pts.length - 1]], first = l.points[0], last = l.points[l.points.length - 1];
-    const text = (x, y, t) => `<text x="${x}" y="${y}" fill="var(--ink)" font-size="15" font-weight="700">${t}</text>`;
-    return `<h2>Estimated one-rep max</h2><svg class="chart" viewBox="0 0 350 112" role="img" aria-label="${esc(`${first.max} ${l.unit} on ${first.label}, ${last.max} on ${last.label}`)}"><path d="M0 104H350" stroke="var(--line)"/>
-      <path d="M${pts.map((p) => p.map((n) => n.toFixed(1)).join(" ")).join("L")}" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="${ex}" cy="${ey}" r="6" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>
-      ${text(sx - 6, sy - 12, first.max)}${text(ex + 13, ey + 5, last.max)}</svg><div class="ends sub" style="width:88%"><span>${esc(first.label)}</span><span>${esc(last.label)}</span></div>`;
-  },
-  async load() {
-    const { name } = lift;
-    try { const l = await api(`gym/lift?name=${encodeURIComponent(name)}`); if (lift.name === name) { lift = l; if (shown() === "lift") this.draw(); } }
-    catch (e) { setBody("lift", failed(e, "again")); }
-  },
-};
-function openLift(name) { lift = { name }; pushPage("lift"); }
-ACT.lift = (el) => openLift(el.dataset.name);
-
 // ── Bringing a plan in ──────────────────────────────────────────────────────
 let gpaste = { text: "" };
 SCREENS["add-gym"] = {
@@ -505,20 +478,3 @@ async function readWorkbook(file) {
     gymFound(got);
   } finally { end(); }
 }
-
-// ── Gym's side of Progress ──────────────────────────────────────────────────
-let strong = null;
-const progOf = () => localStorage.getItem("stride-progress") || "runs";
-const progSeg = () => `<div style="padding-top:8px">${seg("Progress in", "prog", [["runs", "Runs"], ["gym", "Gym"]], progOf())}</div>`;
-ACT.prog = (el) => { localStorage.setItem("stride-progress", el.dataset.v); SCREENS.progress.draw(); SCREENS.progress.load(); };
-const gymProgress = {
-  draw() {
-    const s = strong;
-    if (!s) return setView(`${band("Progress", "")}<main class="body" id="body"><div class="pad">${progSeg()}</div></main>`);
-    setView(`${band("Progress", s.any ? `<p class="big" style="font-size:30px">${esc(s.headline || `${plural(s.workouts, "workout")} in 7 days`)}</p><p class="soft" style="margin-top:6px">${s.headline ? "Your best four weeks against the four before" : "Your lifts compare once you’ve trained for a few weeks"}</p>` : "")}
-      <main class="body" id="body"><div class="pad">${progSeg()}${!s.any ? empty("Nothing to show yet", "Your lifts show here after your first workout.") : `
-        ${s.lifts.length ? `<h2>Estimated one-rep max</h2><div class="rows">${s.lifts.map((l) => line(l.name, l.change, `<strong>${esc(l.max)}</strong>${chev()}`, "lift", `data-name="${esc(l.name)}"`)).join("")}</div>` : '<p class="note">Nothing lifted in the last eight weeks.</p>'}
-        ${s.muscles.length ? `<h2>Sets in the last 7 days</h2>${s.muscles.map((m) => `<div class="split wide"><span>${esc(m.name)}</span><span class="bar"><i style="width:${m.width}%"></i></span><strong>${m.sets}</strong></div>`).join("")}` : ""}`}</div></main>`);
-  },
-  async load() { try { strong = await api("gym/progress"); if (shown() === "progress" && progOf() === "gym") this.draw(); } catch (e) { if (!strong) problem(e, () => this.load()); } },
-};

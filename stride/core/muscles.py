@@ -93,7 +93,7 @@ def day(exercises) -> dict:
 
 
 # ── names that might be the same lift ──
-_ALIKE = [(r"\bhamstring curl\b", "leg curl"), (r"\bhyperextension\b", "back extension"), (r"\bmedium grip\b", "mid grip"), (r"\bbulgarian$", "bulgarian split squat"),
+_ALIKE = [(r"^(competition|back|barbell|flat) (squat|bench|deadlift)$", r"\2"), (r"\bhamstring curl\b", "leg curl"), (r"\bhyperextension\b", "back extension"), (r"\bmedium grip\b", "mid grip"), (r"\bbulgarian$", "bulgarian split squat"),
           (r"\b(chin|pull)up\b", "pullup"), (r"\beach arm\b|\b(lat|chest|barbell|bodyweight|bicep|tricep)s?\b", ""), (r"\s+", " ")]
 
 

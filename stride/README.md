@@ -26,6 +26,10 @@ spreadsheet (`core/gymsheet.py`, the two layouts LiftLog reads). `core/gym.py` p
 a little more once every set reached the top of its range. Changes wait on the phone
 until the server has them. Weights keep the unit they were lifted in.
 
+**Progress, Gym** (`core/gymstats.py`, `static/gymstats.js`) has lifts, blocks and muscles. A block
+is a tab of a spreadsheet, a plan followed in Stride, or else a month. Settings, Estimated max
+picks the formula for every lift there; the weights Stride suggests always go by RPE.
+
 **Old workouts** come from the original spreadsheets, a block for each tab. Every workout
 remembers its block, so opening a newer copy updates it instead of adding it again; one
 changed in Stride is left alone. `gymsheet.when` works out dates, and each can be changed

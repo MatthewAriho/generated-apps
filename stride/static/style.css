@@ -211,3 +211,30 @@ body { font-variant-numeric: tabular-nums; }
 .weeks { width: 100%; border-collapse: collapse; table-layout: fixed; } .weeks th, .weeks td { height: 44px; padding: 0 4px; text-align: center; font-weight: 500; border-top: 1px solid var(--line); }
 .weeks thead td, .weeks thead th { border: 0; height: 34px; font-size: 14px; color: var(--muted); } .weeks tbody th { text-align: left; padding: 0; color: var(--muted); } .weeks .on { font-weight: 800; color: var(--ink); background: var(--surface); }
 .weeks thead .on { border-radius: 10px 10px 0 0; } .weeks tr:last-child .on { border-radius: 0 0 10px 10px; }
+
+/* Gym's side of Progress */
+:root { --hue0: #0c5a80; --hue1: #c2590f; --hue2: #7a4fb5; --deep1: #a9cde0; --deep2: #64a6c8; --deep3: #1f7dab; --deep4: #083f5c; }
+:root[data-theme=dark] { --hue0: #3f9fd0; --hue1: #d9772f; --hue2: #a27fdb; --deep1: #2c5468; --deep2: #3a7f9f; --deep3: #5fb0d8; --deep4: #c3e7fa; }
+.subtabs { display: flex; gap: 22px; margin-top: 10px; border-bottom: 1px solid var(--line); }
+.subtabs button { min-height: 46px; margin-bottom: -1px; border-bottom: 3px solid transparent; font-weight: 600; color: var(--muted); } .subtabs [aria-pressed=true] { color: var(--accent); border-color: var(--accent); font-weight: 800; }
+.find { display: block; width: 100%; height: 48px; margin-top: 8px; padding: 0 14px; border: 1px solid var(--muted); border-radius: 10px; background: var(--bg); appearance: none; }
+.plain, .zoom svg, .strip-of svg { display: block; width: 100%; height: auto; margin-top: 8px; overflow: visible; }
+.plain text, .zoom text { font-size: 13px; fill: var(--muted); } .plain .lab { font-size: 14px; font-weight: 700; fill: var(--ink); }
+.run, .faint { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; } .run.gap { stroke-width: 1.5; stroke-dasharray: 1 5; } .faint { stroke: var(--soft); stroke-width: 1.5; }
+.plain circle, .zoom circle { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; } .col { fill: var(--soft); } .col.on { fill: var(--accent); }
+.hue { width: 12px; height: 12px; flex: none; border-radius: 50%; } .hue0 { --hue: var(--hue0); } .hue1 { --hue: var(--hue1); } .hue2 { --hue: var(--hue2); }
+.hue { background: var(--hue); } g[class^=hue] .run { stroke: var(--hue); } g[class^=hue] circle { fill: var(--hue); stroke-width: 2; }
+.way { display: flex; gap: 14px; margin-top: 18px; overflow: hidden; } .way > svg { flex: none; width: 90px; } .way > div { flex: 1; min-width: 0; }
+.way button { width: 100%; display: flex; flex-direction: column; justify-content: center; text-align: left; } .way b { font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .yet { font-size: 14px; font-weight: 700; color: var(--accent); }
+.bodymap { display: flex; justify-content: center; gap: 26px; margin-top: 16px; padding: 16px 0; border-radius: 14px; background: var(--surface); } .bodymap .figure { width: auto; max-width: none; height: 290px; } .bodymap [data-act] { cursor: pointer; }
+.deep1 { fill: var(--deep1); background: var(--deep1); } .deep2 { fill: var(--deep2); background: var(--deep2); } .deep3 { fill: var(--deep3); background: var(--deep3); } .deep4 { fill: var(--deep4); background: var(--deep4); }
+.shades { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; margin-top: 12px; } .shades > span:first-child { width: 100%; text-align: center; } .shades i { display: inline-block; width: 12px; height: 12px; margin-right: 5px; border-radius: 3px; vertical-align: -1px; }
+.told { min-height: 70px; padding-top: 14px; display: grid; grid-template-columns: auto 1fr; gap: 0 12px; align-items: baseline; font-size: 15px; } .told b { font-size: 22px; font-weight: 800; } .told .sub { text-align: right; }
+.zoom, .pairs { touch-action: pan-y; cursor: crosshair; user-select: none; -webkit-user-select: none; } .zoom { touch-action: pan-y; } .zoom rect { fill: var(--soft); opacity: .55; } .zoom clipPath rect { opacity: 1; } .zoom rect.on { fill: var(--accent); opacity: 1; } .zoom .now { stroke-width: 2; }
+.strip-of { touch-action: none; cursor: grab; } .strip-of rect { fill: var(--accent); fill-opacity: .1; stroke: var(--accent); stroke-width: 1.5; } .grip { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
+.spans { display: flex; gap: 8px; margin-top: 10px; } .spans button { flex: 1; min-height: 44px; border-radius: 12px; background: var(--surface); font-size: 15px; font-weight: 600; } .spans [aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
+.reps { width: 26px; flex: none; font-size: 20px; font-weight: 800; color: var(--accent); } .chosen { width: 22px; flex: none; color: var(--accent); }
+.trio { display: flex; margin-top: 8px; padding: 12px 16px; border-radius: 14px; background: var(--surface); } .trio > span { flex: 1; display: flex; flex-direction: column; } .trio strong { font-size: 22px; font-weight: 800; }
+.split.wide strong.pairof { width: auto; min-width: 62px; white-space: nowrap; } .pairof .sub { display: inline-block; min-width: 26px; margin-left: 6px; font-weight: 400; }
+@media (max-width: 360px) { .plain text, .plain .lab, .zoom text { font-size: 16px; } .shades { gap: 4px 10px; } .bodymap { gap: 12px; } .way { gap: 4px; } .way > svg { margin-left: -13px; } .way .sub { letter-spacing: -.01em; } .told .sub { white-space: nowrap; } }
+.pairs h2 { margin: 18px 0 0; font-size: 18px; } .pairs svg { margin-top: 4px; }

@@ -1,6 +1,7 @@
 """Sets: how they're written, how they're planned, and what they say about strength."""
 from __future__ import annotations
 
+import math
 import re
 
 LB = 2.2046226218
@@ -37,8 +38,10 @@ def num(x) -> str:
 
 def share(reps, rpe):
     """The part of a one-rep max that `reps` at `rpe` is, or None when it says nothing."""
-    row = _CHART.get(round((rpe or 0) * 2) / 2)
-    return row[reps - 1] if row and 1 <= reps <= 12 else None
+    if not rpe or not 1 <= reps <= 12:
+        return None
+    low, high = (_CHART.get(math.floor(rpe * 2 + up) / 2) for up in (0, .999))  # 8.25 is halfway from 8 to 8.5
+    return low[reps - 1] + (high[reps - 1] - low[reps - 1]) * (rpe * 2 % 1) if low and high else None
 
 
 def one_rep_max(w, reps, rpe=None):
@@ -49,6 +52,29 @@ def one_rep_max(w, reps, rpe=None):
         part = share(reps, rpe)
         return w / part if part else None
     return w if reps == 1 else w * (1 + reps / 30)
+
+
+# The ways to estimate a max: {key: (name, what it's like, how)}. RPE and reps is the default.
+FORMULAE = {
+    "rpe": ("RPE and reps", "Counts how hard it felt. Epley fills in when there’s no RPE.", None),
+    "epley": ("Epley", "The most common. Reads high past 5 reps.", lambda w, r: w * (1 + r / 30)),
+    "brzycki": ("Brzycki", "Reads lower than Epley up to 10 reps.", lambda w, r: w * 36 / (37 - r)),
+    "lombardi": ("Lombardi", "Reads high for 2 or 3 reps, low past 6.", lambda w, r: w * r ** .1),
+    "oconner": ("O’Conner", "Lower than Epley at every number of reps.", lambda w, r: w * (1 + r / 40)),
+    "wathan": ("Wathan", "Between Brzycki and Epley for most sets.", lambda w, r: 100 * w / (48.8 + 53.8 * math.exp(-.075 * r))),
+    "mayhew": ("Mayhew", "Made from bench press tests.", lambda w, r: 100 * w / (52.2 + 41.9 * math.exp(-.055 * r))),
+}
+FORMULA = ["rpe"]  # the one chosen in Settings. The store keeps it
+
+
+def estimate(w, reps, rpe=None):
+    """The max to show, by the chosen formula. What to put on the bar uses one_rep_max, as plans are written in RPE."""
+    how = FORMULAE[FORMULA[0]][2]
+    if not how:
+        return one_rep_max(w, reps, rpe)
+    if not w or not reps or reps > 12:
+        return None
+    return w if reps == 1 else how(w, reps)
 
 
 # ── sets as written in notes: 255x5(8)/x5(9) ──
