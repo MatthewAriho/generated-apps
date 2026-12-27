@@ -11,6 +11,26 @@ fi
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 echo "=== Bookworm Deploy ==="
 
+# Takes back anything here that an earlier deploy with sudo left to root. The
+# search needs sudo too: a folder of root's can't be looked into without it.
+take_back() {
+  local P
+  for P in "$@"; do
+    if [ -e "$P" ] || sudo test -e "$P"; then
+      if [ -n "$(sudo find "$P" ! -user "$(id -u)" 2>/dev/null | head -1)" ]; then
+        echo "   Taking back $P, which belonged to someone else"
+        sudo chown -R "$(id -u):$(id -g)" "$P"
+      fi
+      sudo chmod -R u+rwX "$P"
+    fi
+  done
+}
+# The same for a folder whose contents belong to the containers: only itself.
+take_back_folder() {
+  if [ ! -O "$1" ]; then sudo chown "$(id -u):$(id -g)" "$1"; fi
+}
+take_back "$APP_DIR/frontend" "$APP_DIR/nginx" "$HOME/.npm"
+take_back_folder "$APP_DIR"
 cd "$APP_DIR"
 
 # ── Settings and data live outside the code ─────────────────────────────────
@@ -22,6 +42,7 @@ if [ -n "${SUDO_USER:-}" ]; then PERSON_HOME="$(eval echo "~$SUDO_USER")"; fi
 KEEP="${BOOKWORM_HOME:-$PERSON_HOME/.bookworm}"
 SETTINGS="$KEEP/settings.env"
 mkdir -p "$KEEP"
+take_back_folder "$KEEP"
 chmod 700 "$KEEP" 2>/dev/null || true
 
 setting() { sed -n "s/^$1=//p" "$SETTINGS" | tail -1 | tr -d '\r' | sed -e 's/[[:space:]]*$//' -e "s/^[\"']//" -e "s/[\"']$//"; }
@@ -34,6 +55,7 @@ set_setting() {
 FROM="$(sudo docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' bookworm-api 2>/dev/null || true)"
 if [ -z "$FROM" ] || [ ! -d "$FROM" ]; then FROM="$APP_DIR"; fi
 
+take_back "$SETTINGS"
 if [ ! -e "$SETTINGS" ]; then
   if [ ! -e "$FROM/.env" ] && [ -e .env ]; then FROM="$APP_DIR"; fi
   if [ -e "$FROM/.env" ]; then
@@ -87,8 +109,6 @@ move_out() {
 echo "[1/4] Building frontend..."
 cd "$APP_DIR/frontend"
 if command -v npm &>/dev/null; then
-  # Fix ownership — Docker/Claude may create files as root
-  sudo chown -R "$(whoami)" "$APP_DIR/frontend" "$APP_DIR/nginx" 2>/dev/null || true
   npm install
   npm run build
   # Bump the service-worker cache version every deploy: a changed sw.js is what

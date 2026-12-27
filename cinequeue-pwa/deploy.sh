@@ -23,6 +23,11 @@ PERSON_HOME="$HOME"
 if [ -n "${SUDO_USER:-}" ]; then PERSON_HOME="$(eval echo "~$SUDO_USER")"; fi
 DATA_DIR="${CINEQUEUE_DATA_DIR:-$PERSON_HOME/.cinequeue}"
 mkdir -p "$DATA_DIR"
+# Left to root by an earlier deploy with sudo, it would look empty from here, and
+# the old settings would be copied over the current ones.
+for P in "$APP_DIR" "$DATA_DIR"; do
+  if [ ! -O "$P" ]; then sudo chown "$(id -u):$(id -g)" "$P"; fi
+done
 chmod 700 "$DATA_DIR" 2>/dev/null || true
 # Compose reads this file, so its commands work by hand too.
 { grep -v '^CINEQUEUE_DATA_DIR=' .env 2>/dev/null || true; echo "CINEQUEUE_DATA_DIR=$DATA_DIR"; } > new.env

@@ -239,6 +239,60 @@ def test_tally_takes_back_a_venv_that_belongs_to_root(nas, tmp_path):
     venv = tmp_path / "venv"
     venv.mkdir()
     nas.fake("id", "echo 1026")
-    nas.fake("chown", 'echo "chown $*" >> "$CALLS"; exit 1')
+    nas.fake("chown", 'echo "chown $*" >> "$CALLS"; case "$*" in */venv) exit 1;; esac')
     nas.deploy(nas.copy("tally-pwa", "one"), ok=False, VIRTUAL_ENV=str(venv))
     assert f"chown -R 1026:1026 {venv}" in nas.calls.read_text()
+
+
+@pytest.mark.skipif(os.geteuid() != 0 or not shutil.which("setpriv"), reason="needs root, to make files that belong to it")
+@pytest.mark.parametrize("app, health", [("bookworm", BW), ("cinequeue-pwa", CQ)])
+def test_works_without_sudo_after_a_deploy_with_it(nas, tmp_path, app, health):
+    """A normal person's deploy, over a folder and settings that root locked."""
+    where = nas.copy(app, "one")
+    kept = nas.home / (".bookworm" if app == "bookworm" else ".cinequeue")
+    kept.mkdir()
+    name = "settings.env" if app == "bookworm" else "cinequeue.json"
+    (kept / name).write_text("SECRET_KEY=current\n")
+    (where / (".env" if app == "bookworm" else name)).write_text("SECRET_KEY=old\n")
+    locked = [kept] + ([where / "frontend", where / "nginx"] if app == "bookworm" else [])
+    nas.fake("curl", f"echo '{json.dumps(health, separators=(',', ':'))}'")
+    nas.fake("npm", FAKES["npm"])
+    # sudo that really is root: a helper outside the sandboxed user, over a pipe.
+    ask, answer = tmp_path / "ask", tmp_path / "answer"
+    ask.mkdir()
+    answer.mkdir()
+    nas.fake("sudo", f"""n=$$; printf '%s\\0' "$@" > {ask}/$n.part; mv {ask}/$n.part {ask}/$n
+while [ ! -e {answer}/$n.code ]; do /bin/sleep 0.01; done
+cat {answer}/$n.out; exit $(cat {answer}/$n.code)""")
+    for f in [tmp_path, *tmp_path.rglob("*")]:
+        os.chown(str(f), 12345, 12345)
+    for d in locked:
+        for f in [d, *d.rglob("*")]:
+            os.chown(str(f), 0, 0)
+            f.chmod(0o700 if f.is_dir() else 0o600)
+    top = [p for p in tmp_path.parents if str(p).startswith("/tmp/")]
+    modes = [(p, p.stat().st_mode) for p in top]
+    env = dict(HOME=str(nas.home), RUNNING="", CALLS=str(nas.calls), PATH=f"{tmp_path}/bin:/usr/bin:/bin")
+    try:
+        for p in top:
+            p.chmod(0o755)
+        with open(str(tmp_path / "log"), "w+") as log:
+            run = subprocess.Popen(["setpriv", "--reuid=12345", "--regid=12345", "--clear-groups", "bash", "deploy.sh"],
+                                   cwd=str(where), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            end = time.time() + 40
+            while run.poll() is None and time.time() < end:
+                for q in [q for q in ask.iterdir() if q.suffix != ".part"]:
+                    args = q.read_bytes().decode().split("\0")[:-1]
+                    q.unlink()
+                    r = subprocess.run(args, env=env, cwd=str(where), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    (answer / f"{q.name}.out").write_bytes(r.stdout)
+                    (answer / f"{q.name}.tmp").write_text(str(r.returncode))
+                    (answer / f"{q.name}.tmp").rename(answer / f"{q.name}.code")
+                time.sleep(0.01)
+            run.poll() is None and run.kill()
+            log.seek(0)
+            assert run.wait() == 0, log.read()
+    finally:
+        for p, mode in modes:
+            p.chmod(mode & 0o777)
+    assert "SECRET_KEY=current" in (kept / name).read_text(), "the settings in use were replaced"

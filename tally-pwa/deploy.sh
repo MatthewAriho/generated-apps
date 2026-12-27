@@ -35,6 +35,11 @@ BUILD="$(date +%s)"
 echo "=== Deploying $APP ==="
 
 mkdir -p "$DATA_DIR"
+# Tally runs as you, so it can't save to files an earlier deploy with sudo left to root.
+if [ -n "$(sudo find "$DATA_DIR" ! -user "$(id -u)" 2>/dev/null | head -1)" ]; then
+  echo "   Taking back $DATA_DIR, which belonged to someone else"
+  sudo chown -R "$(id -u):$(id -g)" "$DATA_DIR"
+fi
 
 # Ensure deps are present in whatever Python is active (this venv ran ClearSpend
 # via Docker, so it has no fastapi/uvicorn until now).
