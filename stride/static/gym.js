@@ -353,6 +353,7 @@ SCREENS["add-gym"] = {
     const f = gpaste.found, some = f && f.look.length < f.logged;
     setView(`${header("Old workouts", "", { pushed: true })}<main class="body" id="body"><div class="pad">${f ? `
       <p class="big" style="margin-top:8px;font-size:30px">${f.logged ? plural(f.logged, "workout") : "When was this?"}</p>${f.logged ? `<p class="sub" style="font-size:16px">${plural(f.sets, "set")}, ${f.from === f.to ? esc(f.from) : `${esc(f.from)} to ${esc(f.to)}`}</p>` : ""}
+      ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
       ${f.undated || gpaste.first ? `<label class="field">Day of the first workout<input type="date" id="old-first" value="${esc(gpaste.first || "")}"></label>
         <p class="note">${f.undated ? `${plural(f.undated, "workout")} ${f.undated === 1 ? "has" : "have"} no date. Give the first one and the rest follow on from it. About right is fine.` : "The other days follow on from this one."}</p>` : f.guessed ? `<p class="note">${plural(f.guessed, "workout")} had no date, so ${f.guessed === 1 ? "its day is" : "their days are"} worked out from the ones around ${f.guessed === 1 ? "it" : "them"}.</p>` : ""}
       ${this.ask(f)}
@@ -368,13 +369,14 @@ SCREENS["add-gym"] = {
   async load() { if (gpaste.old && !gpast) try { gpast = await api("gym/past"); if (shown() === "add-gym" && gpaste.old && !gpaste.found && !$("#gym-text").value) this.draw(); } catch { /* notes and files still work */ } },
 };
 ACT["old-gym"] = () => { gpaste = { text: "", old: true }; pushPage("add-gym"); };
-ACT["from-liftlog"] = async (el) => { el.disabled = true; try { gymFound(await api("gym/liftlog", "POST", {})); } catch (e) { el.disabled = false; problem(e); } };
+const fromLiftlog = async () => { gymFound(await api("gym/liftlog", "POST", { first: gpaste.first })); gpaste.liftlog = true; };
+ACT["from-liftlog"] = async (el) => { el.disabled = true; try { await fromLiftlog(); } catch (e) { el.disabled = false; problem(e); } };
 ACT["old-date"] = async (el) => {
   const day = $("#old-first").value;
   if (!day) { $("#old-first").focus(); return snack("Choose the day first.", { kind: "warn" }); }
   el.disabled = true;
   gpaste.first = day;
-  try { if (gpaste.file) await readWorkbook(gpaste.file); else await gymRead(gpaste.found.tabs[0].unit); } catch (e) { gpaste.first = null; el.disabled = false; problem(e); }
+  try { if (gpaste.liftlog) await fromLiftlog(); else if (gpaste.file) await readWorkbook(gpaste.file); else await gymRead(gpaste.found.tabs[0].unit); } catch (e) { gpaste.first = null; el.disabled = false; problem(e); }
 };
 document.addEventListener("change", (e) => { if (e.target.id === "old-first" && gpaste.first && e.target.value) ACT["old-date"](e.target); });
 ACT["add-gym"] = () => { gpaste = { text: "" }; pushPage("add-gym"); };
@@ -385,7 +387,7 @@ function gymFound(found) {
 async function gymRead(unit) { gymFound(await api("gym/check", "POST", { text: gpaste.text, unit, old: gpaste.old, first: gpaste.first })); }
 ACT["gym-read"] = async (el) => { gpaste.text = $("#gym-text").value; el.disabled = true; try { await gymRead(); } catch (e) { el.disabled = false; problem(e); } };
 ACT["gym-unit"] = async (el) => { try { await gymRead(el.dataset.v); } catch (e) { problem(e); } };
-ACT["gym-back"] = () => { gpaste.found = gpaste.first = gpaste.file = null; SCREENS["add-gym"].draw(); };
+ACT["gym-back"] = () => { gpaste.found = gpaste.first = gpaste.file = gpaste.liftlog = null; SCREENS["add-gym"].draw(); };
 ACT["gym-flip"] = (el) => {
   const { key } = el.dataset, y = $("#body").scrollTop;
   gpaste[key] = !gpaste[key];

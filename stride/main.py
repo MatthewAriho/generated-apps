@@ -545,9 +545,10 @@ def _found(got, old) -> dict:
 
 
 @_app.post("/api/gym/liftlog")
-def check_liftlog():
+async def check_liftlog(request: Request):
+    first = _first(await _body(request))
     try:
-        got = liftlog.read()
+        got = await run_in_threadpool(liftlog.read, first)
     except ValueError as e:
         raise HTTPException(400, str(e))
     store().put("gym_waiting", got)

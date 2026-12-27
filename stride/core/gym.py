@@ -406,7 +406,7 @@ def summary(found, unit) -> dict:
     look = [{"when": f"{date.fromisoformat(x['date']):%a} {pretty(x['date'])}", "title": x["title"], "guessed": x.get("guessed", False), "exercises": [
         {"name": e["name"], "sets": short([logged_set(s, own) for s in e["sets"] if not s["warm"]] or [logged_set(s, own) for s in e["sets"]], own if not e["sets"][0].get("unit") else e["sets"][0]["unit"])}
         for e in x["exercises"] if e["sets"]]} for x in (logs if len(logs) <= 6 else logs[:2] + logs[-3:])]
-    return {"look": look, "guessed": sum(x.get("guessed", False) for x in logs), "sets": sum(len(e["sets"]) for x in logs for e in x["exercises"]), "tabs": tabs, "ask": found.get("ask", []), "skipped": found.get("skipped", [])[:10], "undated": found.get("undated", 0), "logged": len(set(dates)),
+    return {"look": look, "guessed": sum(x.get("guessed", False) for x in logs), "sets": sum(len(e["sets"]) for x in logs for e in x["exercises"]), "tabs": tabs, "ask": found.get("ask", []), "skipped": found.get("skipped", [])[:10], "undated": found.get("undated", 0), "note": found.get("note", ""), "logged": len(set(dates)),
             "from": pretty(dates[0]) if dates else "", "to": pretty(dates[-1]) if dates else ""}
 
 
