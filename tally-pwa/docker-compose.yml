@@ -1,0 +1,12 @@
+services:
+  tally:
+    build: .
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - TALLY_DATA_DIR=/data
+    volumes:
+      - tally-data:/data
+
+volumes:
+  tally-data:

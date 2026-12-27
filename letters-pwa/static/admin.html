@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Letters — Control</title>
+  <style>
+    :root { --card:#dc2d6b; --accent:#ffb8d1; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; background: #12060d; color: #eee;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 20px; max-width: 640px; margin: 0 auto;
+    }
+    h1 { color: var(--accent); font-size: 22px; }
+    label { display:block; margin: 16px 0 6px; font-size: 14px; color:#ccc; }
+    select, input[type=number], textarea {
+      width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #333;
+      background: #1c0d15; color: #fff; font-size: 15px; font-family: inherit;
+    }
+    textarea { min-height: 70px; resize: vertical; }
+    .row { display:flex; gap: 12px; }
+    .row > div { flex: 1; }
+    .seg { display:flex; gap:8px; margin-top:6px; }
+    .seg button {
+      flex:1; padding:10px; border-radius:8px; border:1px solid #444;
+      background:#1c0d15; color:#ccc; cursor:pointer; font-weight:700;
+    }
+    .seg button.on { background: var(--card); color:#fff; border-color: var(--card); }
+    #dictated, #evenBox { display:none; }
+    #dictated.show, #evenBox.show { display:block; }
+    .preview { margin-top: 12px; }
+    .preview .pv {
+      background:#1c0d15; border:1px solid #332029; border-radius:8px;
+      padding:10px 12px; margin-bottom:8px; font-size:13px; line-height:1.45;
+      color:#ddd;
+    }
+    .preview .pv b { color: var(--accent); display:block; margin-bottom:3px;
+      font-size:11px; letter-spacing:.5px; text-transform:uppercase; }
+    .actions { display:flex; gap:12px; margin-top: 22px; }
+    .actions button {
+      flex:1; padding:14px; border:none; border-radius:10px; font-weight:800;
+      font-size:15px; cursor:pointer;
+    }
+    .save { background: var(--card); color:#fff; }
+    .reset { background:#333; color:#ddd; }
+    .status { margin-top:14px; font-size:14px; min-height:18px; color: var(--accent); }
+    .hint { font-size:12px; color:#888; margin-top:4px; }
+    a { color: var(--accent); }
+    .gate, .panel { display:none; }
+    .gate.show, .panel.show { display:block; }
+    /* Tab bodies. The tab bar itself reuses .seg above. */
+    .view { display:none; }
+    .view.show { display:block; }
+    .kv { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    .kv div {
+      flex:1 1 30%; background:#1c0d15; border:1px solid #332029;
+      border-radius:8px; padding:8px 10px;
+    }
+    .kv b { display:block; color:var(--accent); font-size:19px; }
+    .kv span { font-size:11px; color:#888; text-transform:uppercase;
+      letter-spacing:.5px; }
+    table { width:100%; border-collapse:collapse; margin-top:10px;
+      font-size:12px; }
+    th, td { text-align:left; padding:6px 5px; border-bottom:1px solid #2a1a22; }
+    th { color:#888; font-weight:600; font-size:11px; text-transform:uppercase; }
+    td.ua { color:#777; max-width:150px; overflow:hidden;
+      text-overflow:ellipsis; white-space:nowrap; }
+    tr.pick { cursor:pointer; }
+    tr.pick:hover td { background:#1c0d15; }
+    .bar { height:7px; background:#2a1a22; border-radius:4px; overflow:hidden;
+      margin-top:3px; }
+    .bar i { display:block; height:100%; background:var(--card); }
+    .sec { margin-top:22px; }
+    .sec h2 { font-size:13px; color:var(--accent); text-transform:uppercase;
+      letter-spacing:.6px; margin:0 0 2px; }
+    .tl { font-size:12px; line-height:1.6; }
+    .tl div { display:flex; gap:9px; border-bottom:1px solid #1f1319;
+      padding:3px 0; }
+    .tl em { color:#666; font-style:normal; flex:0 0 62px; }
+    .tl b { color:#ddd; font-weight:600; flex:0 0 108px; }
+    .tl span { color:#999; }
+    .danger { background:#5b1d1d; color:#ffd7d7; }
+  </style>
+</head>
+<body>
+  <div id="gate" class="gate">
+    <h1>Letters — Control</h1>
+    <p class="hint">Admin passphrase required.</p>
+    <form id="gateForm" autocomplete="off">
+      <label>Passphrase</label>
+      <input id="gateInput" type="password" autocomplete="off" />
+      <div class="actions">
+        <button type="submit" class="save" id="gateBtn">Unlock</button>
+      </div>
+    </form>
+    <div class="status" id="gateErr"></div>
+  </div>
+
+  <div id="panel" class="panel">
+  <h1>Letters — Control</h1>
+  <p class="hint">Set what the recipient reads. <a href="./">Open the app →</a></p>
+
+  <div class="seg" id="tabs">
+    <button id="tabLetters" class="on" data-t="letters">Letters</button>
+    <button id="tabStats" data-t="stats">Analytics</button>
+  </div>
+
+  <div id="viewLetters" class="view show">
+  <div class="row">
+    <div>
+      <label>Theme</label>
+      <select id="theme"></select>
+    </div>
+    <div>
+      <label>Number of letters</label>
+      <input id="num" type="number" min="1" max="12" value="5" />
+    </div>
+  </div>
+
+  <label>Distribution</label>
+  <div class="seg">
+    <button id="segEven" class="on" data-v="even">Split evenly</button>
+    <button id="segDict" data-v="dictated">Dictate each</button>
+  </div>
+  <p class="hint" id="distHint">The theme's message is split evenly across the letters.</p>
+
+  <div id="evenBox">
+    <label>Message to split</label>
+    <textarea id="message" rows="6"
+      placeholder="Leave blank to use the theme's own message."></textarea>
+    <p class="hint">Split on sentence boundaries where it can, words otherwise. Blank = theme default.</p>
+    <div id="preview" class="preview"></div>
+  </div>
+
+  <div id="dictated">
+    <p class="hint">Write exactly what goes in each letter. Blank fields fall back to the theme split.</p>
+    <div id="fields"></div>
+  </div>
+
+  <label>Timed release</label>
+  <div class="seg">
+    <button id="segDripOn" class="on" data-v="on">One at a time</button>
+    <button id="segDripOff" data-v="off">All at once</button>
+  </div>
+  <p class="hint" id="dripHint"></p>
+
+  <div id="dripBox">
+    <div class="row">
+      <div>
+        <label>Unlock every (hours)</label>
+        <input id="unlockHours" type="number" min="0.0005" max="720"
+               step="0.5" value="24" />
+      </div>
+      <div>
+        <label>Letters per unlock</label>
+        <input id="perPeriod" type="number" min="1" max="12" value="1" />
+      </div>
+    </div>
+    <p class="hint">
+      24 hours = one letter a day. Set it to <code>0.01</code> (36 seconds) to
+      watch the whole drip run through while testing, then put it back.
+      Each visitor's clock starts on her own first visit.
+    </p>
+    <div id="dripPlan" class="hint"></div>
+  </div>
+
+  <div class="actions">
+    <button class="save" id="save">Save</button>
+    <button class="reset" id="reset">Reset to default</button>
+  </div>
+  <div class="status" id="status"></div>
+  </div><!-- /viewLetters -->
+
+  <div id="viewStats" class="view">
+    <div class="sec" id="statReadersBox">
+      <h2>Where each reader is</h2>
+      <div id="statReaders"></div>
+      <div id="statReactions"></div>
+    </div>
+    <div id="statSummary"></div>
+    <div class="sec" id="statRunsBox">
+      <h2>Visits</h2>
+      <p class="hint">Newest first. Tap a row for the full timeline.</p>
+      <div id="statRuns"></div>
+    </div>
+    <div class="sec" id="statTimelineBox" style="display:none">
+      <h2>Timeline</h2>
+      <div id="statTimeline" class="tl"></div>
+    </div>
+    <div class="actions">
+      <button class="reset" id="statReload">Reload</button>
+      <button class="danger" id="statReset">Delete all analytics</button>
+    </div>
+    <p class="hint">
+      The log holds full IP addresses and device strings. It is gitignored and
+      never leaves the NAS, but it is personal data — delete it when you are
+      done looking.
+    </p>
+    <div class="status" id="statStatus"></div>
+  </div><!-- /viewStats -->
+  </div>
+
+  <script>
+    // prefix-agnostic: "/" direct on :8400, "/letters/" behind the Funnel
+    const BASE = location.pathname.replace(/[^/]*$/, "");
+    const $ = (id) => document.getElementById(id);
+    let dist = "even";
+    let drip = true;
+
+    // Everything rendered on this page goes through here. The analytics views
+    // show User-Agent strings, which are attacker-controlled and stored raw.
+    const ESCAPES = { "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" };
+    const esc = (s) => String(s == null ? "" : s).replace(/[<>&"]/g,
+      (c) => ESCAPES[c]);
+
+    function buildFields(n, values) {
+      const box = $("fields");
+      box.innerHTML = "";
+      for (let i = 0; i < n; i++) {
+        const lab = document.createElement("label");
+        lab.textContent = "Letter " + (i + 1);
+        const ta = document.createElement("textarea");
+        ta.dataset.i = i;
+        ta.value = (values && values[i]) || "";
+        box.appendChild(lab);
+        box.appendChild(ta);
+      }
+    }
+
+    function setDist(v) {
+      dist = v;
+      $("segEven").classList.toggle("on", v === "even");
+      $("segDict").classList.toggle("on", v === "dictated");
+      $("dictated").classList.toggle("show", v === "dictated");
+      $("evenBox").classList.toggle("show", v === "even");
+      $("distHint").textContent =
+        v === "even"
+          ? "Your message below is split evenly across the letters."
+          : "You dictate the text of each letter below.";
+      if (v === "dictated") buildFields(parseInt($("num").value, 10) || 5, currentLetters);
+      schedulePreview();
+    }
+
+    let currentLetters = null;
+    let themes = {};
+
+    function syncPlaceholder() {
+      const t = themes[$("theme").value];
+      if (t) $("message").placeholder =
+        "Leave blank to use the theme's message:\n\n" + t.message;
+    }
+
+    function body() {
+      const msg = $("message").value.trim();
+      return {
+        theme: $("theme").value,
+        num_letters: parseInt($("num").value, 10) || 5,
+        distribution: dist,
+        letters: dist === "dictated" ? collect() : currentLetters,
+        message: msg || null,
+        drip_enabled: drip,
+        unlock_hours: parseFloat($("unlockHours").value) || 24,
+        per_period: parseInt($("perPeriod").value, 10) || 1,
+      };
+    }
+
+    function setDrip(on) {
+      drip = on;
+      $("segDripOn").classList.toggle("on", on);
+      $("segDripOff").classList.toggle("on", !on);
+      $("dripBox").style.display = on ? "block" : "none";
+      $("dripHint").textContent = on
+        ? "Letters unlock one period at a time. She sees the sealed ones stacked behind."
+        : "Every letter is readable immediately, as it was before.";
+      renderPlan();
+    }
+
+    function renderPlan() {
+      if (!drip) { $("dripPlan").textContent = ""; return; }
+      const n = parseInt($("num").value, 10) || 5;
+      const per = parseInt($("perPeriod").value, 10) || 1;
+      const hrs = parseFloat($("unlockHours").value) || 24;
+      const periods = Math.ceil(n / per);
+      const total = (periods - 1) * hrs;
+      const human = total >= 48 ? (total / 24).toFixed(1) + " days"
+        : total >= 1 ? total.toFixed(1) + " hours"
+        : Math.round(total * 60) + " minutes";
+      $("dripPlan").textContent =
+        n + " letters, " + per + " every " + hrs + "h → " + periods +
+        " unlock" + (periods === 1 ? "" : "s") +
+        ", last one lands " + human + " after her first visit.";
+    }
+
+    $("segDripOn").onclick = () => { setDrip(true); };
+    $("segDripOff").onclick = () => { setDrip(false); };
+    ["unlockHours", "perPeriod", "num"].forEach((id) => {
+      $(id).addEventListener("input", renderPlan);
+    });
+
+    // The split is computed server-side so the preview can't drift from the
+    // real deck.
+    let pvTimer = null;
+    function schedulePreview() {
+      clearTimeout(pvTimer);
+      pvTimer = setTimeout(renderPreview, 250);
+    }
+
+    async function renderPreview() {
+      if (dist !== "even") { $("preview").innerHTML = ""; return; }
+      let out;
+      try {
+        const res = await fetch(BASE + "api/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body()),
+        });
+        if (!res.ok) return;
+        out = await res.json();
+      } catch (e) { return; }
+      $("preview").innerHTML = out.letters
+        .map((t, i) => '<div class="pv"><b>Letter ' + (i + 1) + "</b>" +
+          esc(t) + "</div>")
+        .join("");
+    }
+
+    async function load() {
+      themes = await (await fetch(BASE + "api/themes")).json();
+      const sel = $("theme");
+      sel.innerHTML = "";
+      for (const [k, v] of Object.entries(themes)) {
+        const o = document.createElement("option");
+        o.value = k; o.textContent = v.title;
+        sel.appendChild(o);
+      }
+      const cfg = await (await fetch(BASE + "api/config")).json();
+      sel.value = cfg.theme;
+      $("num").value = cfg.num_letters;
+      $("message").value = cfg.message || "";
+      currentLetters = cfg.letters;
+      $("unlockHours").value = cfg.unlock_hours;
+      $("perPeriod").value = cfg.per_period;
+      syncPlaceholder();
+      setDist(cfg.distribution);
+      setDrip(cfg.drip_enabled !== false);
+    }
+
+    $("segEven").onclick = () => setDist("even");
+    $("segDict").onclick = () => setDist("dictated");
+    $("theme").onchange = () => { syncPlaceholder(); schedulePreview(); };
+    $("message").oninput = schedulePreview;
+    $("num").oninput = () => {
+      if (dist === "dictated") buildFields(parseInt($("num").value,10)||5, collect());
+      schedulePreview();
+    };
+
+    function collect() {
+      return [...document.querySelectorAll("#fields textarea")]
+        .sort((a,b)=>a.dataset.i-b.dataset.i).map(t=>t.value);
+    }
+
+    $("save").onclick = async () => {
+      const res = await fetch(BASE + "api/config", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body()),
+      });
+      $("status").textContent = res.ok ? "Saved. Reload the app to see it." : "Save failed.";
+    };
+
+    $("reset").onclick = async () => {
+      await fetch(BASE + "api/config/reset", { method: "POST" });
+      $("status").textContent = "Reset to default.";
+      await load();
+    };
+
+    // ---- analytics --------------------------------------------------
+    let statsLoaded = false;
+
+    function setTab(t) {
+      $("tabLetters").classList.toggle("on", t === "letters");
+      $("tabStats").classList.toggle("on", t === "stats");
+      $("viewLetters").classList.toggle("show", t === "letters");
+      $("viewStats").classList.toggle("show", t === "stats");
+      if (t === "stats" && !statsLoaded) { statsLoaded = true; loadStats(); }
+    }
+    $("tabLetters").onclick = () => setTab("letters");
+    $("tabStats").onclick = () => setTab("stats");
+
+    function fmtMs(ms) {
+      if (ms == null) return "—";
+      if (ms < 1000) return ms + "ms";
+      if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
+      const m = Math.floor(ms / 60000);
+      return m + "m " + Math.round((ms % 60000) / 1000) + "s";
+    }
+
+    function fmtTs(ts) {
+      if (!ts) return "—";
+      return new Date(ts * 1000).toLocaleString();
+    }
+
+    function fmtClock(ts) {
+      if (!ts) return "";
+      return new Date(ts * 1000).toLocaleTimeString([],
+        { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function cell(label, value) {
+      return "<div><b>" + esc(value) + "</b><span>" + esc(label) +
+        "</span></div>";
+    }
+
+    function renderSummary(s) {
+      const t = s.totals;
+      let h = '<div class="kv">' +
+        cell("page opens", t.page_opens) +
+        cell("visits", t.runs) +
+        cell("visitors", t.visitors) +
+        cell("finished", t.finished) +
+        cell("finish rate", t.finish_rate == null
+          ? "—" : Math.round(t.finish_rate * 100) + "%") +
+        cell("events", t.events) +
+        "</div>";
+
+      h += '<p class="hint">First seen ' + esc(fmtTs(t.first_seen)) +
+        " · last seen " + esc(fmtTs(t.last_seen)) +
+        " · " + esc(t.admin_opens) + " admin page opens (excluded)</p>";
+
+      // Reading time per letter
+      const letters = Object.keys(s.per_letter);
+      if (letters.length) {
+        h += '<div class="sec"><h2>Reading time</h2>' +
+          "<table><tr><th>Letter</th><th>Median</th><th>p25–p75</th>" +
+          "<th>Reads</th></tr>";
+        for (const i of letters) {
+          const st = s.per_letter[i];
+          h += "<tr><td>" + (Number(i) + 1) + "</td><td>" +
+            esc(fmtMs(st.median)) + "</td><td>" + esc(fmtMs(st.p25)) + "–" +
+            esc(fmtMs(st.p75)) + "</td><td>" + esc(st.n) + "</td></tr>";
+        }
+        h += "</table>";
+        if (s.excluded_reads) {
+          h += '<p class="hint">' + esc(s.excluded_reads) +
+            " read(s) over 30 min excluded from the medians — most likely a " +
+            "phone that locked mid-letter.</p>";
+        }
+        h += "</div>";
+      }
+
+      // Where they stopped
+      const sp = s.stop_points, spKeys = Object.keys(sp);
+      if (spKeys.length) {
+        const max = Math.max.apply(null, spKeys.map((k) => sp[k]));
+        h += '<div class="sec"><h2>Where they stopped</h2><table>';
+        spKeys.sort((a, b) => {
+          const rank = (k) => k === "never_opened" ? -1
+            : k === "finished" ? 999 : Number(k.split("_")[1]);
+          return rank(a) - rank(b);
+        });
+        for (const k of spKeys) {
+          const label = k === "never_opened" ? "Never opened one"
+            : k === "finished" ? "Reached the end"
+            : "Stopped on letter " + k.split("_")[1];
+          h += "<tr><td>" + esc(label) + "</td><td>" + esc(sp[k]) +
+            '</td><td style="width:45%"><div class="bar"><i style="width:' +
+            Math.round((sp[k] / max) * 100) + '%"></i></div></td></tr>';
+        }
+        h += "</table></div>";
+      }
+
+      // Taps
+      const tp = s.tap_outcomes, tpKeys = Object.keys(tp);
+      if (tpKeys.length) {
+        const NICE = {
+          open: "Opened a letter", wrong_card: "Tried to skip ahead",
+          already_read: "Re-tapped a read letter", too_fast: "Too fast",
+          dodge: "Card dodged away",
+        };
+        h += '<div class="sec"><h2>Taps</h2><table>';
+        for (const k of tpKeys) {
+          h += "<tr><td>" + esc(NICE[k] || k) + "</td><td>" + esc(tp[k]) +
+            "</td></tr>";
+        }
+        h += "</table>";
+        const dv = Object.keys(s.dodge_via || {});
+        if (dv.length) {
+          h += '<p class="hint">Dodges by trigger: ' +
+            dv.map((k) => esc(k) + " " + esc(s.dodge_via[k])).join(" · ") +
+            "</p>";
+        }
+        h += "</div>";
+      }
+
+      if (s.intro_ms && s.intro_ms.n) {
+        h += '<div class="sec"><h2>Time on the envelope</h2>' +
+          '<p class="hint">Median ' + esc(fmtMs(s.intro_ms.median)) +
+          " over " + esc(s.intro_ms.n) + " visit(s).</p></div>";
+      }
+
+      // Auth
+      if (s.auth && s.auth.length) {
+        h += '<div class="sec"><h2>Passphrase attempts</h2><table>' +
+          "<tr><th>IP</th><th>Failed</th><th>Locked out</th><th>Unlocked</th>" +
+          "<th>Last</th></tr>";
+        for (const a of s.auth) {
+          h += "<tr><td>" + esc(a.ip) + "</td><td>" + esc(a.fail) +
+            "</td><td>" + esc(a.wall) + "</td><td>" + esc(a.ok) +
+            "</td><td>" + esc(fmtTs(a.last)) + "</td></tr>";
+        }
+        h += '</table><p class="hint">"Locked out" counts requests refused by ' +
+          "the rate limit — 8 failures per 15 minutes per IP. The wall lifts " +
+          "itself; nobody is ever blocked permanently.</p></div>";
+      }
+
+      // Visitors
+      if (s.visitors && s.visitors.length) {
+        h += '<div class="sec"><h2>Visitors</h2><table>' +
+          "<tr><th>Visits</th><th>IP</th><th>Device</th><th>Last seen</th></tr>";
+        for (const v of s.visitors) {
+          h += "<tr><td>" + esc(v.run_count) + "</td><td>" + esc(v.ip) +
+            '</td><td class="ua">' + esc(v.ua) + "</td><td>" +
+            esc(fmtTs(v.last_seen)) + "</td></tr>";
+        }
+        h += "</table></div>";
+      }
+
+      $("statSummary").innerHTML = h;
+    }
+
+    function renderRuns(rows) {
+      if (!rows.length) {
+        $("statRuns").innerHTML = '<p class="hint">No visits recorded yet.</p>';
+        return;
+      }
+      let h = "<table><tr><th>When</th><th>Stopped on</th><th>Read</th>" +
+        "<th>Dodges</th><th>Device</th></tr>";
+      for (const r of rows) {
+        const stopped = r.finished ? "finished"
+          : r.stopped_on == null ? "never opened"
+          : "letter " + r.stopped_on +
+            (r.letters_total ? " of " + r.letters_total : "");
+        const dodge = r.dodge_target == null ? "—"
+          : r.dodges_done + "/" + r.dodge_target;
+        h += '<tr class="pick" data-run="' + esc(r.run_id) + '"><td>' +
+          esc(fmtTs(r.last_seen)) + "</td><td>" + esc(stopped) + "</td><td>" +
+          esc(fmtMs(r.read_ms_total)) + "</td><td>" + esc(dodge) +
+          '</td><td class="ua">' + esc(r.ua) + "</td></tr>";
+      }
+      $("statRuns").innerHTML = h + "</table>";
+      $("statRuns").querySelectorAll("tr.pick").forEach((tr) => {
+        tr.onclick = () => openRun(tr.dataset.run);
+      });
+    }
+
+    const EVENT_LABEL = {
+      boot: "opened the app", offline: "could not reach the server",
+      lock_shown: "saw the lock screen", intro_shown: "saw the envelope",
+      intro_dismiss: "opened the envelope", deck_built: "saw the deck",
+      card_tap: "tapped a card", letter_open: "opened a letter",
+      letter_close: "sealed a letter", finished: "reached the end",
+      replay: "started over", leave: "left the page",
+      page_open: "loaded the page", letters_delivered: "letters delivered",
+      auth_ok: "unlocked", auth_fail: "wrong passphrase",
+      auth_wall: "refused — rate limited",
+      auth_unconfigured: "no passphrase configured", lock: "locked",
+    };
+
+    function renderTimeline(evs) {
+      let h = "";
+      for (const e of evs) {
+        const bits = [];
+        if (e.i != null) bits.push("letter " + (e.i + 1));
+        if (e.outcome) bits.push(e.outcome);
+        if (e.ms != null) bits.push(fmtMs(e.ms));
+        for (const [k, v] of Object.entries(e.props || {})) {
+          bits.push(k + "=" + v);
+        }
+        h += "<div><em>" + esc(fmtClock(e.ts)) + "</em><b>" +
+          esc(EVENT_LABEL[e.name] || e.name) + "</b><span>" +
+          esc(bits.join(" · ")) + "</span></div>";
+      }
+      $("statTimeline").innerHTML = h || '<p class="hint">No events.</p>';
+      $("statTimelineBox").style.display = "block";
+      $("statTimelineBox").scrollIntoView({ behavior: "smooth" });
+    }
+
+    async function openRun(runId) {
+      $("statStatus").textContent = "Loading…";
+      try {
+        const res = await fetch(BASE + "api/analytics/run/" +
+          encodeURIComponent(runId));
+        if (!res.ok) { $("statStatus").textContent = "Could not load that visit."; return; }
+        const out = await res.json();
+        renderTimeline(out.events || []);
+        $("statStatus").textContent = "";
+      } catch (_) {
+        $("statStatus").textContent = "Could not reach the server.";
+      }
+    }
+
+    function fmtWhen(ts) {
+      if (!ts) return "—";
+      const left = ts - Date.now() / 1000;
+      if (left <= 0) return "now";
+      const h = Math.floor(left / 3600);
+      const m = Math.floor((left % 3600) / 60);
+      return h > 0 ? "in " + h + "h " + m + "m" : "in " + m + "m";
+    }
+
+    function marks(indices, total, glyph) {
+      let out = "";
+      for (let i = 0; i < total; i++) {
+        out += indices.indexOf(i) >= 0 ? glyph : "·";
+      }
+      return out;
+    }
+
+    async function loadReaders() {
+      let d;
+      try {
+        const res = await fetch(BASE + "api/analytics/readers",
+                                { cache: "no-store" });
+        if (!res.ok) { $("statReaders").innerHTML = ""; return; }
+        d = await res.json();
+      } catch (_) { return; }
+
+      const mode = d.drip
+        ? d.per_period + " letter(s) every " + d.unlock_hours + "h"
+        : "all unlocked (drip off)";
+      let h = '<p class="hint">' + esc(d.total) + " letters · " +
+        esc(mode) + "</p>";
+
+      if (!d.readers.length) {
+        h += '<p class="hint">Nobody has opened it yet.</p>';
+      } else {
+        h += "<table><tr><th>Reader</th><th>Unlocked</th><th>Read</th>" +
+          "<th>Next</th><th>♡</th><th>★</th><th></th></tr>";
+        for (const r of d.readers) {
+          h += "<tr><td>" + esc((r.visitor || "").slice(0, 8)) +
+            "</td><td>" + esc(r.unlocked) + "/" + esc(d.total) +
+            '</td><td style="font-family:monospace">' +
+            esc(marks(r.read, d.total, "✓")) +
+            "</td><td>" + esc(fmtWhen(r.next_unlock_at)) +
+            "</td><td>" + esc(r.likes.length) +
+            "</td><td>" + esc(r.favs.length) +
+            '</td><td><button class="reset rst" data-v="' +
+            esc(r.visitor) + '" style="padding:4px 8px;font-size:11px">' +
+            "restart</button></td></tr>";
+        }
+        h += "</table>";
+      }
+      $("statReaders").innerHTML = h;
+      $("statReaders").querySelectorAll("button.rst").forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm("Restart this reader at letter 1?")) return;
+          await fetch(BASE + "api/analytics/readers/reset", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ visitor: b.dataset.v, confirm: "delete" }),
+          });
+          loadReaders();
+        };
+      });
+
+      let r2 = "";
+      const anyReact = d.per_letter.some((p) => p.likes || p.favorites);
+      if (anyReact) {
+        r2 = '<h2 style="margin-top:18px">Reactions</h2><table>' +
+          "<tr><th>Letter</th><th>♡ Likes</th><th>★ Favourites</th></tr>";
+        for (const p of d.per_letter) {
+          if (!p.likes && !p.favorites) continue;
+          r2 += "<tr><td>" + (p.i + 1) + "</td><td>" + esc(p.likes) +
+            "</td><td>" + esc(p.favorites) + "</td></tr>";
+        }
+        r2 += "</table>";
+      }
+      $("statReactions").innerHTML = r2;
+    }
+
+    async function loadStats() {
+      loadReaders();
+      $("statSummary").innerHTML = '<p class="hint">Loading…</p>';
+      let s;
+      try {
+        const res = await fetch(BASE + "api/analytics/summary",
+          { cache: "no-store" });
+        if (!res.ok) {
+          $("statSummary").innerHTML =
+            '<p class="hint">Could not load analytics.</p>';
+          return;
+        }
+        s = await res.json();
+      } catch (_) {
+        $("statSummary").innerHTML =
+          '<p class="hint">Could not reach the server.</p>';
+        return;
+      }
+      if (!s.enabled) {
+        $("statSummary").innerHTML = '<p class="hint">Analytics are off. ' +
+          "Set <code>LETTERS_ANALYTICS=1</code> in the environment and " +
+          "restart to start recording.</p>";
+        $("statRunsBox").style.display = "none";
+        return;
+      }
+      $("statRunsBox").style.display = "block";
+      renderSummary(s);
+      renderRuns(s.recent_runs || []);
+      $("statTimelineBox").style.display = "none";
+    }
+
+    $("statReload").onclick = () => loadStats();
+
+    $("statReset").onclick = async () => {
+      if (!confirm("Delete every recorded visit? This cannot be undone.")) return;
+      try {
+        const res = await fetch(BASE + "api/analytics/reset", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm: "delete" }),
+        });
+        $("statStatus").textContent = res.ok ? "Deleted." : "Could not delete.";
+      } catch (_) {
+        $("statStatus").textContent = "Could not reach the server.";
+      }
+      loadStats();
+    };
+
+    // ---- gate -------------------------------------------------------
+    $("gateForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $("gateBtn");
+      if (btn.disabled) return;
+      btn.disabled = true;
+      $("gateErr").textContent = "";
+      try {
+        const res = await fetch(BASE + "api/unlock", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role: "admin", passphrase: $("gateInput").value }),
+        });
+        if (res.ok) { $("gateInput").value = ""; return start(); }
+        const p = await res.json().catch(() => ({}));
+        $("gateErr").textContent = p.detail || "Wrong passphrase.";
+      } catch (_) {
+        $("gateErr").textContent = "Could not reach the server.";
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    async function start() {
+      let auth = {};
+      try {
+        // ?s=admin keeps operator page loads out of the visit count.
+        auth = await (
+          await fetch(BASE + "api/auth?s=admin", { cache: "no-store" })
+        ).json();
+      } catch (_) {}
+      if (!auth.admin_configured) {
+        $("gate").classList.add("show");
+        $("gateForm").style.display = "none";
+        $("gateErr").textContent =
+          "Admin is disabled. Set LETTERS_ADMIN_KEY in the environment and restart.";
+        return;
+      }
+      if (!auth.admin_unlocked) {
+        $("gate").classList.add("show");
+        $("panel").classList.remove("show");
+        return;
+      }
+      $("gate").classList.remove("show");
+      $("panel").classList.add("show");
+      await load();
+    }
+
+    start();
+  </script>
+</body>
+</html>

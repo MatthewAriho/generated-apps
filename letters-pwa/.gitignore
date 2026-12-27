@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+letters_config.json
+letters_config.json.tmp
+# secrets — never commit
+.env
+.letters_secret
+# analytics — holds full IP addresses and User-Agent strings. docker-compose
+# bind-mounts ./:/app, so this file lands right here next to .env.
+letters_events.jsonl
+letters_events.jsonl.tmp
+# per-visitor drip progress and favourites. Deleting this restarts everyone
+# at letter one, so it is state worth keeping and worth never committing.
+letters_state.json
+letters_state.json.tmp

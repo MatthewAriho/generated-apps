@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#17060f" />
+  <title>Letters</title>
+  <script>
+    // Relative asset paths resolve against the *directory* of the current URL.
+    // Hit behind the Funnel as ".../letters" (no trailing slash) and
+    // "static/style.css" resolves to "/static/style.css" — one level up, outside
+    // the --set-path prefix, so Funnel never routes it here and every asset
+    // 404s. Served direct on :8400 the path is already "/", so this is a no-op.
+    // Must run before the first <link>, hence inline and first in <head>.
+    if (!location.pathname.endsWith("/")) {
+      location.replace(location.pathname + "/" + location.search + location.hash);
+    }
+  </script>
+  <!-- relative paths so the app works both direct (:8400) and behind the /letters Funnel -->
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="static/icon-192.png" />
+  <link rel="apple-touch-icon" href="static/icon-192.png" />
+  <link rel="stylesheet" href="static/style.css" />
+</head>
+<body>
+  <main id="stage" aria-live="polite">
+
+    <!-- LOCK -->
+    <section id="lock" class="scene">
+      <div class="lock-seal" aria-hidden="true">♥</div>
+      <h1 class="lock-title">These letters are for you.</h1>
+      <p id="lockHint" class="lock-hint"></p>
+      <form id="lockForm" class="lock-form" autocomplete="off">
+        <input id="lockInput" type="password" inputmode="text"
+               autocomplete="off" autocapitalize="none" spellcheck="false"
+               aria-label="Passphrase" />
+        <button type="submit" class="seal-btn" id="lockBtn">Unlock</button>
+      </form>
+      <p id="lockError" class="lock-error"></p>
+    </section>
+
+    <!-- INTRO -->
+    <section id="intro" class="scene is-active">
+      <div id="envelope" class="envelope" aria-hidden="true">
+        <div class="env-flap"></div>
+        <div class="env-seal">♥</div>
+      </div>
+      <h1 id="introTitle" class="intro-title">You've got mail</h1>
+      <p id="introSub" class="intro-sub">tap to continue</p>
+    </section>
+
+    <!-- DECK -->
+    <section id="deck" class="scene">
+      <h2 id="deckTitle" class="deck-title">Letters</h2>
+      <div id="cards" class="cards"></div>
+      <p id="deckHint" class="deck-hint">Open the first letter</p>
+      <button id="deckArchive" class="deck-archive">Re-read a letter</button>
+      <div id="nag" class="nag"><span id="nagText"></span></div>
+    </section>
+
+    <!-- READER -->
+    <section id="reader" class="scene reader">
+      <div class="paper">
+        <div class="paper-head"><span id="readerTitle"></span></div>
+        <div id="readerBody" class="paper-body"></div>
+        <div class="reactions">
+          <button id="likeBtn" class="react" aria-label="Like this letter">
+            <span class="glyph">♡</span><span class="rlabel">Like</span>
+          </button>
+          <button id="favBtn" class="react" aria-label="Save to favourites">
+            <span class="glyph">★</span><span class="rlabel">Hold to save</span>
+          </button>
+        </div>
+        <p id="reactHint" class="react-hint">
+          Press and hold ★ to keep a letter in your favourites.
+        </p>
+        <button id="readerNext" class="seal-btn">Seal &amp; continue</button>
+      </div>
+    </section>
+
+    <!-- END OF TODAY -->
+    <section id="today" class="scene today">
+      <h1 id="todayTitle" class="today-title">That's all, folks.</h1>
+      <p class="today-sub">Come back tomorrow.</p>
+      <div id="countdown" class="countdown">
+        <span id="cdTime" class="cd-time">--:--:--</span>
+        <span class="cd-label">until the next letter</span>
+      </div>
+      <div class="today-actions">
+        <button id="todayFavs" class="seal-btn ghost">Re-read a letter</button>
+        <button id="todayBack" class="seal-btn ghost">Back to the deck</button>
+      </div>
+    </section>
+
+    <!-- ARCHIVE -->
+    <section id="favs" class="scene favs">
+      <h1 class="favs-title">Your letters</h1>
+      <div class="list-tabs">
+        <button id="tabAll" class="on">All</button>
+        <button id="tabFavs">★ Saved</button>
+      </div>
+      <div id="favsList" class="favs-list"></div>
+      <button id="favsBack" class="seal-btn ghost">Back</button>
+    </section>
+
+    <!-- PARTY -->
+    <section id="party" class="scene party">
+      <canvas id="confetti"></canvas>
+      <h1 id="partyTitle" class="party-title">The End</h1>
+      <p class="party-sub">every letter opened, in order, with heart</p>
+      <div class="today-actions">
+        <button id="partyFavs" class="seal-btn ghost">Read again</button>
+      </div>
+    </section>
+
+    <!-- UNLOCK OVERLAY -->
+    <div id="unlockFx" class="unlock-fx">
+      <div class="unlock-card">
+        <div class="unlock-seal">✦</div>
+        <div id="unlockText" class="unlock-text">A new letter has arrived</div>
+      </div>
+    </div>
+
+  </main>
+
+  <script src="static/app.js"></script>
+</body>
+</html>

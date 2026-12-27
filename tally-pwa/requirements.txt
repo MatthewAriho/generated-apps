@@ -1,0 +1,5 @@
+fastapi>=0.104
+uvicorn[standard]>=0.24
+# NAS venv is Python 3.8; FastAPI evaluates `str | None` route annotations at
+# startup, which 3.8 can't do natively. This backport lets pydantic resolve them.
+eval_type_backport>=0.2

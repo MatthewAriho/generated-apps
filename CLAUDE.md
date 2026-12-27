@@ -33,6 +33,30 @@ maintaining older Android apps.
 5. **manifest.json** `scope` and `start_url` use `/<app>/` (browser-side).
 6. **Service worker** precache paths use the prefix; API calls use network-first.
 
+## Service Worker & Cache (hard-won — Tally stale-button bug)
+
+A cache-first SW on a **fixed asset path** (e.g. `/<app>/static/app.js`) serves a
+stale bundle forever — a redeploy changes the file on disk but the SW keeps
+handing out the cached copy, so UI changes never appear. Bookworm's SW is the
+reference (`bookworm/frontend/public/sw.js`). Copy its three moves:
+
+1. **Build-stamped cache name** — `CACHE_NAME = "<app>-<buildid>"` (timestamp or
+   git sha), NOT a hand-bumped `v1`/`v2`. `activate` deletes every cache whose
+   name ≠ current, so each deploy wipes old caches automatically.
+2. **Network-first for HTML/navigations** — `request.mode === "navigate"` or the
+   document → always `fetch()` fresh, fall back to cache only offline. This keeps
+   `index.html` current so it references the latest asset URLs.
+3. **Cache-first ONLY for content-hashed assets** (`app.<hash>.js`). If the app
+   has NO build hashing (plain `/static/app.js`, vanilla-JS apps), that path must
+   also be **network-first** or versioned (`app.js?v=<buildid>`) — otherwise it
+   goes stale. Never cache-first a stable-named JS/CSS file.
+4. Add a **`message` → `"clear-cache"`** handler so the app can nuke caches at
+   runtime, plus `skipWaiting()` + `clients.claim()` for immediate takeover.
+
+Stale UI after a deploy is almost always this, not the server. Verify server
+first (`curl localhost:<port>/static/app.js | grep <new-symbol>`); if the server
+has it, it's the SW cache.
+
 ## Icons
 
 - Separate `any` and `maskable` icon entries in manifest (never reuse same file).
@@ -60,3 +84,10 @@ maintaining older Android apps.
 | CineQueue | 8100 | /cinequeue  |
 | Kindling  | 8200 | /kindling   |
 | ClearSpend| 8300 | /clearspend |
+| Tally      | 8310 | /tally      |
+| Letters   | 8400 | /letters    |
+
+**Each app's port MUST be unique** — a fork that reuses a sibling's port (Tally
+cloned ClearSpend's 8300) will funnel to the wrong app when the sibling still
+holds the port (ClearSpend's Docker container did). `deploy.sh` health checks
+must assert `/api/health` returns the right `"app"`, not just HTTP 200.

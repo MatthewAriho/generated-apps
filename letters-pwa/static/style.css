@@ -1,0 +1,661 @@
+:root {
+  --bg: #17060f;
+  --card: #dc2d6b;
+  --accent: #ffb8d1;
+  --ink: #2a0a16;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+#stage {
+  position: fixed;
+  inset: 0;
+}
+
+.scene {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .45s ease;
+}
+.scene.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ---------------- LOCK ---------------- */
+.lock-seal {
+  width: 68px; height: 68px;
+  border-radius: 50%;
+  background: var(--card);
+  color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 30px;
+  box-shadow: 0 12px 30px rgba(0,0,0,.45);
+  animation: floaty 2.6s ease-in-out infinite;
+}
+.lock-title {
+  margin: 26px 0 6px;
+  font-size: 23px;
+  font-weight: 800;
+  color: var(--accent);
+  text-align: center;
+  padding: 0 28px;
+}
+.lock-hint {
+  margin: 0 0 20px;
+  font-size: 14px;
+  color: rgba(255,255,255,.55);
+  text-align: center;
+  padding: 0 32px;
+  font-style: italic;
+}
+.lock-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 268px;
+  max-width: 80vw;
+}
+.lock-form input {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,.18);
+  background: rgba(255,255,255,.07);
+  color: #fff;
+  font-size: 17px;
+  text-align: center;
+  letter-spacing: 1px;
+}
+.lock-form input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.lock-form .seal-btn { margin: 0; }
+.lock-error {
+  min-height: 20px;
+  margin: 14px 0 0;
+  font-size: 14px;
+  color: #ff9db1;
+  text-align: center;
+  padding: 0 28px;
+}
+.lock-form.wrong { animation: shake .4s ease; }
+@keyframes shake {
+  0%,100% { transform: translateX(0) }
+  20% { transform: translateX(-11px) }
+  40% { transform: translateX(11px) }
+  60% { transform: translateX(-7px) }
+  80% { transform: translateX(7px) }
+}
+
+/* ---------------- INTRO ---------------- */
+.envelope {
+  position: relative;
+  width: 160px;
+  height: 108px;
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 18px 40px rgba(0,0,0,.45);
+  animation: floaty 1.8s ease-in-out infinite;
+}
+.env-flap {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background:
+    linear-gradient(135deg, transparent 49.5%, rgba(255,255,255,.18) 50%) no-repeat,
+    linear-gradient(225deg, transparent 49.5%, rgba(255,255,255,.18) 50%) no-repeat;
+  background-size: 50% 62%, 50% 62%;
+  background-position: left top, right top;
+}
+.env-flap::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  border-left: 80px solid transparent;
+  border-right: 80px solid transparent;
+  border-top: 60px solid rgba(0,0,0,.15);
+}
+.env-seal {
+  position: absolute;
+  left: 50%; top: 42%;
+  transform: translate(-50%,-50%);
+  width: 34px; height: 34px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--ink);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 18px;
+  z-index: 2;
+}
+@keyframes floaty {
+  0%,100% { transform: translateY(0) rotate(-1deg); }
+  50%     { transform: translateY(-14px) rotate(1deg); }
+}
+.intro-title {
+  margin: 34px 0 6px;
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--accent);
+  opacity: 0;
+  transform: translateY(10px);
+  transition: opacity .6s ease, transform .6s ease;
+}
+.intro-title.show { opacity: 1; transform: none; }
+.intro-sub {
+  margin: 0;
+  font-size: 14px;
+  color: rgba(255,255,255,.5);
+  opacity: 0;
+  transition: opacity .6s ease .3s;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+.intro-sub.show { opacity: 1; }
+@keyframes pulse { 0%,100%{opacity:.4} 50%{opacity:.85} }
+
+/* ---------------- DECK ---------------- */
+.deck-title {
+  position: absolute;
+  top: 46px;
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--accent);
+  margin: 0;
+}
+.cards {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.deck-hint {
+  position: absolute;
+  bottom: 42px;
+  font-size: 15px;
+  color: rgba(255,255,255,.6);
+}
+
+/* Animatable custom prop so the wiggle can shake the card without clobbering
+   the translate/rotate that place it in the pile. */
+@property --wig {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Cards are anchored dead-centre and placed purely by transform, so the
+   scattered pile, the dodge and the shake all compose instead of fighting. */
+.letter-card {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 240px;
+  height: 150px;
+  margin-left: -120px;
+  margin-top: -75px;
+  --tx: 0px;
+  --ty: 0px;
+  --rot: 0deg;
+  --wig: 0px;
+  transform: translate(calc(var(--tx) + var(--wig)), var(--ty)) rotate(var(--rot));
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 10px 26px rgba(0,0,0,.4);
+  cursor: pointer;
+  transition: transform .42s cubic-bezier(.2,.8,.25,1.05), filter .3s, box-shadow .3s;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 16px;
+  overflow: hidden;
+}
+/* Dodges snap harder than the settle animation. */
+.letter-card.dodging {
+  transition: transform .26s cubic-bezier(.3,1.4,.5,1);
+}
+.letter-card .flap {
+  position: absolute;
+  left: 0; right: 0; top: 0;
+  height: 0;
+  border-left: 120px solid transparent;
+  border-right: 120px solid transparent;
+  border-top: 74px solid rgba(0,0,0,.14);
+}
+.letter-card .seal {
+  position: absolute;
+  left: 50%; top: 46%;
+  transform: translate(-50%,-50%);
+  width: 38px; height: 38px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--ink);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 800; font-size: 13px;
+}
+.letter-card .label {
+  position: relative;
+  z-index: 2;
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0,0,0,.4);
+}
+.letter-card.locked {
+  filter: brightness(.5) saturate(.6);
+  cursor: default;
+}
+.letter-card.active {
+  filter: brightness(1.05);
+  box-shadow: 0 16px 34px rgba(0,0,0,.5), 0 0 0 2px var(--accent) inset;
+}
+.letter-card.opened {
+  filter: brightness(.4) saturate(.3);
+}
+.letter-card.wiggle { animation: wiggle .34s ease; }
+@keyframes wiggle {
+  0%,100% { --wig: 0px; }
+  25%     { --wig: -14px; }
+  75%     { --wig: 14px; }
+}
+
+/* ---------------- NAG ----------------
+   Full-scene overlay. It MUST sit above the card pile: the cards carry
+   explicit z-index values, so an auto-z-index nag paints underneath them and
+   is invisible at dead centre — which is exactly where it lives. */
+.nag {
+  position: absolute;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0,0,0,.55);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+}
+.nag span {
+  font-size: 34px;
+  font-weight: 900;
+  letter-spacing: .5px;
+  color: #fff;
+  text-align: center;
+  padding: 0 28px;
+  text-shadow: 0 4px 22px rgba(0,0,0,.7);
+  transform: scale(.82);
+}
+.nag.show { animation: nagfade 1.15s ease forwards; }
+.nag.show span { animation: nagpop 1.15s cubic-bezier(.2,.9,.3,1.3) forwards; }
+@keyframes nagfade {
+  0%   { opacity: 0; visibility: visible; }
+  14%  { opacity: 1; visibility: visible; }
+  72%  { opacity: 1; visibility: visible; }
+  100% { opacity: 0; visibility: hidden; }
+}
+@keyframes nagpop {
+  0%   { transform: scale(.82); }
+  20%  { transform: scale(1.06); }
+  72%  { transform: scale(1); }
+  100% { transform: scale(1.02); }
+}
+
+/* ---------------- READER ---------------- */
+.reader { background: rgba(0,0,0,.55); }
+.paper {
+  position: relative;
+  width: 320px;
+  max-width: 90vw;
+  height: 620px;
+  max-height: 86vh;
+  background: #fbf6ea;
+  border-radius: 16px;
+  box-shadow: 0 30px 60px rgba(0,0,0,.6);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform: scale(.82) translateY(18px);
+  opacity: 0;
+  transition: transform .4s cubic-bezier(.2,.8,.2,1.1), opacity .4s;
+}
+.reader.is-active .paper { transform: none; opacity: 1; }
+.paper-head {
+  background: var(--card);
+  color: #fff;
+  font-weight: 800;
+  font-size: 16px;
+  padding: 16px;
+  text-align: center;
+}
+.paper-body {
+  flex: 1;
+  min-height: 0;            /* let a flex child actually shrink and scroll */
+  padding: 26px 24px;
+  color: var(--ink);
+  font-size: 17px;
+  line-height: 1.6;
+  text-align: center;
+  /* Grid, not flex: centring an overflowing flex child pushes its top out of
+     the scroll range (scrollTop can't go negative), so the opening lines of a
+     long letter become unreachable. `safe center` falls back to start-aligned
+     the moment the content is taller than the box. */
+  display: grid;
+  align-content: center;
+  align-content: safe center;
+  justify-items: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  font-family: Georgia, "Times New Roman", serif;
+}
+/* "there's more below" cue, only while the letter actually overflows */
+.paper-body.more { position: relative; }
+.paper::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0;
+  bottom: 78px;
+  height: 42px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .25s;
+  background: linear-gradient(to top, #fbf6ea, rgba(251,246,234,0));
+}
+.paper.more::after { opacity: 1; }
+
+/* Long letters read as prose, not as a centred inscription. */
+.paper-body.long {
+  text-align: left;
+  font-size: 16px;
+  line-height: 1.62;
+  hyphens: auto;
+}
+.seal-btn {
+  margin: 0 20px 20px;
+  padding: 14px;
+  border: none;
+  border-radius: 12px;
+  background: var(--card);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.seal-btn:active { transform: scale(.97); }
+.seal-btn.ghost {
+  margin-top: 26px;
+  background: transparent;
+  border: 2px solid var(--accent);
+  color: var(--accent);
+}
+
+/* ---------------- PARTY ---------------- */
+.party { background: var(--bg); }
+#confetti {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.party-title {
+  position: relative;
+  font-size: 40px;
+  font-weight: 900;
+  color: var(--accent);
+  margin: 0;
+  opacity: 0;
+  transform: scale(.6);
+  transition: opacity .6s ease, transform .6s cubic-bezier(.2,.8,.2,1.4);
+}
+.party-title.show { opacity: 1; transform: none; }
+.party-sub {
+  position: relative;
+  font-size: 14px;
+  color: rgba(255,255,255,.65);
+  margin: 10px 0 0;
+}
+
+/* ---------------- TIMED RELEASE ---------------- */
+/* Distinct from .locked (not her turn yet in the reading order): .sealed
+   means the letter does not exist for her yet at all. */
+.letter-card.sealed {
+  filter: brightness(.3) saturate(.15) blur(.6px);
+  cursor: default;
+}
+.letter-card.sealed .seal { opacity: .35; }
+.letter-card.read-mark .label::after { content: " ✓"; color: var(--accent); }
+.letter-card.fav-mark .flap::after {
+  content: "★";
+  position: absolute;
+  top: 7px; right: 10px;
+  font-size: 15px;
+  color: var(--accent);
+  z-index: 3;
+}
+/* The arriving card: a quick bloom so a new letter announces itself. */
+.letter-card.arriving { animation: arrive 1.1s cubic-bezier(.2,.8,.2,1.3); }
+@keyframes arrive {
+  0%   { filter: brightness(3) saturate(0); }
+  35%  { filter: brightness(1.8) saturate(1.3); }
+  100% { filter: none; }
+}
+
+/* ---------------- END OF TODAY ---------------- */
+.today { background: var(--bg); text-align: center; }
+.today-title {
+  font-size: 34px;
+  font-weight: 900;
+  color: var(--accent);
+  margin: 0;
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity .7s ease, transform .7s cubic-bezier(.2,.8,.2,1);
+}
+.today-title.show { opacity: 1; transform: none; }
+.today-sub {
+  font-size: 15px;
+  color: rgba(255,255,255,.7);
+  margin: 12px 0 0;
+  opacity: 0;
+  transition: opacity .7s ease .35s;
+}
+.today-sub.show { opacity: 1; }
+.countdown {
+  margin-top: 30px;
+  opacity: 0;
+  transition: opacity .7s ease .7s;
+}
+.countdown.show { opacity: 1; }
+.cd-time {
+  display: block;
+  font-size: 40px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  color: #fff;
+  font-variant-numeric: tabular-nums;   /* stops the digits jittering */
+}
+.cd-label {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: rgba(255,255,255,.5);
+}
+.today-actions { display: flex; gap: 12px; justify-content: center; }
+.today-actions .seal-btn { min-width: 0; padding: 12px 18px; font-size: 14px; }
+
+/* ---------------- REACTIONS ---------------- */
+.reactions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 16px;
+}
+.react {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 15px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(0,0,0,.18);
+  background: rgba(0,0,0,.05);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;   /* long-press must not raise the iOS menu */
+  touch-action: manipulation;
+}
+.react .glyph { font-size: 17px; line-height: 1; }
+.react.on { background: var(--card); border-color: var(--card); color: #fff; }
+.react:active { transform: scale(.96); }
+.react.pulse { animation: pulse .42s ease; }
+@keyframes pulse {
+  0%,100% { transform: none; }
+  45%     { transform: scale(1.22); }
+}
+/* Long-press progress, so holding has visible feedback. */
+.react.holding { background: linear-gradient(to right, var(--card) var(--hold,0%), rgba(0,0,0,.05) var(--hold,0%)); }
+.react-hint {
+  margin: 10px 0 0;
+  font-size: 11px;
+  text-align: center;
+  color: rgba(0,0,0,.42);
+  transition: opacity .4s ease;
+}
+.react-hint.gone { opacity: 0; }
+
+/* ---------------- FAVOURITES ---------------- */
+.favs { background: var(--bg); }
+.favs-title { font-size: 26px; color: var(--accent); margin: 0 0 14px; }
+.favs-list { width: 100%; max-width: 420px; overflow-y: auto; max-height: 60vh; }
+.fav-item {
+  background: rgba(255,255,255,.055);
+  border: 1px solid rgba(255,255,255,.1);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+.fav-item b {
+  display: block;
+  font-size: 11px;
+  letter-spacing: .6px;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+.fav-item span {
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255,255,255,.78);
+  display: block;
+  /* a taste, not the whole letter */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.favs-empty { font-size: 13px; color: rgba(255,255,255,.5); }
+
+/* ---------------- UNLOCK OVERLAY ---------------- */
+.unlock-fx {
+  position: fixed;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0,0,0,.72);
+  z-index: 900;
+}
+.unlock-fx.show { display: flex; }
+.unlock-card {
+  text-align: center;
+  animation: unlockIn .9s cubic-bezier(.2,.8,.2,1.3);
+}
+.unlock-seal {
+  font-size: 62px;
+  color: var(--accent);
+  animation: spinSeal 1.5s ease;
+}
+.unlock-text {
+  margin-top: 10px;
+  font-size: 18px;
+  font-weight: 800;
+  color: #fff;
+}
+@keyframes unlockIn {
+  0%   { opacity: 0; transform: scale(.4); }
+  60%  { opacity: 1; transform: scale(1.08); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes spinSeal {
+  0%   { transform: rotate(-200deg) scale(.2); filter: brightness(3); }
+  100% { transform: none; filter: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .letter-card.arriving, .unlock-card, .unlock-seal, .react.pulse {
+    animation: none;
+  }
+}
+
+/* ---------------- ARCHIVE ENTRY POINTS ---------------- */
+.deck-archive {
+  position: relative;
+  z-index: 400;          /* above the card pile, or it cannot be tapped */
+  margin-top: 10px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255,255,255,.22);
+  background: rgba(255,255,255,.06);
+  color: rgba(255,255,255,.8);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.deck-archive:active { transform: scale(.97); }
+
+.list-tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.list-tabs button {
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255,255,255,.2);
+  background: transparent;
+  color: rgba(255,255,255,.65);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.list-tabs button.on {
+  background: var(--card);
+  border-color: var(--card);
+  color: #fff;
+}
+.fav-item { transition: transform .12s ease; }
+.fav-item:active { transform: scale(.985); }
