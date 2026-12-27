@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<!-- A phone shows about the middle circle of this: centre 54, radius 36. -->
+<rect width="108" height="108" fill="#12694b"/>
+<g transform="translate(54 54) scale(.88) translate(-54 -56)">
+<path d="M51 73v4.6a14 5.04 0 0 0 28 0v-4.6z" fill="#dc9b1c"/>
+<ellipse cx="65" cy="73" rx="14" ry="5.04" fill="#ffcf5a"/>
+<path d="M51 67v4.6a14 5.04 0 0 0 28 0v-4.6z" fill="#dc9b1c"/>
+<ellipse cx="65" cy="67" rx="14" ry="5.04" fill="#ffcf5a"/>
+<path d="M51 61v4.6a14 5.04 0 0 0 28 0v-4.6z" fill="#dc9b1c"/>
+<ellipse cx="65" cy="61" rx="14" ry="5.04" fill="#ffcf5a"/>
+<path d="M51 55v4.6a14 5.04 0 0 0 28 0v-4.6z" fill="#dc9b1c"/>
+<ellipse cx="65" cy="55" rx="14" ry="5.04" fill="#ffcf5a"/>
+<circle cx="46" cy="50" r="20.500" fill="#12694b"/>
+<circle cx="46" cy="50" r="18.5" fill="#ffcf5a"/>
+<circle cx="46" cy="50" r="15.54" fill="none" stroke="#dc9b1c" stroke-width="1.665"/>
+<g transform="translate(46 50) scale(0.994375 0.994375)" stroke-width="3" stroke-linecap="round" fill="none">
+<path d="M-7.500 -7v14M-2.500 -7v14M2.500 -7v14M7.500 -7v14" stroke="#12694b"/>
+<path d="M-11.500 4.500L11.500 -4.500" stroke="#12694b"/>
+</g>
+</g>
+</svg>

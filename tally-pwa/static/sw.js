@@ -5,7 +5,7 @@ const BUILD_ID = "dev";
 const OURS = "tally-";
 const CACHE_NAME = OURS + BUILD_ID;
 const PREFIX = "/tally";
-const PRECACHE = [PREFIX + "/manifest.json", PREFIX + "/static/icon-192.png",
+const PRECACHE = [PREFIX + "/manifest.json", PREFIX + "/static/icon-192.png?v=2",
   PREFIX + "/static/fonts/hanken-grotesk-latin-wght-normal.woff2"];
 
 self.addEventListener("install", (e) => {

@@ -218,7 +218,9 @@ Rules:
 - `scope` and `start_url` use the app prefix
 - Icon paths use the prefix (browser-side URLs)
 - Separate `any` and `maskable` icons — never same file for both
-- Maskable content inset to inner 80%
+- Maskable content inset to inner 80%. Android shows only the middle two thirds
+- The drawings are in `icons/`, and `icons/make.js` makes the files from them
+- Changing an icon? Raise its `?v=`, or phones keep the old one
 
 ---
 

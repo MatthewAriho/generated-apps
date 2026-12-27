@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<!-- A phone shows about the middle circle of this: centre 54, radius 36. -->
+<rect width="108" height="108" fill="#12694b"/>
+<circle cx="54" cy="54" r="28" fill="#ffcf5a"/>
+<circle cx="54" cy="54" r="23.52" fill="none" stroke="#dc9b1c" stroke-width="2.52"/>
+<g transform="translate(54 54) scale(1.505 1.505)" stroke-width="3" stroke-linecap="round" fill="none">
+<path d="M-7.500 -7v14M-2.500 -7v14M2.500 -7v14M7.500 -7v14" stroke="#12694b"/>
+<path d="M-11.500 4.500L11.500 -4.500" stroke="#12694b"/>
+</g>
+</svg>

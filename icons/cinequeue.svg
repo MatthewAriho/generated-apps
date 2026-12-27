@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<!-- A phone shows about the middle circle of this: centre 54, radius 36. -->
+<rect width="108" height="108" fill="#121219"/>
+<g transform="translate(54 54) rotate(-12.200) scale(1.12)">
+<rect x="-24" y="-14.600" width="48" height="29.200" rx="2.600" fill="#f24e4e"/>
+<circle cx="-13.800" cy="-10.8" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="-8.100000000000001" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="-5.4" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="-2.6999999999999993" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="0" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="2.6999999999999993" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="5.400000000000002" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="8.100000000000001" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="10.8" r=".95" fill="#121219"/>
+<circle cx="-13.800" cy="-14.600" r="1.800" fill="#121219"/>
+<circle cx="-13.800" cy="14.600" r="1.800" fill="#121219"/>
+<path d="M-20.6 -5.4h3.2" stroke="#9a8f92" stroke-width="1.100" stroke-linecap="round"/>
+<path d="M-20 -1.9h2" stroke="#9a8f92" stroke-width="1.100" stroke-linecap="round"/>
+<path d="M-20.2 1.5h2.7" stroke="#9a8f92" stroke-width="1.100" stroke-linecap="round"/>
+<g transform="translate(5.200 -5.5)">
+<rect x="-8" y="-2.350" width="16" height="4.700" rx=".9" fill="#c43939"/>
+<path d="M-6.600 -1.1h10" stroke="#5c2a30" stroke-width=".42"/>
+<path d="M-6.600 0h10" stroke="#5c2a30" stroke-width=".42"/>
+<path d="M-6.600 1.1h10" stroke="#5c2a30" stroke-width=".42"/>
+<circle cx="5.700" cy="0" r=".95" fill="#4ade80"/>
+</g>
+<g transform="translate(5.200 0)">
+<rect x="-8" y="-2.350" width="16" height="4.700" rx=".9" fill="#c43939"/>
+<path d="M-6.600 -1.1h10" stroke="#5c2a30" stroke-width=".42"/>
+<path d="M-6.600 0h10" stroke="#5c2a30" stroke-width=".42"/>
+<path d="M-6.600 1.1h10" stroke="#5c2a30" stroke-width=".42"/>
+<circle cx="5.700" cy="0" r=".95" fill="#4ade80"/>
+</g>
+<g transform="translate(5.200 5.5)">
+<rect x="-8" y="-2.350" width="16" height="4.700" rx=".9" fill="#c43939"/>
+<path d="M-6.600 -1.1h10" stroke="#5c2a30" stroke-width=".42"/>
+<path d="M-6.600 0h10" stroke="#5c2a30" stroke-width=".42"/>
+<path d="M-6.600 1.1h10" stroke="#5c2a30" stroke-width=".42"/>
+<circle cx="5.700" cy="0" r=".95" fill="#fbbf24"/>
+</g>
+</g>
+</svg>
