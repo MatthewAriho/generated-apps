@@ -42,3 +42,18 @@ def test_deploy_bumps_sw_cache_version():
         "stops the next `git pull` on the NAS."
     )
     assert "frontend/public/sw.js" not in text
+
+
+def test_phones_ask_again_for_what_keeps_its_name():
+    """Hit 2026-12-28: nginx didn't say how long to keep files, so a phone kept the old
+    manifest for days, and the old icon came back with every reinstall."""
+    conf = (ROOT / "nginx" / "nginx.conf").read_text()
+    pages = conf[conf.index("location / {"):]
+    assert 'add_header Cache-Control "no-cache";' in pages
+    assert "immutable" in conf[conf.index("location /assets/"):conf.index("location / {")]
+    sw = SW.read_text()
+    assert 'cache: "no-cache"' in sw and '!url.pathname.startsWith("/bookworm/assets/")' in sw
+    # A new address each time the icon changes gets past copies that phones already have.
+    page = (ROOT / "frontend" / "index.html").read_text()
+    icons = set(re.findall(r"png\?v=(\d+)", (ROOT / "frontend/public/manifest.json").read_text()))
+    assert icons == set(re.findall(r"manifest\.json\?v=(\d+)", page)) and len(icons) == 1

@@ -4,7 +4,7 @@ const STATIC_ASSETS = ["/bookworm/", "/bookworm/index.html"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS.map((u) => new Request(u, { cache: "reload" }))))
   );
   self.skipWaiting();
 });
@@ -42,11 +42,12 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Network-first for HTML pages (ensures fresh index.html with latest asset hashes)
+  // Network-first for everything whose name stays the same when it changes: the page,
+  // the manifest and the icons. "no-cache" goes past what the browser itself kept.
   if (event.request.mode === "navigate" || event.request.destination === "document"
-      || url.pathname === "/bookworm/" || url.pathname === "/bookworm/index.html") {
+      || (url.origin === self.location.origin && !url.pathname.startsWith("/bookworm/assets/") && event.request.method === "GET")) {
     event.respondWith(
-      fetch(event.request).then((response) => {
+      fetch(event.request.url, { cache: "no-cache", redirect: "manual" }).then((response) => {
         if (response.ok) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
