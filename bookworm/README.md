@@ -22,8 +22,14 @@ so a requested book flows from search to shelf without manual file shuffling.
 ## Run / Deploy
 
 ```bash
-./deploy.sh          # app on :3080, Tailscale Funnel at /bookworm
+./deploy.sh          # rebuilds only what changed; app on :3080, Tailscale Funnel at /bookworm
+./deploy.sh --all    # rebuilds everything and restarts every container
 ```
+
+A change to the pages rebuilds `bookworm-web`, and one to `backend/` rebuilds `bookworm-api`; Bookshelf, the
+book lookup and its database keep running. New settings, a new `docker-compose.yml`, another folder, or a last
+deploy that didn't finish make it do everything. What's live is noted in `~/.bookworm/deployed`. Newer versions of
+the Bookshelf images aren't fetched by either: run `sudo docker compose pull`, then `./deploy.sh --all`.
 
 Bookworm runs on **bridge networking**, unlike the other apps — `100.x`/
 `localhost` addresses silently fail inside its containers; use the bridge

@@ -23,13 +23,14 @@ SKIP = shutil.ignore_patterns("node_modules", "dist", "__pycache__", ".env", "*.
 
 FAKES = {
     "sudo": 'exec "$@"',
-    "npm": '[ "$1 $2" = "run build" ] && mkdir -p ../nginx/dist && cp public/sw.js ../nginx/dist/; exit 0',
+    "npm": '[ "$1 $2" = "run build" ] && mkdir -p ../nginx/dist && cp public/sw.js index.html ../nginx/dist/; echo "npm $*" >> "$CALLS"; exit 0',
     "tailscale": 'if [ "$1" = status ]; then echo \'{"Self": {"DNSName": "nas.example."}}\'; fi',
     # Knows of one running copy: the folder named in $RUNNING.
     "docker": '''echo "$*" >> "$CALLS"
 case "$*" in
   *"ps -aq"*) [ -n "$RUNNING" ] && echo abc ;;
   *working_dir*|*Mounts*) echo "$RUNNING" ;;
+  *State.Running*) [ -n "$RUNNING" ] && echo true ;;
 esac
 exit 0''',
 }
@@ -58,7 +59,7 @@ def nas(tmp_path):
             shutil.copytree(REPO / app, to, ignore=SKIP)
             return to
 
-        def deploy(self, where, running="", healthy=None, ok=True, **extra):
+        def deploy(self, where, running="", healthy=None, ok=True, args=(), **extra):
             if healthy:
                 self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
             env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "SUDO"))}
@@ -71,7 +72,7 @@ def nas(tmp_path):
                         if f.is_file() and not f.is_symlink() and f.suffix in (".js", ".ts", ".py", ".html", ".css", ".yml", ".sh")
                         and "dist" not in f.parts}
             before = code()
-            r = subprocess.run(["bash", "deploy.sh"], cwd=where, env=env, stdin=subprocess.DEVNULL,
+            r = subprocess.run(["bash", "deploy.sh", *args], cwd=where, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
             assert (r.returncode == 0) == ok, r.stdout
             # sw.js was rewritten on every deploy, and then git refused to pull.
@@ -151,6 +152,80 @@ def test_bookworm_other_settings_are_set_aside_not_lost(nas):
     (two / ".env").write_text("SECRET_KEY=other\n")
     nas.deploy(two, healthy=BW)
     assert settings(nas) == before and (two / "unused.env").read_text() == "SECRET_KEY=other\n"
+
+
+@pytest.fixture
+def bookworm(nas):
+    """One that's been deployed. Call it to deploy again: what was built and restarted."""
+    app = nas.copy("bookworm", "one")
+    nas.deploy(app, healthy=BW)
+
+    def again(**kw):
+        nas.calls.write_text("")
+        said = nas.deploy(app, running=app, **{"healthy": BW, **kw})
+        did = [c for c in nas.calls.read_text().splitlines() if not c.startswith("inspect")]
+        return said, did
+    again.app = app
+    return again
+
+
+def test_bookworm_with_nothing_new_restarts_nothing(bookworm):
+    (bookworm.app / "README.md").write_text("Something else")
+    (bookworm.app / "tests/test_new.py").write_text("")
+    (bookworm.app / "backend/__pycache__").mkdir()
+    (bookworm.app / "backend/__pycache__/main.pyc").write_text("x")
+    said, did = bookworm()
+    assert did == [] and "Nothing has changed" in said
+
+
+def test_bookworm_rebuilds_only_the_part_that_changed(bookworm):
+    (bookworm.app / "frontend/node_modules").mkdir()
+    page, server = bookworm.app / "frontend/src/main.ts", bookworm.app / "backend/main.py"
+    page.write_text(page.read_text() + "\n// new\n")
+    assert bookworm()[1] == ["npm run build", "compose build bookworm-web", "compose up -d --no-deps bookworm-web"]
+    server.write_text(server.read_text() + "\n# new\n")
+    # nginx keeps the old address of the server until it restarts, and says 502.
+    assert bookworm()[1] == ["compose build bookworm-api", "compose up -d --no-deps bookworm-api", "restart bookworm-web"]
+    page.write_text(page.read_text() + "\n// newer\n")
+    server.write_text(server.read_text() + "\n# newer\n")
+    assert bookworm()[1] == ["npm run build", "compose build bookworm-api bookworm-web", "compose up -d --no-deps bookworm-api",
+                             "compose up -d --no-deps bookworm-web", "restart bookworm-web"]
+    assert bookworm()[1] == []
+    lock = bookworm.app / "frontend/package.json"
+    lock.write_text("{}")  # the copies here come without .json files
+    assert bookworm()[1][:2] == ["npm install", "npm run build"]
+
+
+FULL = "compose down --remove-orphans"
+
+
+def test_bookworm_does_it_all_when_it_has_to(bookworm, nas):
+    assert FULL in bookworm(args=["--all"])[1] and bookworm()[1] == []
+    kept = nas.home / ".bookworm/settings.env"
+    kept.write_text(kept.read_text() + "PROWLARR_API_KEY=new\n")
+    assert FULL in bookworm()[1] and bookworm()[1] == []
+    file = bookworm.app / "docker-compose.yml"
+    file.write_text(file.read_text() + "\n# new\n")
+    assert FULL in bookworm()[1] and bookworm()[1] == []
+    nas.calls.write_text("")
+    nas.deploy(bookworm.app, running="", healthy=BW)  # stopped by hand, or after a restart of the NAS
+    assert FULL in nas.calls.read_text()
+    assert "Use ./deploy.sh" in nas.deploy(bookworm.app, ok=False, args=["--al"])
+
+
+def test_bookworm_does_it_all_after_one_that_broke(bookworm, nas):
+    nas.fake("sleep", "exit 0")
+    server = bookworm.app / "backend/main.py"
+    server.write_text(server.read_text() + "\n# broken\n")
+    # It answers when asked if it's up, and not after the restart.
+    nas.fake("curl", f"""grep -q "up -d" "$CALLS" || echo '{json.dumps(BW, separators=(',', ':'))}'""")
+    assert "restart bookworm-web" in bookworm(healthy=None, ok=False)[1]
+    assert FULL in bookworm()[1]
+    # Pages that don't build leave the ones that are up alone.
+    page = bookworm.app / "frontend/src/main.ts"
+    page.write_text(page.read_text() + "\nbroken(\n")
+    nas.fake("npm", 'case "$*" in "run build") exit 1;; esac')
+    assert not any("compose" in c for c in bookworm(ok=False)[1])
 
 
 # ── Tally ────────────────────────────────────────────────────────────────────

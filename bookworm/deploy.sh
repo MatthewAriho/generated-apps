@@ -1,5 +1,14 @@
 #!/bin/bash
+# ./deploy.sh         rebuilds and restarts only what changed since the last deploy
+# ./deploy.sh --all   rebuilds everything and restarts every container
 set -e
+
+ALL=""
+case "${1:-}" in
+  "") ;;
+  --all) ALL=1 ;;
+  *) echo "Use ./deploy.sh, or ./deploy.sh --all to rebuild everything."; exit 1 ;;
+esac
 
 # With sudo in front, everything this makes belongs to root, and the next
 # git pull or pip stops with "Permission denied".
@@ -105,20 +114,106 @@ move_out() {
   set_setting "$VAR" "$NOW"
 }
 
+# ── What changed since the last deploy that worked ──────────────────────────
+# A line for each part, kept next to the settings. Only files that end up in the
+# part count, so a README or a test never restarts anything.
+STAMP="$KEEP/deployed"
+print_of() {
+  (cd "$APP_DIR" && find "$@" \( -name node_modules -o -name dist -o -name __pycache__ \) -prune -o -type f -print | LC_ALL=C sort |
+    while IFS= read -r F; do sha256sum "$F"; done | sha256sum | cut -d' ' -f1)
+}
+pages_now()    { print_of frontend nginx; }
+packages_now() { print_of frontend/package.json frontend/package-lock.json; }
+api_now()      { print_of backend; }
+# deploy.sh is left out: `--all` is there for the rare change to it that matters.
+stack_now()    { { echo "$APP_DIR"; cat "$APP_DIR/docker-compose.yml" "$SETTINGS"; } | sha256sum | cut -d' ' -f1; }
+was() { sed -n "s/^$1=//p" "$STAMP" 2>/dev/null || true; }
+healthy() { curl -sf --max-time 5 "http://127.0.0.1:$PORT/api/health" 2>/dev/null | grep -Eq '"app": ?"bookworm"'; }
+running() {
+  local C
+  for C in bookworm-api bookworm-web bookshelf rreading-glasses rreading-glasses-db; do
+    [ "$(sudo docker inspect -f '{{.State.Running}}' "$C" 2>/dev/null)" = true ] || return 1
+  done
+}
+
+PAGES="$(pages_now)"; API="$(api_now)"
+WHY=""
+if [ -n "$ALL" ]; then WHY="you asked for it"
+elif [ ! -s "$STAMP" ]; then WHY="there’s no record of a deploy that worked"
+elif [ "$(was stack)" != "$(stack_now)" ]; then WHY="the settings, docker-compose.yml or folder changed"
+elif ! [ "$FROM" -ef "$APP_DIR" ] || ! running; then WHY="not everything is running from this folder"
+elif ! healthy; then WHY="Bookworm isn’t answering"
+fi
+if [ -n "$WHY" ]; then
+  echo "Full deploy: $WHY."
+  DO_PAGES=1; DO_API=1
+else
+  DO_PAGES=""; DO_API=""
+  if [ "$(was pages)" != "$PAGES" ] || [ ! -e nginx/dist/index.html ]; then DO_PAGES=1; fi
+  if [ "$(was api)" != "$API" ]; then DO_API=1; fi
+  if [ -z "$DO_PAGES$DO_API" ]; then
+    echo "Nothing has changed since the last deploy, so nothing was restarted."
+    echo "To rebuild everything anyway: ./deploy.sh --all"
+    exit 0
+  fi
+  echo "Changed:${DO_PAGES:+ pages}${DO_API:+ server}. Bookshelf and the book lookup stay up."
+fi
+
+build_pages() {
+  cd "$APP_DIR/frontend"
+  if command -v npm &>/dev/null; then
+    if [ -n "$ALL" ] || [ ! -d node_modules ] || [ "$(was packages)" != "$(packages_now)" ]; then npm install; fi
+    npm run build
+    # Bump the service-worker cache version every deploy: a changed sw.js is what
+    # tells an installed copy to update. Done to the built file, not the one in
+    # git, where it left a change that stopped the next git pull.
+    sed -i "s/^const CACHE_NAME = \".*\";/const CACHE_NAME = \"bookworm-$(date +%s)\";/" "$APP_DIR/nginx/dist/sw.js"
+    echo "   Frontend built to nginx/dist/"
+  else
+    echo "   npm not found, using existing dist/"
+  fi
+  cd "$APP_DIR"
+}
+
+# Waits for an answer, then notes what's live. Until then there's no note, so a
+# deploy that broke halfway is followed by a full one.
+finish() {
+  echo ""
+  echo "Waiting for server to start..."
+  for i in $(seq 1 30); do
+    if healthy; then
+      { echo "stack=$(stack_now)"; echo "pages=$PAGES"; echo "packages=$(packages_now)"; echo "api=$API"; } > "$STAMP"
+      echo ""
+      echo "=== DEPLOYED ==="
+      echo "Local:    http://localhost:$PORT/bookworm/"
+      echo "Tailnet:  https://supersecretnas.tailc3a431.ts.net/bookworm/"
+      exit 0
+    fi
+    printf "."
+    sleep 2
+  done
+  echo ""
+  echo "Server didn't respond in 60s. Check logs:"
+  echo "  sudo docker compose -f $APP_DIR/docker-compose.yml logs"
+  exit 1
+}
+
+if [ -z "$WHY" ]; then
+  # Everything is built while the old copy still answers.
+  if [ -n "$DO_PAGES" ]; then echo "Building the pages..."; build_pages; fi
+  sudo docker compose build ${DO_API:+bookworm-api} ${DO_PAGES:+bookworm-web}
+  rm -f "$STAMP"
+  if [ -n "$DO_API" ]; then sudo docker compose up -d --no-deps bookworm-api; fi
+  if [ -n "$DO_PAGES" ]; then sudo docker compose up -d --no-deps bookworm-web; fi
+  # nginx looks up where the server is once, when it starts, and a new container
+  # can be somewhere else: every page would say 502.
+  if [ -n "$DO_API" ]; then sudo docker restart bookworm-web >/dev/null; fi
+  finish
+fi
 
 echo "[1/4] Building frontend..."
-cd "$APP_DIR/frontend"
-if command -v npm &>/dev/null; then
-  npm install
-  npm run build
-  # Bump the service-worker cache version every deploy: a changed sw.js is what
-  # tells an installed copy to update. Done to the built file, not the one in
-  # git, where it left a change that stopped the next git pull.
-  sed -i "s/^const CACHE_NAME = \".*\";/const CACHE_NAME = \"bookworm-$(date +%s)\";/" "$APP_DIR/nginx/dist/sw.js"
-  echo "   Frontend built to nginx/dist/"
-else
-  echo "   npm not found, using existing dist/"
-fi
+rm -f "$STAMP"
+build_pages
 
 echo "[2/4] Stopping existing containers..."
 cd "$APP_DIR"
@@ -156,20 +251,4 @@ echo "[4/4] Setting up tailscale funnel..."
 sudo tailscale funnel --bg --set-path /bookworm http://127.0.0.1:$PORT 2>/dev/null || \
   echo "   (tailscale funnel may already be configured)"
 
-echo ""
-echo "Waiting for server to start..."
-for i in $(seq 1 30); do
-  if curl -sf http://127.0.0.1:$PORT/api/health 2>/dev/null | grep -Eq '"app": ?"bookworm"'; then
-    echo ""
-    echo "=== DEPLOYED ==="
-    echo "Local:    http://localhost:$PORT/bookworm/"
-    echo "Tailnet:  https://supersecretnas.tailc3a431.ts.net/bookworm/"
-    exit 0
-  fi
-  printf "."
-  sleep 2
-done
-echo ""
-echo "Server didn't respond in 60s. Check logs:"
-echo "  sudo docker compose -f $APP_DIR/docker-compose.yml logs"
-exit 1
+finish
