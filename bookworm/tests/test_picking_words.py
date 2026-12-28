@@ -64,3 +64,11 @@ def test_saved_passages_are_found_again(tmp_path):
                 [book, "The harbour", 0, 40],            # newer: where it was
                 [book, "The harbour", 5],                # better the wrong one than none
                 [book, "elsewhere"]) == [[4, 15], [18, 44], [46, 57], [46, 57], [0, 11], None]
+
+
+def test_words_stay_clear_of_the_camera():
+    """Full screen sometimes included the part around the camera, and the text went under it."""
+    css = (FRONT / "src/styles/reader.css").read_text(encoding="utf-8")
+    assert re.search(r"\.reader-epub-shell \{ position: absolute; inset: env\(safe-area-inset-top\)", css)
+    assert 'container.style.cssText' not in READER  # it put the page back over the whole screen
+    assert "watchPageSize(wrapper);" in READER

@@ -15,7 +15,9 @@ footer.reader-bar { bottom: 0; display: flex; align-items: center; gap: 4px; pad
 
 /* NOTE: the shell is .reader-epub-shell, not .epub-container: epub.js names its
    own scroll container that, and rules here would leak into its layout. */
-.reader-epub-shell { position: absolute; inset: 0; overflow: hidden; background: var(--viewer); }
+/* Clear of the camera and the rounded corners, whether the phone keeps that part
+   of the screen for itself or hands it over. The page's own colour goes behind. */
+.reader-epub-shell { position: absolute; inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); overflow: hidden; background: var(--viewer); }
 .epub-container iframe { border: 0; }
 .pdf-container { position: absolute; inset: calc(61px + env(safe-area-inset-top)) 0 calc(69px + env(safe-area-inset-bottom)); overflow: auto; background: var(--surface); }
 .pdf-container canvas { display: block; margin: 0 auto; }

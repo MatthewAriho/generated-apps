@@ -131,6 +131,13 @@ export function renderEpubReader(): string {
 // measured it, corrupting the manager's height/position map and causing the
 // blank-pages-then-jump behaviour.)
 
+/** How much of the page the bar at the top lies over. The page itself starts
+ *  below the phone's camera, where the bar goes on. */
+function barOver(): number {
+  const bar = document.getElementById("reader-toolbar"), page = document.getElementById("epub-viewer");
+  return bar && page ? Math.max(0, bar.offsetHeight - page.offsetTop) : 0;
+}
+
 function themeRules() {
   const { theme, margins } = state.prefs;
   const t = PAPER[theme];
@@ -143,7 +150,7 @@ function themeRules() {
       "color": `${t.fg} !important`,
       "line-height": `${state.prefs.lineHeight} !important`,
       // The bar at the top lies over the page, and covered the chapter's name.
-      "padding-top": `${margins.top + (document.getElementById("reader-toolbar")?.offsetHeight ?? 0)}px !important`,
+      "padding-top": `${margins.top + barOver()}px !important`,
       "padding-bottom": `${margins.bottom}px !important`,
       "padding-left": `${margins.left}px !important`,
       "padding-right": `${margins.right}px !important`,
@@ -638,7 +645,7 @@ function openPicker(lines: DOMRect[] = []) {
   if (!el) return;
   const page = document.getElementById("reader-page")!.getBoundingClientRect();
   const bars = state.uiVisible, h = 56;
-  const top = page.top + (bars ? document.getElementById("reader-toolbar")!.offsetHeight : 0) + 8;
+  const top = page.top + (bars ? document.getElementById("reader-toolbar")!.offsetHeight : document.getElementById("epub-viewer")!.offsetTop) + 8;
   const bottom = page.bottom - (bars ? document.getElementById("reader-controls")!.offsetHeight : 0) - 8;
   const seen = lines.filter((r) => r.bottom > top && r.top < bottom && r.right > page.left && r.left < page.right);
   let y: number | null = null;
@@ -1102,7 +1109,6 @@ function buildSpineWeights(): { counts: number[]; cum: number[]; total: number }
 
 async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
   const container = document.getElementById("epub-viewer")!;
-  container.style.cssText = "position:absolute;inset:0;overflow:hidden;";
 
   const t = PAPER[state.prefs.theme];
   container.style.background = t.bg;
@@ -1185,6 +1191,7 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
 
   state.pageMode.chapterIndex = startChapter;
   await loadChapter(startChapter, log, startPage);
+  watchPageSize(wrapper);
 
   // Touch handling for custom pages — simple, no hacks needed.
   // NOTE: a mobile tap fires touchend AND a synthetic click ~300ms later; if
@@ -1416,6 +1423,48 @@ function recalcCustomPages() {
   });
 }
 
+/** Lays the pages out again when the space for them changes, and stays with the
+ *  words in the middle: the first ones may now fit on the page before. They kept the height they were opened with: a gap
+ *  at the bottom when the screen grew, half a line cut off when it shrank. */
+function watchPageSize(wrapper: HTMLElement) {
+  let w = wrapper.clientWidth, h = wrapper.clientHeight;
+  const watch = new ResizeObserver(() => {
+    if (!wrapper.isConnected) return watch.disconnect();
+    if (!wrapper.clientHeight || (w === wrapper.clientWidth && h === wrapper.clientHeight)) return;
+    w = wrapper.clientWidth; h = wrapper.clientHeight;
+    const inner = pagesInnerEl();
+    if (!inner || !state.pageMode.totalPageCount) return;
+    const pageOf = (r: DOMRect) => Math.floor((r.left - inner.getBoundingClientRect().left + 1) / Math.max(1, state.pageMode.columnWidth));
+    const words = readWords(inner), page = state.pageMode.currentPage;
+    const boxAt = (at: number) => rangeOf(words, at, at + 1).getClientRects()[0];
+    // Still laid out as it was, so this is a letter halfway down the page being read,
+    // or the last one on a page that ends before that.
+    const half = inner.getBoundingClientRect().top + inner.offsetHeight / 2;
+    let keep: number | null = null, found = false;
+    for (let i = 0; i < words.nodes.length && !found; i++) {
+      const node = words.nodes[i], from = words.starts[i];
+      if (!node.data.trim() || !Array.from(rangeOf(words, from, from + node.data.length).getClientRects()).some((r) => r.width && pageOf(r) === page)) continue;
+      for (let at = from; at < from + node.data.length; at++) {
+        const r = boxAt(at);
+        if (!r?.width || pageOf(r) !== page) continue;
+        keep = at;
+        if (r.bottom >= half) { found = true; break; }
+      }
+    }
+    hideAnnotationPicker();
+    recalcCustomPages();
+    requestAnimationFrame(() => {
+      const r = keep === null ? undefined : boxAt(keep);
+      if (!r) return;
+      inner.style.transition = "none"; // nobody turned a page
+      setCustomPage(pageOf(r));
+      void inner.offsetWidth;
+      inner.style.transition = "transform 0.25s ease";
+    });
+  });
+  watch.observe(wrapper);
+}
+
 function setCustomPage(page: number) {
   const pm = state.pageMode;
   pm.currentPage = Math.max(0, Math.min(page, pm.totalPageCount - 1));
@@ -1537,7 +1586,7 @@ function showChapter(i: number, atEnd = false): Promise<void> {
 async function showPassage(cfi: string) {
   await state.rendition?.display(cfi);
   const box = document.querySelector("#epub-viewer .epub-container");
-  if (box) box.scrollTop -= (document.getElementById("reader-toolbar")?.offsetHeight ?? 0) + 24;
+  if (box) box.scrollTop -= barOver() + 24;
 }
 
 /** The highlight under a tap. epub.js reports a finger touching one, which is also
@@ -1555,7 +1604,6 @@ function highlightAt(e: MouseEvent): string | null {
 
 async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
   const container = document.getElementById("epub-viewer")!;
-  container.style.cssText = "position:absolute;inset:0;overflow:hidden;";
 
   try {
     state.rendition = state.book.renderTo(container, {
