@@ -385,7 +385,7 @@ SCREENS.settings = {
       ${group("", ['<button class="row do" data-act="import">Bring in runs from a file</button>'], "<p>Strava’s activities.csv, Samsung Health’s exercise file, or a table with date, distance in km and time.</p>")}
       ${group("Backups", [`<div class="row"><span class="name">Copy on the NAS<span class="sub">Made each day, and thinned out as they age</span></span><span class="val">${esc(conf.backup || "Not yet")}</span></div>`,
         `<a class="row do" href="${API}/backup" download>Download everything</a>`, '<button class="row do" data-act="restore">Bring back a download</button>'],
-        "<p>If the NAS fails, its copies go with it. Keep a download on your computer or in Drive now and then. It opens in Excel too. Your weight is only in it if this device has typed your code.</p>")}
+        "<p>If the NAS fails, its copies go with it. Keep a download on your computer or in Drive now and then. It opens in Excel too.</p>")}
       ${group("App", [themeRow(), ...appRows()])}` : ""}</main>`);
   },
   async load() { try { conf = await api("settings"); if (shown() === "settings") this.draw(); } catch (e) { if (!conf) setBody("settings", failed(e, "again")); } },

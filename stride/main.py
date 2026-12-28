@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import backup, body as body_page, csv_import, gym, gymread, gymsheet, gymstats, lifts, lock, muscles, parts, plan, runs, sessions, strava, track, withings
+from core import backup, body as body_page, csv_import, gym, gymread, gymsheet, gymstats, lifts, muscles, parts, plan, runs, sessions, strava, track, withings
 from core import today as today_page
 from core.store import Store
 
@@ -816,8 +816,8 @@ def start_backups():
 
 
 @_app.get("/api/backup")
-def download_everything(request: Request):
-    return Response(backup.pack(store(), _unlocked(request)), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="stride-{date.today()}.zip"', "Cache-Control": "no-store"})
+def download_everything():
+    return Response(backup.pack(store()), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="stride-{date.today()}.zip"', "Cache-Control": "no-store"})
 
 
 @_app.post("/api/restore")
@@ -830,7 +830,7 @@ async def bring_back(request: Request, sure: bool = False):
         got = await run_in_threadpool(backup.unpack, data)
         if not sure:
             return {**backup.about(got), "here": {"workouts": len(store().workouts()), "runs": len(store().runs())}}
-        await run_in_threadpool(backup.restore, store(), got, _unlocked(request))
+        await run_in_threadpool(backup.restore, store(), got)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except (sqlite3.Error, TypeError, KeyError, OverflowError):
@@ -847,59 +847,15 @@ async def restart_gym(request: Request):
     return {"ok": True}
 
 
-# ── health, behind a code ──
-def _unlocked(request) -> bool:
-    return lock.is_open(store(), request.cookies.get(lock.COOKIE, ""))
-
-
-def _must_unlock(request):
-    if not _unlocked(request):
-        raise HTTPException(401, "Type your code first.")
-
-
-def _remember(request, key):
-    """The key stays on this device, out of reach of the page's own scripts."""
-    out = Response('{"ok": true}', media_type="application/json")
-    https = (request.headers.get("origin") or "").startswith("https:")
-    out.set_cookie(lock.COOKIE, key, max_age=400 * 86400, path="/stride", httponly=True, samesite="strict", secure=https)
-    return out
-
-
+# ── weight ──
 @_app.get("/api/body")
-def see_body(request: Request, every: bool = False):
-    if not _unlocked(request):
-        return {"lock": "locked" if lock.exists(store()) else "none"}
+def see_body(every: bool = False):
     s = store()
     return {**body_page.view(s.weights(), _unit(), every=every), "withings": withings.connected(s), "synced": s.get("withings_synced"), "problem": s.get("withings_problem", "")}
 
 
-@_app.post("/api/body/code")
-async def choose_code(request: Request):
-    code = str((await _body(request)).get("code") or "").strip()
-    try:
-        return _remember(request, await run_in_threadpool(lock.choose, store(), code, request.cookies.get(lock.COOKIE, "")))
-    except lock.Wrong as e:
-        raise HTTPException(400, str(e))
-
-
-@_app.post("/api/body/unlock")
-async def unlock_body(request: Request):
-    code = str((await _body(request)).get("code") or "").strip()
-    try:
-        return _remember(request, await run_in_threadpool(lock.unlock, store(), code))
-    except lock.Wrong as e:
-        raise HTTPException(400, str(e))
-
-
-@_app.post("/api/body/lock")
-def lock_body(request: Request):
-    lock.forget(store(), request.cookies.get(lock.COOKIE, ""))
-    return {"ok": True}
-
-
 @_app.post("/api/body/weight")
 async def type_weight(request: Request):
-    _must_unlock(request)
     said = await _body(request)
     try:
         store().save_weight(body_page.typed(said, said["unit"] if said.get("unit") in ("lb", "kg") else _unit()))
@@ -909,8 +865,7 @@ async def type_weight(request: Request):
 
 
 @_app.delete("/api/body/weight/{wid}")
-def delete_weight(wid: str, request: Request):
-    _must_unlock(request)
+def delete_weight(wid: str):
     if not store().delete_typed_weight(wid):
         raise HTTPException(404, "That one isn’t here any more.")
     return {"ok": True}
@@ -918,7 +873,6 @@ def delete_weight(wid: str, request: Request):
 
 @_app.post("/api/body/withings")
 async def withings_connect(request: Request):
-    _must_unlock(request)
     said = await _body(request)
     cid, secret, page = (str(said.get(k) or "").strip() for k in ("client_id", "client_secret", "page"))
     if not all(re.match(r"^[0-9a-zA-Z]{20,200}$", x) for x in (cid, secret)):
@@ -949,8 +903,7 @@ def withings_callback(code: str = "", state: str = "", error: str = ""):
 
 
 @_app.post("/api/body/sync")
-def withings_sync(request: Request, auto: bool = False):
-    _must_unlock(request)
+def withings_sync(auto: bool = False):
     s = store()
     last = s.get("withings_synced")
     if not withings.connected(s):
@@ -966,9 +919,8 @@ def withings_sync(request: Request, auto: bool = False):
 
 
 @_app.delete("/api/body/withings")
-def withings_disconnect(request: Request):
+def withings_disconnect():
     """Forgets the connection. Readings already here stay."""
-    _must_unlock(request)
     for key in ("withings", "withings_waiting", "withings_synced", "withings_problem"):
         store().put(key, None)
     return {"ok": True}

@@ -11,12 +11,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main  # noqa: E402
-import set_code  # noqa: E402
-from core import body, lock, withings  # noqa: E402
+from core import body, withings  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-CODE = "blue-82"
 TODAY = date.today().isoformat()
 
 
@@ -28,83 +26,11 @@ def web(tmp_path, monkeypatch):
 
 @pytest.fixture
 def mine(web):
-    assert web.post("/stride/api/body/code", json={"code": CODE}).status_code == 200
     return web
-
-
-def stranger():
-    return TestClient(main.app, base_url="http://nas")
 
 
 def put(web, weight, day=TODAY, **more):
     return web.post("/stride/api/body/weight", json={"weight": weight, "date": day, **more})
-
-
-# ── the lock ──
-def test_nothing_about_weight_leaves_without_the_code(mine):
-    assert put(mine, "181.4", fat="20").status_code == 200
-    out = stranger()
-    assert out.get("/stride/api/body").json() == {"lock": "locked"}
-    for method, path in [("post", "body/weight"), ("post", "body/withings"), ("post", "body/sync"), ("delete", "body/withings"), ("delete", f"body/weight/typed-{TODAY}")]:
-        assert getattr(out, method)(f"/stride/api/{path}").status_code == 401, path
-    assert out.post("/stride/api/body/code", json={"code": "another-1"}).status_code == 400
-    z = zipfile.ZipFile(io.BytesIO(out.get("/stride/api/backup").content))
-    everything = "".join(z.read(n).decode() for n in z.namelist())
-    assert "weights" not in everything and "health" not in everything and "weight.csv" not in z.namelist()
-    assert "82.2" not in everything
-    assert "weight.csv" in zipfile.ZipFile(io.BytesIO(mine.get("/stride/api/backup").content)).namelist()
-    for path in ("settings", "today", "progress"):
-        assert "withings" not in out.get(f"/stride/api/{path}").text and "82.2" not in out.get(f"/stride/api/{path}").text
-
-
-def test_every_body_address_is_behind_the_code():
-    free = {"/api/body/code", "/api/body/unlock", "/api/body/lock"}
-    for r in main._app.routes:
-        if r.path.startswith("/api/body") and r.path not in free:
-            import inspect
-            assert "_must_unlock(request)" in inspect.getsource(r.endpoint) or "if not _unlocked(request)" in inspect.getsource(r.endpoint), r.path
-
-
-def test_the_key_is_kept_from_scripts(web):
-    c = web.post("/stride/api/body/code", json={"code": CODE}, headers={"origin": "https://nas"}).headers["set-cookie"].lower()
-    assert "httponly" in c and "samesite=strict" in c and "secure" in c and "path=/stride" in c
-    assert main.store().get("health_devices")[0] not in c and CODE not in json.dumps(main.store().get("health_code"))
-    assert web.get("/stride/api/body").headers["cache-control"] == "no-store"
-
-
-def test_guessing_is_slow_and_open_phones_stay_open(mine, monkeypatch):
-    out, now = stranger(), time.time()
-    say = lambda c: out.post("/stride/api/body/unlock", json={"code": c})  # noqa: E731
-    assert [say(f"wrong-{i}").json()["detail"] for i in range(4)] == ["That isn’t the code."] * 4
-    assert "Wait 15 min" in say("wrong-5").json()["detail"]
-    assert "Too many tries" in say(CODE).json()["detail"]
-    assert "top" in mine.get("/stride/api/body").json()
-    monkeypatch.setattr(lock.time, "time", lambda: now + 16 * 60)
-    assert "Wait 15 min" in say("wrong-6").json()["detail"]
-    monkeypatch.setattr(lock.time, "time", lambda: now + 40 * 60)
-    assert say(CODE).status_code == 200 and "top" in out.get("/stride/api/body").json()
-
-
-@pytest.mark.parametrize("bad", ["", "12345", "111111", "123456", "654321", "stride", "ababab"])
-def test_easy_codes_are_refused(web, bad):
-    assert web.post("/stride/api/body/code", json={"code": bad}).status_code == 400 and not lock.exists(main.store())
-
-
-def test_changing_or_locking(mine):
-    other = stranger()
-    other.post("/stride/api/body/unlock", json={"code": CODE})
-    assert mine.post("/stride/api/body/code", json={"code": "green-91"}).status_code == 200
-    assert "top" in mine.get("/stride/api/body").json() and other.get("/stride/api/body").json() == {"lock": "locked"}
-    mine.post("/stride/api/body/lock")
-    assert mine.get("/stride/api/body").json() == {"lock": "locked"}
-
-
-def test_a_forgotten_code_on_the_nas(mine):
-    put(mine, "180")
-    lock.replace(main.store(), "green-91")
-    assert set_code.lock is lock and mine.get("/stride/api/body").json() == {"lock": "locked"}
-    mine.post("/stride/api/body/unlock", json={"code": "green-91"})
-    assert mine.get("/stride/api/body").json()["top"]["weight"] == "180.0 lb"
 
 
 # ── typing it ──
@@ -153,14 +79,17 @@ def test_a_long_history_starts_short():
 
 def test_bringing_back_a_download(mine):
     put(mine, "180")
+    main.store().put("withings", {"refresh": "do-not-leak"})
     data = mine.get("/stride/api/backup").content
+    z = zipfile.ZipFile(io.BytesIO(data))
+    assert "do-not-leak" not in "".join(z.read(n).decode() for n in z.namelist()) and f"{TODAY},,81.65,,typed" in z.read("weight.csv").decode()
     put(mine, "190")
-    assert stranger().post("/stride/api/restore?sure=true", content=data).status_code == 200
-    assert mine.get("/stride/api/body").json()["top"]["weight"] == "190.0 lb"  # locked: left alone, and still unlocked here
     assert mine.post("/stride/api/restore?sure=true", content=data).status_code == 200
-    assert mine.get("/stride/api/body").json()["top"]["weight"] == "180.0 lb"
-    public = stranger().get("/stride/api/backup").content
-    mine.post("/stride/api/restore?sure=true", content=public)
+    assert mine.get("/stride/api/body").json()["top"]["weight"] == "180.0 lb" and withings.connected(main.store())
+    old = io.BytesIO()
+    with zipfile.ZipFile(old, "w") as o:
+        o.writestr("stride.json", json.dumps({k: v for k, v in json.loads(z.read("stride.json")).items() if k != "weights"}))
+    assert mine.post("/stride/api/restore?sure=true", content=old.getvalue()).status_code == 200
     assert mine.get("/stride/api/body").json()["top"]["weight"] == "180.0 lb"  # it had none, so none are lost
 
 

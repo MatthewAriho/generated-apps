@@ -3,7 +3,7 @@
 Your running plan, intervals that tell you when to switch, your runs and your gym workouts.
 Port 8320, `/stride`.
 
-    source ~/venv/bin/activate   # the one your other apps use
+    source ~/appgen/venv/bin/activate   # unless your prompt already says (venv)
     cd stride && ./deploy.sh     # not with sudo
 
 Your runs, workouts, sessions, weight and connections are in `~/.stride`.
@@ -14,9 +14,7 @@ address, “Connect without the domain” goes through `localhost`, which it alw
 
 **Weight** (Progress, Body) is typed in, or comes from Withings (`core/withings.py`, weight and body
 fat only; it needs a free app from developer.withings.com). Where a day has both, the scale's counts.
-Because the address is public, it's only given to devices where your code was typed (`core/lock.py`), and
-"Download everything" leaves it out elsewhere. After five wrong codes there's one try each 15 minutes.
-Forgot the code: `python3 set_code.py` on the NAS.
+Like everything else here, anyone with the address can see it.
 
 **Today** (`core/today.py`) puts the running plan, the gym plan and what was recorded together
 by date. Where both plans have gym days, the gym plan's own weekdays are used. "How much
