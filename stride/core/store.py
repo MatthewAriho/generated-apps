@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import lifts, muscles, sessions
@@ -20,6 +21,8 @@ CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL,
   imported INTEGER NOT NULL DEFAULT 0, exercises TEXT NOT NULL, source TEXT);
 CREATE TABLE IF NOT EXISTS weights (id TEXT PRIMARY KEY, source TEXT NOT NULL, at TEXT NOT NULL, kg REAL NOT NULL, fat REAL);
 CREATE TABLE IF NOT EXISTS nights (day TEXT PRIMARY KEY, start TEXT NOT NULL, "end" TEXT NOT NULL, asleep REAL NOT NULL, pulse REAL);
+CREATE TABLE IF NOT EXISTS naps (id TEXT PRIMARY KEY, start INTEGER NOT NULL, "end" INTEGER NOT NULL, asleep REAL NOT NULL, bed TEXT NOT NULL, up TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS beats (minute INTEGER PRIMARY KEY, bpm REAL NOT NULL, kept TEXT NOT NULL);
 """
 NOW = "strftime('%Y-%m-%dT%H:%M:%f', 'now')"
 WEIGHT_FIELDS = ("id", "source", "at", "kg", "fat")
@@ -156,13 +159,32 @@ class Store:
         with self._db() as db:
             return [dict(r) for r in db.execute("SELECT * FROM nights ORDER BY day")]
 
-    def save_nights(self, nights) -> int:
-        """Sent again, a night is corrected; without heart rates, the one worked out before stays."""
+    def save_sleep(self, naps, beats, gone, work_out) -> int:
+        """Keep what a phone sent, and work out every night it touches again. Returns how many nights are new."""
+        today = datetime.now().date()
         with self._db() as db:
-            before = db.execute("SELECT COUNT(*) FROM nights").fetchone()[0]
-            db.executemany('INSERT INTO nights (day, start, "end", asleep, pulse) VALUES (?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET start = excluded.start, '
-                           '"end" = excluded."end", asleep = excluded.asleep, pulse = COALESCE(excluded.pulse, pulse)', [[n[f] for f in NIGHT_FIELDS] for n in nights])
-            return db.execute("SELECT COUNT(*) FROM nights").fetchone()[0] - before
+            db.execute("BEGIN IMMEDIATE")
+            ids = [n["id"] for n in naps] + list(gone)
+            old = [r for i in ids for r in db.execute("SELECT * FROM naps WHERE id = ?", (i,))]
+            db.executemany("DELETE FROM naps WHERE id = ?", [(i,) for i in gone])
+            db.executemany('INSERT OR REPLACE INTO naps (id, start, "end", asleep, bed, up) VALUES (:id, :start, :end, :asleep, :bed, :up)', naps)
+            db.executemany("INSERT OR REPLACE INTO beats VALUES (?, ?, ?)", [(m, bpm, today.isoformat()) for m, bpm in beats])
+            # A heart rate is only for working out its night. A week is long enough for the rest of it to come.
+            db.execute("DELETE FROM beats WHERE kept < ?", ((today - timedelta(days=7)).isoformat(),))
+            times = [t for n in [*naps, *old] for t in (n["start"], n["end"])] + [m * 60 for m, _ in beats]
+            if not times:
+                return 0
+            low, high, near = min(times), max(times), 2 * 86400
+            found = work_out([dict(r) for r in db.execute('SELECT * FROM naps WHERE "end" >= ? AND start <= ?', (low - near, high + near))],
+                             [tuple(r) for r in db.execute("SELECT minute, bpm FROM beats WHERE minute BETWEEN ? AND ? ORDER BY minute", ((low - near) // 60, (high + near) // 60))])
+            had = {r[0] for r in db.execute("SELECT day FROM nights")}
+            days = {n["up"][:10] for n in [*naps, *old]}
+            db.executemany("DELETE FROM nights WHERE day = ?", [(d,) for d in days - {n["day"] for n in found}])
+            found = [n for n in found if n["day"] in days or n["to"] >= low and n["from"] <= high]
+            # Without heart rates, the resting one worked out before stays.
+            db.executemany('INSERT INTO nights (day, start, "end", asleep, pulse) VALUES (:day, :start, :end, :asleep, :pulse) ON CONFLICT(day) DO UPDATE SET '
+                           'start = excluded.start, "end" = excluded."end", asleep = excluded.asleep, pulse = COALESCE(excluded.pulse, pulse)', found)
+            return len({n["day"] for n in found} - had)
 
     # ── workouts ──
     def workouts(self, finished=True) -> list[dict]:

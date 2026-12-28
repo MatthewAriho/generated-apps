@@ -17,9 +17,11 @@ Weight and body fat are typed in, or come from Withings (`core/withings.py`, not
 free app from developer.withings.com). Where a day has both, the scale's counts. "Usual" is where eight in ten of the
 60 days before this week were. Like everything else here, anyone with the address can see it.
 
-Sleep and heart rate wait for a phone app that can read Health Connect. It sends them to `/stride/api/body/nights` as
-`{"sleep": [{"start", "end", "asleep": minutes}], "heart": [{"at", "bpm"}]}`, times with their offset; sending a night
-again corrects it. `core/nights.py` joins broken nights and takes the lowest half hour as the resting heart rate.
+Sleep and heart rate come from Health Connect through [Life Dashboard](https://github.com/owen282000/life-dashboard-companion-app),
+an open-source Android app that posts them to `/stride/api/body/nights`; Settings has the steps. Samsung has no web API,
+and its own SDK needs a partnership. A night arrives in pieces, so `core/nights.py` keeps them (`naps`, and `beats` for a
+week) and works the night out again each time. Resting heart rate is the lowest half hour, since Samsung doesn't share
+its own. Times use the NAS's time zone, unless "Record metadata in payload" is on in Life Dashboard.
 
 **Today** (`core/today.py`) puts the running plan, the gym plan and what was recorded together
 by date. Where both plans have gym days, the gym plan's own weekdays are used. "How much

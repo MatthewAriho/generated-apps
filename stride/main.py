@@ -134,7 +134,7 @@ def formulas():
 @_app.get("/api/settings")
 def get_settings():
     synced = store().get("strava_synced")
-    return {**_settings(), "unit": _unit(), "formula": _formula(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "withings": withings.connected(store()), "weighed": store().get("withings_synced"), "withings_problem": store().get("withings_problem", ""), "backup": _copied(), "runs": len(store().runs())}
+    return {**_settings(), "unit": _unit(), "formula": _formula(), "strava": strava.connected(store()), "synced": synced, "problem": store().get("strava_problem", ""), "withings": withings.connected(store()), "weighed": store().get("withings_synced"), "heard": store().get("health_heard"), "withings_problem": store().get("withings_problem", ""), "backup": _copied(), "runs": len(store().runs())}
 
 
 @_app.post("/api/settings")
@@ -854,22 +854,29 @@ def see_body(of: str = "weight", every: bool = False):
     if of not in body_page.NAMES:
         raise HTTPException(404, "Stride doesn’t keep that.")
     s = store()
-    return {**body_page.view(s.weights(), s.nights(), _unit(), of=of, every=every), "withings": withings.connected(s), "problem": s.get("withings_problem", "")}
+    return {**body_page.view(s.weights(), s.nights(), _unit(), of=of, every=every), "withings": withings.connected(s), "heard": s.get("health_heard"), "problem": s.get("withings_problem", "")}
 
 
 @_app.post("/api/body/nights")
 async def save_nights(request: Request):
-    """Where a phone app sends sleep and heart rates (core/nights.py). The same nights can be sent again."""
+    """Where the Life Dashboard app sends what Health Connect has (core/nights.py). Anything but sleep and
+    heart rate is ignored, and the same thing can be sent again."""
     data = b""
     async for part in request.stream():
         data += part
         if len(data) > MAX_FILE:
             raise HTTPException(413, "That’s too much at once.")
-    try:
-        found = await run_in_threadpool(lambda: nights.read(json.loads(data.decode("utf-8"))))
-    except ValueError as e:
-        raise HTTPException(400, "That isn’t sleep and heart rate Stride can read." if isinstance(e, (UnicodeDecodeError, json.JSONDecodeError)) else str(e))
-    return {"nights": len(found), "new": store().save_nights(found)}
+
+    def keep():
+        try:
+            got = nights.read(json.loads(data.decode("utf-8")))
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "That isn’t sleep and heart rate Stride can read.")
+        s = store()
+        new = s.save_sleep(got["naps"], got["beats"], got["gone"], nights.work_out)
+        s.put("health_heard", datetime.now(timezone.utc).isoformat())
+        return {"new": new}
+    return await run_in_threadpool(keep)
 
 
 @_app.post("/api/body/weight")

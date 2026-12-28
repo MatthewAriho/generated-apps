@@ -4,7 +4,7 @@ import sys
 import time
 import urllib.parse
 import zipfile
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -111,31 +111,77 @@ def night(day, start="23:00", hours=7.0, pulse=54):
     return {"day": day, "start": begin.isoformat(), "end": end.isoformat(), "asleep": hours, "pulse": pulse}
 
 
-def test_reading_what_a_phone_sends():
-    beats = [{"at": f"2026-05-02T0{h}:{m:02}:00-07:00", "bpm": 60 - 5 * (h == 3)} for h in range(1, 6) for m in range(0, 60, 5)] + [{"at": "2026-05-02T02:01:00-07:00", "bpm": 30}]
-    sent = {"sleep": [{"start": "2026-05-01T23:30:00-07:00", "end": "2026-05-02T03:00:00-07:00", "asleep": 200}, {"start": "2026-05-02T03:40:00-07:00", "end": "2026-05-02T07:00:00-07:00"},
-                      {"start": "2026-05-02T14:00:00-07:00", "end": "2026-05-02T14:40:00-07:00"}], "heart": beats}
-    assert nights.read(sent) == [{"day": "2026-05-02", "start": "2026-05-01T23:30:00", "end": "2026-05-02T07:00:00", "asleep": round(400 / 60, 3), "pulse": 55.0}]
-    assert nights.read({}) == [] and nights.read({"sleep": sent["sleep"][2:]}) == []
-    twice = nights.read({"sleep": [sent["sleep"][0], {**sent["sleep"][0], "start": "2026-05-01T23:35:00-07:00"}]})
-    assert twice[0]["asleep"] == round(200 / 60, 3)
+SEND = "/stride/api/body/nights"
 
 
-@pytest.mark.parametrize("bad", ["x", "[]", '{"sleep": [{}]}', '{"sleep": 5}', '{"sleep": [{"start": "2026-05-02T07:00:00", "end": "2026-05-01T07:00:00"}]}', '{"sleep": [{"start": "a", "end": "b"}]}',
-                                 '{"heart": [{"at": "2026-05-02T07:00:00", "bpm": "fast"}]}', '{"sleep": [{"start": "2026-05-01T23:00:00", "end": "2026-05-02T07:00:00", "asleep": NaN}]}'])
+def slept(up, hours, uuid, stages=(), **more):
+    return {"session_end_time": up, "duration_seconds": int(hours * 3600), "stages": [{"stage": k, "start_time": up, "end_time": up, "duration_seconds": int(h * 3600)} for k, h in stages],
+            "uuid": uuid, "source": "com.sec.android.app.shealth", "metadata": {"last_modified": up, "recording_method": "automatic", "start_zone_offset": "-07:00", "end_zone_offset": "-07:00"}, **more}
+
+
+def hearts(start, minutes, bpm, every=5):
+    first = datetime.fromisoformat(start)
+    return [{"bpm": bpm, "time": (first + timedelta(minutes=m)).isoformat() + ".123456789Z", "uuid": f"h#{m}"} for m in range(0, minutes, every)]
+
+
+def test_a_night_is_put_together_from_its_pieces(mine):
+    """Life Dashboard sends 1000 records at a time: the heart rates can come before the sleep, and half a night on its own."""
+    def send(**x):
+        r = mine.post(SEND, json={"timestamp": "2026-05-02T16:00:00Z", "source": "health_connect", "sequence": 1, "steps": [{"count": 5}], **x})
+        assert r.status_code == 200
+        return main.store().nights()
+    assert send(heart_rate=hearts("2026-05-02T07:00:00", 120, 60)) == []
+    first = send(sleep=[slept("2026-05-02T10:00:00.5Z", 3.5, "a", [("deep", 1), ("light", 2), ("awake", .5)])])
+    assert first == [{"day": "2026-05-02", "start": "2026-05-01T23:30:00", "end": "2026-05-02T03:00:00", "asleep": 3, "pulse": 60}]
+    whole = send(sleep=[slept("2026-05-02T14:00:00Z", 3.25, "b"), slept("2026-05-02T21:40:00Z", .7, "nap")], heart_rate=hearts("2026-05-02T12:00:00", 40, 51) + hearts("2026-05-02T09:30:00", 1, 30))
+    assert whole == [{"day": "2026-05-02", "start": "2026-05-01T23:30:00", "end": "2026-05-02T07:00:00", "asleep": 6.25, "pulse": 51}]
+    assert send(sleep=[slept("2026-05-02T14:00:00Z", 3, "b")])[0]["asleep"] == 6
+    assert send(sleep=[slept("2026-05-02T14:00:00Z", 2.9, "copy")])[0]["asleep"] == 6
+    assert send(deleted_records=[{"type": "sleep", "uuid": "b"}, {"type": "sleep", "uuid": "copy"}, {"type": "steps", "uuid": "a"}])[0]["asleep"] == 3
+    assert send(deleted_records=[{"type": "sleep", "uuid": "a"}]) == []
+
+
+def test_minutes_averaged_by_the_phone_count_too():
+    got = nights.read({"heart_rate": [{"bucket_start": "2026-05-02T10:05:00Z", "bucket_end": "2026-05-02T10:10:00Z", "sample_count": 5, "avg": 55.5, "min": 50.0, "max": 60.0}]})
+    assert got["beats"] == [(int(datetime(2026, 5, 2, 10, 5, tzinfo=timezone.utc).timestamp()) // 60, 55.5)]
+
+
+def test_without_an_offset_a_night_is_on_the_nas_clock():
+    s = slept("2026-05-02T14:00:00Z", 7, "a")
+    del s["metadata"]
+    assert nights.read({"sleep": [s]})["naps"][0]["up"] == datetime(2026, 5, 2, 14, tzinfo=timezone.utc).astimezone().replace(tzinfo=None).isoformat()
+
+
+def test_one_bad_record_does_not_lose_the_rest(mine):
+    """A refused payload is only offered for a week, then dropped."""
+    bad = [None, 5, {}, slept("a", 7, "x"), slept("2026-05-02T14:00:00Z", -1, "x"), slept("2026-05-02T14:00:00Z", 30, "x"), {**slept("2026-05-02T14:00:00Z", 7, "x"), "stages": [{}]}]
+    sent = {"sleep": bad + [slept("2026-05-02T14:00:00Z", 7, "ok")], "heart_rate": [{"bpm": "fast", "time": "x"}, {"bpm": 900, "time": "2026-05-02T10:00:00Z"}, {}], "deleted_records": [{}, None]}
+    assert mine.post(SEND, json=sent).json() == {"new": 1} and mine.post(SEND, json=sent).json() == {"new": 0}
+    assert mine.post(SEND, json={"sleep": 5, "heart_rate": None}).status_code == 200
+
+
+@pytest.mark.parametrize("bad", ["x", "[]", "5", "", "[" * 200000])
 def test_anything_else_is_refused(mine, bad):
-    assert mine.post("/stride/api/body/nights", content=bad).status_code == 400 and main.store().nights() == []
+    assert mine.post(SEND, content=bad).status_code == 400 and main.store().get("health_heard") is None
 
 
-def test_nights_sent_again_are_corrected_and_kept_in_a_download(mine):
-    s = {"start": "2026-05-01T23:00:00", "end": "2026-05-02T07:00:00"}
-    beats = [{"at": f"2026-05-02T03:{m:02}:00", "bpm": 52} for m in range(0, 30, 5)]
-    assert mine.post("/stride/api/body/nights", json={"sleep": [s], "heart": beats}).json() == {"nights": 1, "new": 1}
-    assert mine.post("/stride/api/body/nights", json={"sleep": [{**s, "asleep": 420}]}).json() == {"nights": 1, "new": 0}
+def test_the_apps_own_test_shows_it_got_through(mine):
+    assert mine.get("/stride/api/settings").json()["heard"] is None
+    assert mine.post(SEND, json={"test": True, "message": "Test ping from Life Dashboard", "source": "health_connect", "writeback": {"answer": "body"}}).status_code == 200
+    assert mine.get("/stride/api/settings").json()["heard"] and mine.get("/stride/api/body?of=sleep").json()["heard"]
+
+
+def test_old_heart_rates_go_and_the_resting_one_stays(mine):
+    mine.post(SEND, json={"sleep": [slept("2026-05-02T14:00:00Z", 7, "a")], "heart_rate": hearts("2026-05-02T09:00:00", 60, 52)})
+    with main.store()._db() as db:
+        db.execute("UPDATE beats SET kept = '2026-01-01'")
+    mine.post(SEND, json={"sleep": [slept("2026-05-02T14:00:00Z", 6.5, "a")]})
+    with main.store()._db() as db:
+        assert db.execute("SELECT COUNT(*) FROM beats").fetchone()[0] == 0
     kept = main.store().nights()
-    assert (kept[0]["asleep"], kept[0]["pulse"]) == (7, 52)
+    assert (kept[0]["asleep"], kept[0]["pulse"]) == (6.5, 52)
     data = mine.get("/stride/api/backup").content
-    main.store().save_nights([night("2026-05-03")])
+    mine.post(SEND, json={"sleep": [slept("2026-05-03T14:00:00Z", 7, "b")]})
     assert mine.post("/stride/api/restore?sure=true", content=data).status_code == 200 and main.store().nights() == kept
 
 

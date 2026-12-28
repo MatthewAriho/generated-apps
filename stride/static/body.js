@@ -20,7 +20,7 @@ const bodyPage = {
     const wrong = b.problem ? `<p class="note bad">${esc(b.problem)}</p>` : "", scales = of === "weight" || of === "fat";
     if (!b.any) return page("", `${wrong}${scales
       ? empty(of === "weight" ? "No weigh-ins yet" : "No body fat yet", b.withings ? "They come in from Withings by themselves. You can also type them in." : "Connect Withings and your readings come in by themselves, or type them in.", `<div class="btns stack">${button("Add your weight", "weigh")}${b.withings ? "" : button("Connect Withings", "withings", "")}</div>`)
-      : empty(of === "sleep" ? "No nights yet" : "No heart rate yet", "Your watch’s readings show here once your phone can send them to Stride. That part isn’t made yet.")}`, others);
+      : empty(of === "sleep" ? "No nights yet" : "No heart rate yet", b.heard ? "Your phone has reached Stride, but hasn’t sent any nights yet." : "A free app on your phone can send what your watch records.", `<div class="btns">${button(b.heard ? "Check the steps" : "Set up your phone", "phone")}</div>`)}`, others);
     const many = b.points.length > 1, spans = of === "sleep" ? [[14, "2 weeks"], [91, "3 months"], [365, "1 year"]] : [[91, "3 months"], [365, "1 year"], [0, "All"]];
     page(`<p class="big" style="font-size:30px">${esc(b.big)}</p><p class="soft" style="margin-top:6px">${esc(b.sub)}</p>`,
       `${wrong}${many ? `<div class="told" id="told"></div><div class="zoom" id="zoom" role="slider" tabindex="0" aria-label="Day by day" aria-valuemin="0" aria-valuemax="${b.points.length - 1}"></div>
@@ -122,11 +122,11 @@ ACT["weigh-delete"] = async (el) => {
 ACT.withings = () => openSheet("Connect Withings", `<ol class="steps"><li>Open <a href="https://developer.withings.com/dashboard/" target="_blank" rel="noopener">your Withings developer page</a> and sign in with the account your scale uses.</li>
     <li>Make an application, and choose “Public API integration”. Any name will do.</li>
     <li>For its callback or registered URL, put <b>${esc(location.origin)}/stride/api/withings/callback</b></li><li>Copy its two codes here.</li></ol>
-  <button class="do" data-act="withings-copy">Copy that address</button>
+  <button class="do" data-act="copy-address" data-v="withings/callback">Copy that address</button>
   <label class="field">Client ID<input id="w-id" autocomplete="off" autocapitalize="off"></label><label class="field">Client secret<input id="w-secret" type="password" autocomplete="off"></label>
   <p class="note" id="b-note"></p><div class="btns">${button("Continue to Withings", "withings-go")}</div>`);
-ACT["withings-copy"] = async (el) => {
-  try { await navigator.clipboard.writeText(`${location.origin}/stride/api/withings/callback`); el.textContent = "Copied"; } catch { bodyNote("That couldn’t be copied. Press and hold the address instead."); }
+ACT["copy-address"] = async (el) => {
+  try { await navigator.clipboard.writeText(`${location.origin}/stride/api/${el.dataset.v}`); el.textContent = "Copied"; } catch { bodyNote("That couldn’t be copied. Press and hold the address instead."); }
 };
 ACT["withings-go"] = async (el) => {
   el.disabled = true;
@@ -134,3 +134,10 @@ ACT["withings-go"] = async (el) => {
   catch (e) { el.disabled = false; bodyNote(e.message); }
 };
 ACT["withings-off"] = async () => { try { await api("body/withings", "DELETE"); snack("Disconnected. Your readings are still here."); weighedAgain(); } catch (e) { problem(e); } };
+ACT.phone = () => openSheet("Sleep and heart rate from your phone", `<ol class="steps"><li>In Samsung Health, open Settings, Health Connect, and allow sleep and heart rate.</li>
+    <li>On your phone, install Life Dashboard from <a href="https://f-droid.org/packages/com.owen282000.lifedashboard/" target="_blank" rel="noopener">F-Droid</a> or <a href="https://github.com/owen282000/life-dashboard-companion-app/releases/latest" target="_blank" rel="noopener">GitHub</a>, where it’s free.</li>
+    <li>In its setup, choose Health Connect, then Webhook URL, and put <b>${esc(location.origin)}/stride/api/body/nights</b></li>
+    <li>Under What to send, turn on only Sleep and Heart rate. Grant access, and allow reading in the background.</li>
+    <li>Tap Sync Now for the last week, then Send history for older nights.</li>
+    <li>In your phone’s settings, open Apps, Life Dashboard, Battery, and choose Unrestricted. Otherwise Android stops it.</li></ol>
+  <button class="do" data-act="copy-address" data-v="body/nights">Copy that address</button><p class="note" id="b-note"></p>`);
