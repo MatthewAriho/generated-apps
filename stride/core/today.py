@@ -3,11 +3,10 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-from . import gym, gymread, plan, runs, sessions
+from . import gym, gymread, plan, recovery, runs, sessions
 from .gym import monday, plural
 
 FEELINGS = {"great": "Great", "good": "Good", "tired": "Tired", "sore": "Sore", "unwell": "Unwell"}
-LOW = ("tired", "sore", "unwell")
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
@@ -29,7 +28,8 @@ def workout_for(p, when):
 class Diary:
     """Everything planned and done, by date."""
 
-    def __init__(self, run_plan, ticks, all_runs, programme, history, today):
+    def __init__(self, run_plan, ticks, all_runs, programme, history, today, eased=None):
+        self.eased = eased or {}
         self.today, self.runs, self.history, self.programme = today, all_runs, history, programme
         self.pace = plan.pace_of(all_runs)
         self.items = plan.ticked(run_plan, ticks, all_runs) if run_plan else []
@@ -47,7 +47,7 @@ class Diary:
         if here:
             i, week = here
             w = self.slots.get(gym.slot(self.programme, week, i, when))
-            es = gym.planned(self.programme, i, week)
+            es = recovery.for_day(gym.planned(self.programme, i, week), self.eased, when, i, week)
             out.append({"kind": "gym", "title": gymread.label(self.programme["days"][i]), "sub": f"{plural(len(es), 'exercise')}, about {gym.minutes(es)} min",
                         "done": bool(w) or any(x["done"] for x in noted), "key": noted[0]["key"] if noted else None, "id": w["id"] if w else None, "at": w["date"] if w else None,
                         "workout": {"i": i, "week": week}})
@@ -59,12 +59,13 @@ class Diary:
 
     def _run(self, i):
         title, sub = plan.words(i)
+        sub = f"Instead of {i['was']}" if i.get("was") else sub
         r, timed = i.get("run") if i["done"] else None, plan.timer(i["text"])
         if r:
             sub = f"{runs.km(r['metres'])} km in {runs.clock(r['seconds'])}, {runs.pace(r['seconds'], r['metres'])} per km"
         return {"kind": "run", "title": title, "sub": sub, "done": i["done"], "race": i["race"], "key": i["key"], "at": r["start"][:10] if r else None,
                 "run": runs.row(r, self.today) if r else None, "id": r["id"] if r else None, "timer": bool(timed) and not i["done"],
-                "parts": sessions.view({"plan": timed})["parts"] if timed else None}
+                "parts": sessions.view({"plan": timed})["parts"] if timed else None, "hard": recovery.hard(i), "eased": "was" in i}
 
     def extra(self, when) -> list[dict]:
         """What was recorded that day without being the plan for it."""
@@ -101,46 +102,25 @@ def _ahead(when, today) -> str:
     return "Tomorrow" if gap == 1 else DAYS[when.weekday()] if gap < 7 else f"{when:%a} {when.day} {when:%b}"
 
 
-def _hours(m) -> str:
-    m = round(m / 5) * 5
-    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m % 60 else f"{m // 60} h"
-
-
-def load(diary, feelings) -> dict | None:
-    """The last seven days against the four weeks before them. It says how much you've done, not how fit you are."""
-    today = diary.today
-    each = [diary.minutes(today - timedelta(days=n)) for n in range(35)]
-    now, before = sum(each[:7]), [sum(each[7 * k:7 * k + 7]) for k in range(1, 5)]
-    if sum(x > 0 for x in before) < 2:
-        title, text, share = ("Too early to compare", "After two or three weeks this shows if you’re doing more than usual.", None) if any(each) else ("", "", None)
-        usual = 0
-    else:
-        usual = sum(before) / 4
-        share = now / usual
-        title = "Much more than usual" if share > 1.5 else "More than usual" if share > 1.2 else "Less than usual" if share < 0.8 else "About your usual amount"
-        text = f"{_hours(now)} in the last 7 days. Your last four weeks averaged {_hours(usual)}." if now else f"Nothing in the last 7 days. Your last four weeks averaged {_hours(usual)}."
-    if not title:
+def _swap(d, items, loose, rec, going) -> dict | None:
+    """What could be made easier today, or put back."""
+    now = d.eased.get(d.today.isoformat()) or {}
+    left = [x for x in items if not x["done"]]
+    todo = [x["workout"] for x in left if x["kind"] == "gym" and x["workout"]] + ([loose["workout"]] if loose else [])
+    todo = [] if going else todo  # it has begun
+    eased = [x for x in left if x.get("eased")] or [w for w in todo if now.get("gym") == [w["i"], w["week"]]]
+    run, lift = any(x.get("hard") for x in left), next(([w["i"], w["week"]] for w in todo), None)
+    if eased:
+        return {"on": True, "label": "Put today’s plan back", "say": "Today’s plan is eased."}
+    if rec["level"] != "easier" or not (run or lift):
         return None
-    row = next((n for n in range(len(each)) if not each[n]), len(each))  # days in a row, today included if it's done
-    if not each[0]:
-        row = next((n for n in range(1, len(each)) if not each[n]), len(each)) - 1
-    low = [feelings.get((today - timedelta(days=n)).isoformat()) in LOW for n in range(3)]
-    tip = ""
-    if feelings.get(today.isoformat()) == "unwell":
-        tip = "You’re unwell today. It’s fine to skip this one."
-    elif low[0] and low[1]:
-        tip = "You’ve felt low two days in a row. An easier day or a rest would make sense."
-    elif low[0] and share and share > 1.2:
-        tip = "You’ve done more than usual and you’re feeling it. Take today easy."
-    elif row >= 6:
-        tip = f"{row} days in a row without a rest day."
-    return {"title": title, "text": text, "tip": tip, "bar": None if share is None else round(min(share, 2) / 2 * 100)}
+    return {"on": False, "label": "Ease today’s run and workout" if run and lift else "Swap for an easy run" if run else "Do one set fewer of each", "say": "", "run": run, "gym": lift}
 
 
-def view(run_plan, ticks, all_runs, programme, history, going, feelings, day=None, today=None) -> dict:
+def view(run_plan, ticks, all_runs, programme, history, going, feelings, day=None, today=None, nights=(), eased=None) -> dict:
     today = today or date.today()
     day = day or today
-    d, first = Diary(run_plan, ticks, all_runs, programme, history, today), monday(day)
+    d, first = Diary(run_plan, ticks, all_runs, programme, history, today, eased), monday(day)
     strip = []
     for n in range(7):
         when = first + timedelta(days=n)
@@ -155,6 +135,9 @@ def view(run_plan, ticks, all_runs, programme, history, going, feelings, day=Non
         nxt = gym.home(programme, history, None, "lb", None, today)["next"]
         if nxt:
             loose = {"title": nxt["title"], "sub": f"{plural(nxt['count'], 'exercise')}, about {nxt['minutes']} min", "workout": {"i": nxt["i"], "week": gym.home(programme, history, None, "lb", None, today)["week"]}}
+            if (d.eased.get(today.isoformat()) or {}).get("gym") == [loose["workout"]["i"], loose["workout"]["week"]]:
+                es = recovery.fewer(gym.planned(programme, loose["workout"]["i"], loose["workout"]["week"]))
+                loose["sub"] = f"{plural(len(es), 'exercise')}, about {gym.minutes(es)} min"
             for x in items:
                 if x["kind"] == "gym" and not x["done"]:
                     x.update(loose)
@@ -169,6 +152,7 @@ def view(run_plan, ticks, all_runs, programme, history, going, feelings, day=Non
         if ahead:
             break
     this = monday(today)
+    rec = recovery.view(d, feelings, list(nights)) if day == today else None
     name = "Today" if day == today else "Yesterday" if day == today - timedelta(days=1) else "Tomorrow" if day == today + timedelta(days=1) else DAYS[day.weekday()]
     any_plan = bool(run_plan or programme)
     did = [x for x in items if x["done"]] + extra
@@ -184,5 +168,5 @@ def view(run_plan, ticks, all_runs, programme, history, going, feelings, day=Non
             "before": (first - timedelta(days=7)).isoformat(), "after": (first + timedelta(days=7)).isoformat(), "strip": strip, "head": head, "main": main, "others": others, "extra": extra,
             "loose": loose, "going": {"id": going["id"], "title": going["title"]} if going else None, "any": any_plan or bool(all_runs or history), "planned": any_plan,
             "has": {"run": bool(run_plan), "gym": bool(programme)}, "feel": feelings.get(day.isoformat()), "feelings": list(FEELINGS.items()),
-            "load": load(d, feelings) if day == today else None, "next": ahead[:2],
+            "recovery": rec, "swap": _swap(d, items, loose, rec, going) if rec else None, "next": ahead[:2],
             "weeks": [{"name": n, **d.week(this + timedelta(days=k))} for n, k in (("Last week", -7), ("This week", 0), ("Next week", 7))]}

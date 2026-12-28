@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main  # noqa: E402
-from core import gymread, plan, today  # noqa: E402
+from core import gym, gymread, plan, recovery, today  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -51,9 +51,9 @@ def test_what_was_done_shows_on_its_day():
 
 def test_rest_days_and_no_plans():
     v = see(day=date(2026, 3, 6))
-    assert v["head"]["title"] == "Rest day" and v["load"] is None and v["ahead"]
+    assert v["head"]["title"] == "Rest day" and v["recovery"] is None and v["ahead"]
     v = see(p=None, g=None)
-    assert v["head"]["title"] == "No plan yet" and v["next"] == [] and v["load"] is None and not v["any"]
+    assert v["head"]["title"] == "No plan yet" and v["next"] == [] and v["recovery"] is None and not v["any"]
 
 
 def test_a_gym_plan_without_weekdays_says_whats_next():
@@ -72,16 +72,104 @@ def test_the_three_weeks():
     assert nxt["run"] == {"done": 0, "of": 2} and nxt["km"]["of"] == 18
 
 
-def test_how_much_compared_with_usual():
-    month = [run(str(WED - timedelta(days=n))) for n in range(8, 36, 4)]
-    assert see(month[:1])["load"]["title"] == "Too early to compare"
-    assert see(month)["load"]["text"].startswith("Nothing in the last 7 days")
-    lots = month + [run(str(WED - timedelta(days=n))) for n in range(0, 7)]
-    v = see(lots, feelings={"2026-03-04": "tired"})["load"]
-    assert v["title"] == "Much more than usual" and v["bar"] == 100 and "easy" in v["tip"]
-    assert see(lots)["load"]["tip"] == "7 days in a row without a rest day."
-    assert "two days" in see(month, feelings={"2026-03-04": "tired", "2026-03-03": "sore"})["load"]["tip"]
-    assert see(month, feelings={"2026-03-04": "good"})["load"]["tip"] == ""
+MONTH = [run(str(WED - timedelta(days=n))) for n in range(1, 36, 4)]
+
+
+def nights(last=7.0, pulse=52, days=40, until=0):
+    """Forty ordinary nights, and then last night."""
+    out = [{"day": str(WED - timedelta(days=n)), "start": "", "end": "", "asleep": 7 + (n % 3) / 10, "pulse": 52 + n % 3} for n in range(until, days)]
+    return [{**n, "asleep": last, "pulse": pulse} if n["day"] == str(WED) else n for n in out]
+
+
+def rec(feel=None, runs=MONTH, eased=None, going=None, **kw):
+    return today.view(RUNS, {}, list(runs), GYM, [], going, {str(WED): feel} if feel else {}, None, WED, nights(**kw), eased)
+
+
+def test_recovery_says_what_is_off():
+    v = rec()
+    assert (v["recovery"]["title"], v["recovery"]["text"], v["swap"]) == ("Recovered", "You slept about as much as usual and your resting heart rate is normal.", None)
+    assert [(r["name"], r["value"]) for r in v["recovery"]["rows"]] == [("Sleep last night", "7 h"), ("Resting heart rate", "52 bpm"), ("Training, last 7 days", "1 h")]
+    assert all(33 <= r["at"] <= 67 for r in v["recovery"]["rows"])
+    v = rec(last=6)["recovery"]
+    assert (v["title"], v["text"]) == ("Mostly recovered", "You slept an hour less than usual.") and v["rows"][0]["at"] < 33
+    v = rec(last=6, pulse=59)["recovery"]
+    assert (v["title"], v["text"]) == ("Take it easier today", "You slept an hour less than usual and your resting heart rate is up by 6.")
+    assert rec("sore", last=6)["recovery"]["text"] == "You slept an hour less than usual and you feel sore."
+    v = rec("unwell")
+    assert v["recovery"]["title"] == "Rest today" and v["swap"] is None
+    assert rec(last=9)["recovery"]["title"] == "Recovered" and "more than usual" in rec(last=9)["recovery"]["text"]
+    daily = [run(str(WED - timedelta(days=n))) for n in range(7)] + MONTH[2:]
+    assert "trained much more than usual this week" in rec(runs=daily)["recovery"]["text"] and "7 days in a row" in rec(runs=daily)["recovery"]["text"]
+
+
+def test_last_night_can_be_late_and_the_one_before_is_not_used():
+    v = rec(until=1)["recovery"]
+    assert v["title"] == "Waiting for last night" and v["rows"][0]["value"] == "Nothing yet" and v["rows"][0]["at"] is None
+    v = rec("tired", until=1)["recovery"]
+    assert v["title"] == "Waiting for last night" and v["text"].endswith("You feel tired.")
+    v = rec("tired", until=1, runs=[run(str(WED - timedelta(days=n))) for n in range(0, 6)] + MONTH[2:])["recovery"]
+    assert v["title"] == "Take it easier today"
+    assert "No sleep lately" == rec(until=6)["recovery"]["title"] and "26 February" in rec(until=6)["recovery"]["text"]
+
+
+def test_recovery_with_little_to_go_on():
+    assert rec(days=5)["recovery"]["title"] == "Too early to compare" and rec(days=5)["recovery"]["rows"][0]["at"] is None
+    none = see(MONTH)["recovery"]
+    assert none["title"] == "Your usual amount of training" and none["phone"] and len(none["rows"]) == 1
+    assert see(MONTH[:1])["recovery"]["title"] == "Too early to compare"
+    assert see(feelings={"2026-03-04": "tired"})["recovery"]["rows"] == [] and see()["recovery"] is None
+    no_heart = [{**n, "pulse": None} for n in nights()]
+    assert today.view(RUNS, {}, [], GYM, [], None, {}, None, WED, no_heart)["recovery"]["text"] == "You slept about as much as usual."
+
+
+def test_an_easier_day_leaves_the_plan_alone():
+    low = rec(last=6, pulse=59)
+    assert low["swap"] == {"on": False, "label": "Ease today’s run and workout", "say": "", "run": True, "gym": [1, 1]}
+    eased = {str(WED): {"run": True, "gym": [1, 1]}}
+    p = recovery.ease_plan(RUNS, eased, 360)
+    v = today.view(p, {}, MONTH, GYM, [], None, {}, None, WED, nights(last=6, pulse=59), eased)
+    assert (v["main"]["title"], v["main"]["sub"], v["main"]["timer"], v["swap"]["on"]) == ("Easy run 25 min", "Instead of 8 × 1 min fast", False, True)
+    assert plan.dated(p)[2]["key"] == plan.dated(RUNS)[2]["key"] and "was" not in str(RUNS)
+    assert [plan.words(i)[0] for i in plan.dated(p) if i["date"] != WED] == [plan.words(i)[0] for i in plan.dated(RUNS) if i["date"] != WED]
+    assert [len(e["sets"]) for e in recovery.fewer(gym.planned(GYM, 1, 1))] == [2, 2]
+    warm = [{"sets": [{"warm": True}, {"reps": "5"}]}, {"sets": [{"reps": "5"}, {"reps": "3"}, {"warm": True}]}]
+    assert [len(e["sets"]) for e in recovery.fewer(warm)] == [2, 2]
+    assert rec(last=6, pulse=59, going={"id": 3, "title": "Bench"})["swap"]["gym"] is None
+
+
+@pytest.mark.parametrize("text,hard,easy", [("5 km easy", False, ""), ("40' easy", False, ""), ("30' run/walk 4/1", False, ""), ("8×1' hard / 2' walk", True, "25' easy"), ("12 km, last 4 km @ 5:30", True, "12 km easy"),
+                                            ("30' tempo", True, "30' easy"), ("6 km easy + 6×20s strides", True, "6 km easy")])
+def test_which_runs_can_be_made_easier(text, hard, easy):
+    i = {"day": 1, "kind": "run", "text": text, "long": False, "race": False}
+    assert recovery.hard(i) is hard and not recovery.hard({**i, "race": True})
+    if hard:
+        assert recovery.easy_run(i, 360)["text"] == easy and not recovery.hard(recovery.easy_run(i, 360))
+
+
+def test_easing_today_and_putting_it_back(tmp_path, monkeypatch):
+    s = Store(tmp_path)
+    monkeypatch.setattr(main, "_store", s)
+    web, now = TestClient(main.app), date.today()
+    ease = lambda on: web.post("/api/today/ease", json={"on": on}).status_code  # noqa: E731
+    assert ease(True) == 400 and ease("yes") == 400
+    s.put("plan", {"start": str(now - timedelta(days=now.weekday())), "weeks": [[{"day": now.weekday(), "kind": "run", "text": "8×1' hard / 2' walk", "long": False, "race": False}]]})
+    s.put("gym", {**GYM, "days": [{**GYM["days"][1], "day": now.weekday()}]})
+    assert ease(True) == 400  # nothing is off
+    s.put("feelings", {str(now): "tired"})
+    old = [{"day": str(now - timedelta(days=n)), "bed": f"{now}T00:00:00", "asleep": 5 if not n else 7, "id": str(n)} for n in range(30)]
+    s.save_sleep([], [], [], lambda a, b: [])
+    with s._db() as db:
+        db.executemany('INSERT INTO nights VALUES (?, ?, ?, ?, 52)', [(n["day"], f"{n['day']}T00:00:00", f"{n['day']}T07:00:00", n["asleep"]) for n in old])
+    saved = s.get("plan")
+    assert ease(True) == 200 and ease(True) == 200 and s.get("plan") == saved
+    v = web.get("/api/today").json()
+    assert v["main"]["title"] == "Easy run 25 min" and v["swap"]["on"]
+    assert web.get("/api/plan").json()["days"][0]["items"][0]["title"] == "Easy run 25 min"
+    d = web.get("/api/gym/day?day=0&week=1").json()
+    assert d["eased"] and d["exercises"][0]["plan"].startswith("2")
+    assert web.post("/api/plan/tick", json={"key": v["main"]["key"], "done": True}).status_code == 200
+    assert web.post("/api/gym/start", json={"day": 0, "week": 1}).status_code == 200 and [len(e["sets"]) for e in s.workouts(finished=False)[0]["exercises"]] == [2, 2]
+    assert ease(False) == 200 and s.get("eased") == {} and web.get("/api/plan").json()["days"][0]["items"][0]["title"] == "8 × 1 min fast"
 
 
 def test_the_page_and_how_i_feel(tmp_path, monkeypatch):

@@ -297,6 +297,7 @@ def view(plan, ticks, runs, week=None, today=None) -> dict:
     days = []
     for i in (x for x in items if x["week"] == week):
         t, more = words(i)
+        more = f"Instead of {i['was']}" if i.get("was") else more
         r = i.get("run")
         if r and i["done"]:
             more = f"{r['metres'] / 1000:.1f} km, ticked from {'Strava' if r['source'] == 'strava' else 'your runs'}"

@@ -297,9 +297,9 @@ def change(w, c, unit):
 
 
 # ── the Gym page ──
-def day_view(p, i, week, history, unit, today=None) -> dict:
+def day_view(p, i, week, history, unit, today=None, eased=None) -> dict:
     today = today or date.today()
-    es = planned(p, i, week)
+    es = eased(planned(p, i, week)) if eased else planned(p, i, week)
     m = muscles.day([(e["name"], len(e["sets"]) or 3) for e in es])
     rows = []
     for e in es:

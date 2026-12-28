@@ -205,9 +205,6 @@ body { font-variant-numeric: tabular-nums; }
 .row .what { width: 32px; flex: none; color: var(--accent); }
 .feel { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; } .feel button { height: 48px; border-radius: 12px; background: var(--surface); font-size: 15px; font-weight: 600; }
 .feel [aria-pressed=true] { background: var(--accent); color: var(--on-accent); }
-.box.load { margin-top: 0; padding: 14px 16px; } .load strong { font-size: 18px; } .load p { margin-top: 6px; } .load .tip { font-weight: 600; }
-.gauge { display: block; position: relative; height: 12px; margin-top: 10px; border-radius: 6px; background: var(--line); } .gauge i { display: block; height: 100%; min-width: 12px; border-radius: 6px; background: var(--accent); }
-.gauge b { position: absolute; left: 50%; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--ink); } .usual { display: block; text-align: center; line-height: 1.2; margin-top: 5px; }
 .weeks { width: 100%; border-collapse: collapse; table-layout: fixed; } .weeks th, .weeks td { height: 44px; padding: 0 4px; text-align: center; font-weight: 500; border-top: 1px solid var(--line); }
 .weeks thead td, .weeks thead th { border: 0; height: 34px; font-size: 14px; color: var(--muted); } .weeks tbody th { text-align: left; padding: 0; color: var(--muted); } .weeks .on { font-weight: 800; color: var(--ink); background: var(--surface); }
 .weeks thead .on { border-radius: 10px 10px 0 0; } .weeks tr:last-child .on { border-radius: 0 0 10px 10px; }
@@ -245,3 +242,12 @@ body { font-variant-numeric: tabular-nums; }
 .keyed i { flex: none; width: 18px; } .keyed .k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--soft); } .keyed .k-line { border-top: 3px solid var(--accent); } .keyed .k-dots { border-top: 3px dotted var(--accent); }
 .keyed .k-area { height: 12px; border-radius: 3px; background: var(--accent); opacity: .2; }
 .btns.stack { flex-direction: column; width: 100%; } .btns.stack .btn { flex: none; width: 100%; }
+
+/* Recovery on Today: each figure on a bar, with your usual as its middle */
+.recovery { padding: 14px 16px 12px; } .recovery .says { display: block; font-size: 20px; } .recovery p { margin-top: 4px; }
+.recovery .m { display: block; width: 100%; min-height: 58px; padding: 11px 0 9px; border-top: 1px solid var(--line); text-align: left; } .recovery p + .m { margin-top: 12px; }
+.recovery .t { display: flex; gap: 8px; } .recovery .t span { flex: 1; }
+.gauge { display: block; position: relative; height: 16px; margin-top: 6px; } .gauge::before { content: ""; position: absolute; inset: 6px 0; border-radius: 2px; background: var(--line); }
+.gauge i { position: absolute; top: 4px; left: 33.3%; width: 33.3%; height: 8px; border-radius: 4px; background: var(--soft); }
+.gauge u { position: absolute; top: 0; width: 16px; height: 16px; margin-left: -8px; border: 2px solid var(--surface); border-radius: 50%; background: var(--accent); }
+.recovery .usual { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 14px; color: var(--muted); } .recovery .usual i { width: 18px; height: 8px; border-radius: 4px; background: var(--soft); }

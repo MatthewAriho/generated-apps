@@ -24,6 +24,16 @@ SCREENS.today = {
       : `<button class="btn white" data-act="day-tick" data-key="${esc(m.key)}">Mark as done</button>`;
     return `<p class="big" style="font-size:30px">${esc(d.head.title)}</p>${d.head.sub ? `<p class="soft" style="margin-top:4px">${esc(d.head.sub)}</p>` : ""}${art}${go ? `<div class="btns" style="margin:${art ? 0 : 14}px 0 0">${go}</div>` : ""}`;
   },
+  recovery(d) {
+    const r = d.recovery, w = d.swap;
+    if (!r) return "";
+    const bar = (x) => (x.at === null ? "" : `<span class="gauge" aria-hidden="true"><i></i><u style="left:${x.at}%"></u></span>`);
+    const inside = (x) => `<span class="t"><span>${esc(x.name)}</span><strong>${esc(x.value)}</strong></span>${bar(x)}`;
+    return `<h2>Recovery</h2><div class="box recovery"><strong class="says">${esc(r.title)}</strong><p>${esc(r.text)}</p>
+      ${w ? `${w.say ? `<p>${esc(w.say)}</p>` : ""}<button class="do" data-act="ease" data-v="${w.on ? "" : 1}">${esc(w.label)}</button>` : ""}
+      ${r.rows.map((x) => (x.key ? `<button class="m" data-act="see-body" data-v="${x.key}">${inside(x)}</button>` : `<div class="m">${inside(x)}</div>`)).join("")}
+      ${r.band ? '<p class="usual"><i></i>Your usual</p>' : ""}${r.phone ? '<button class="do" data-act="phone">Add sleep and heart rate</button>' : ""}</div>`;
+  },
   html(d) {
     const left = Timer.left();
     const item = (x) => `<div class="task"><span class="what">${icon(x.kind === "gym" ? "bar" : "run", 20)}</span>
@@ -34,11 +44,11 @@ SCREENS.today = {
     const shown = [["Runs", "run"], ["Km", "km"], ["Gym", "gym"]].filter(([, k]) => d.weeks.some((w) => w[k].done || w[k].of));
     return `${left ? `<div class="nudge"><button class="do" data-act="carry-on">Carry on with ${esc(left.title)}</button>${iconButton("x", "Don’t carry on", "drop")}</div>` : ""}<div class="pad">
       ${d.has.run && d.has.gym ? "" : `<div class="rows" style="margin-top:8px">${d.has.run ? "" : '<button class="row do" data-act="add-plan">Add a running plan</button>'}${d.has.gym ? "" : '<button class="row do" data-act="add-gym">Add a gym plan</button>'}</div>`}
+      ${this.recovery(d)}
       ${d.others.length ? `<h2>${d.main ? (d.is_today ? "Also today" : "Also planned") : "Planned"}</h2><div class="tasks">${d.others.map(item).join("")}</div>` : ""}
       ${d.loose ? `<h2>Next in the gym</h2><div class="rows">${line(d.loose.title, d.loose.sub, chev(), "gym-day", `data-i="${d.loose.workout.i}" data-week="${d.loose.workout.week}"`)}</div>` : ""}
       ${d.extra.length ? `<h2>Recorded</h2><div class="tasks">${d.extra.map(item).join("")}</div>` : ""}
       ${d.ahead ? "" : `<h2>How ${d.is_today ? "do" : "did"} you feel?</h2><div class="feel" role="group" aria-label="How you feel">${d.feelings.map(([k, t]) => `<button data-act="feel" data-v="${k}" aria-pressed="${d.feel === k}">${t}</button>`).join("")}</div>`}
-      ${d.load ? `<h2>How much you’ve done</h2><div class="box load"><strong>${esc(d.load.title)}</strong>${d.load.bar === null ? "" : `<span class="gauge" aria-hidden="true"><i style="width:${d.load.bar}%"></i><b></b></span><span class="sub usual" aria-hidden="true">usual</span>`}<p>${esc(d.load.text)}</p>${d.load.tip ? `<p class="tip">${esc(d.load.tip)}</p>` : ""}</div>` : ""}
       ${d.next.length ? `<h2>Next</h2><div class="rows">${d.next.map((x) => `<button class="row line" data-act="day" data-v="${x.date}"><span class="what">${icon(x.kind === "gym" ? "bar" : "run", 20)}</span><span class="name">${esc(x.title)}${x.sub ? `<span class="sub">${esc(x.sub)}</span>` : ""}</span><span class="val">${x.when}</span></button>`).join("")}</div>` : ""}
       ${shown.length ? `<h2>Week by week</h2><table class="weeks"><thead><tr><td></td>${d.weeks.map((w, i) => `<th scope="col"${i === 1 ? ' class="on"' : ""}>${w.name.replace(" week", "")}</th>`).join("")}</tr></thead><tbody>${shown.map(([n, k]) =>
         `<tr><th scope="row">${n}</th>${d.weeks.map((w, i) => `<td${i === 1 ? ' class="on"' : ""}>${i === 2 ? next(w[k]) : cell(w[k])}</td>`).join("")}</tr>`).join("")}</tbody></table>` : ""}
@@ -80,6 +90,14 @@ ACT.feel = async (el) => {
   try { await api("feel", "POST", { day: date, feel: day.feel }); await SCREENS.today.load(); $(`.feel [data-v="${v}"]`)?.focus({ preventScroll: true }); }
   catch (e) { if (day.date === date) { day.feel = was; if (shown() === "today") SCREENS.today.draw(); } problem(e); }
 };
+ACT.ease = async (el) => {
+  const on = !!el.dataset.v;
+  el.disabled = true;
+  const put = async (v) => { await api("today/ease", "POST", { on: v }); await SCREENS.today.load(); };
+  try { await put(on); snack(on ? "Eased, for today only" : "Back to the plan", on ? { action: "Undo", onAction: () => put(false).catch(problem) } : undefined); }
+  catch (e) { el.disabled = false; problem(e); }
+};
+ACT["see-body"] = (el) => { localStorage.setItem("stride-body", el.dataset.v); localStorage.setItem("stride-progress", "body"); BodyZoom.from = null; show("progress"); };
 // The app can stay open overnight: come back to the new today.
 let seenOn = new Date().toDateString();
 document.addEventListener("visibilitychange", () => {

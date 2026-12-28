@@ -19,7 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from core import backup, body as body_page, csv_import, gym, gymread, gymsheet, gymstats, lifts, muscles, nights, parts, plan, runs, sessions, strava, track, withings
+from core import backup, body as body_page, csv_import, gym, gymread, gymsheet, gymstats, lifts, muscles, nights, parts, plan, recovery, runs, sessions, strava, track, withings
 from core import today as today_page
 from core.store import Store
 
@@ -329,8 +329,14 @@ async def save_plan(request: Request):
     return {"ok": True}
 
 
+def _eased(raw) -> Optional[dict]:
+    """The running plan, with the days made easier on Today in place."""
+    eased = store().get("eased", {})
+    return recovery.ease_plan(raw, eased, plan.pace_of(store().runs())) if raw and eased else raw
+
+
 def _plan() -> dict:
-    p = store().get("plan")
+    p = _eased(store().get("plan"))
     if not p:
         raise HTTPException(404, "There’s no plan yet.")
     return p
@@ -338,7 +344,7 @@ def _plan() -> dict:
 
 @_app.get("/api/plan")
 def get_plan(week: Optional[int] = None):
-    p = store().get("plan")
+    p = _eased(store().get("plan"))
     if not p:
         return {"none": True}
     v, g = plan.view(p, store().get("ticks", {}), store().runs(), week), store().get("gym")
@@ -386,8 +392,24 @@ def _day(text, today) -> date:
 @_app.get("/api/today")
 def get_today(day: str = ""):
     s, today = store(), date.today()
-    return today_page.view(s.get("plan"), s.get("ticks", {}), s.runs(), s.get("gym"), s.workouts(), next(iter(s.workouts(finished=False)), None),
-                           s.get("feelings", {}), _day(day, today), today)
+    return today_page.view(_eased(s.get("plan")), s.get("ticks", {}), s.runs(), s.get("gym"), s.workouts(), next(iter(s.workouts(finished=False)), None),
+                           s.get("feelings", {}), _day(day, today), today, s.nights(), s.get("eased", {}))
+
+
+@_app.post("/api/today/ease")
+async def ease_today(request: Request):
+    """Makes what's left of today easier, or puts it back. {"on": true}"""
+    on, s, today = (await _body(request)).get("on"), store(), date.today().isoformat()
+    if not isinstance(on, bool):
+        raise HTTPException(400, "That can’t be changed.")
+    swap, eased = get_today()["swap"], s.get("eased", {})
+    if on and today not in eased:
+        if not swap:
+            raise HTTPException(400, "There’s nothing left to ease today.")
+        s.put("eased", {**eased, today: {k: swap[k] for k in ("run", "gym") if swap[k]}})
+    elif not on:
+        s.put("eased", {d: e for d, e in eased.items() if d != today})
+    return {"ok": True}
 
 
 @_app.post("/api/feel")
@@ -429,7 +451,8 @@ def gym_day(day: int, week: int = 1):
     p, i, week = _day_of({"day": day, "week": week})
     today, history = date.today(), store().workouts()
     slot = gym.slot(p, week, i, today)
-    return {**gym.day_view(p, i, week, history, _unit()), "workout": next((w["id"] for w in history if w["slot"] == slot), None)}
+    lighter = (store().get("eased", {}).get(today.isoformat()) or {}).get("gym") == [i, week]
+    return {**gym.day_view(p, i, week, history, _unit(), eased=recovery.fewer if lighter else None), "eased": lighter, "workout": next((w["id"] for w in history if w["slot"] == slot), None)}
 
 
 @_app.post("/api/gym/start")
@@ -440,7 +463,7 @@ async def start_workout(request: Request):
         w = {"date": today.isoformat(), "title": "Workout", "exercises": []}
     else:
         p, i, week = _day_of(body)
-        w = {"date": today.isoformat(), "title": gymread.label(p["days"][i]), "slot": gym.slot(p, week, i, today), "exercises": gym.planned(p, i, week)}
+        w = {"date": today.isoformat(), "title": gymread.label(p["days"][i]), "slot": gym.slot(p, week, i, today), "exercises": recovery.for_day(gym.planned(p, i, week), s.get("eased", {}), today, i, week)}
         going = next((x for x in s.workouts(finished=False) if x["slot"] == w["slot"]), None)
         if going:
             return _workout(going["id"])

@@ -24,8 +24,10 @@ week) and works the night out again each time. Resting heart rate is the lowest 
 its own. Times use the NAS's time zone, unless "Record metadata in payload" is on in Life Dashboard.
 
 **Today** (`core/today.py`) puts the running plan, the gym plan and what was recorded together
-by date. Where both plans have gym days, the gym plan's own weekdays are used. "How much
-you've done" is minutes of training in the last seven days against the four weeks before.
+by date. Where both plans have gym days, the gym plan's own weekdays are used. "Recovery"
+(`core/recovery.py`) sets last night's sleep, its resting heart rate, seven days of training and how you feel against
+your usual, in words. When two or more are off it offers an easier day: a hard run becomes an easy one about as long, a
+workout loses one set of each exercise. That's kept by date (`eased`), so the plan itself never changes.
 
 **The plan** is read from pasted text by `core/plan.py`: a table with a row for each
 week, or lines like "Week 1" and "Tue: 30 min easy". Runs tick themselves off when

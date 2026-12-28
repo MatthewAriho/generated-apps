@@ -108,7 +108,7 @@ let gday = null;
 SCREENS["gym-day"] = {
   draw() {
     const d = gday, ready = !!d.exercises;
-    setView(`${band(ready ? d.title : "Workout", ready ? `<p class="big" style="font-size:30px">${plural(d.exercises.length, "exercise")}</p><p class="soft" style="margin-top:4px">About ${d.minutes} min</p>` : "", { pushed: true })}
+    setView(`${band(ready ? d.title : "Workout", ready ? `<p class="big" style="font-size:30px">${plural(d.exercises.length, "exercise")}</p><p class="soft" style="margin-top:4px">About ${d.minutes} min${d.eased ? ", with one set fewer of each today" : ""}</p>` : "", { pushed: true })}
       <main class="body" id="body">${ready ? `<div class="pad">${bodies(d)}<div class="rows plain">${d.exercises.map((e) =>
         line(e.name, facts(e.plan, e.note), `<span class="val">${esc(e.load)}</span>${chev()}`, "lift", `data-name="${esc(e.name)}"`)).join("")}</div></div>` : ""}</main>
       ${ready ? `<footer class="foot">${d.workout ? button("Open what you did", "open-workout", "", `data-id="${d.workout}"`) : ""}${button(d.workout ? "Do it again" : "Start workout", "gym-start", "main", `data-i="${d.i}" data-week="${d.week}"`)}</footer>` : ""}`);
