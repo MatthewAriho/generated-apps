@@ -6,11 +6,17 @@ Port 8320, `/stride`.
     source ~/venv/bin/activate   # the one your other apps use
     cd stride && ./deploy.sh     # not with sudo
 
-Your runs, workouts, sessions and Strava connection are in `~/.stride`.
+Your runs, workouts, sessions, weight and connections are in `~/.stride`.
 
 **Strava:** Settings, Connect Strava, and follow the three steps. Where you ran is
 never asked for or kept, because the app's address is public. If Strava refuses the
 address, “Connect without the domain” goes through `localhost`, which it always takes.
+
+**Weight** (Progress, Body) is typed in, or comes from Withings (`core/withings.py`, weight and body
+fat only; it needs a free app from developer.withings.com). Where a day has both, the scale's counts.
+Because the address is public, it's only given to devices where your code was typed (`core/lock.py`), and
+"Download everything" leaves it out elsewhere. After five wrong codes there's one try each 15 minutes.
+Forgot the code: `python3 set_code.py` on the NAS.
 
 **Today** (`core/today.py`) puts the running plan, the gym plan and what was recorded together
 by date. Where both plans have gym days, the gym plan's own weekdays are used. "How much
@@ -44,7 +50,7 @@ splits the rest.
 
 **Copies** (`core/backup.py`): one a day in `~/.stride/backups`, every day for two weeks and
 then one a month for a year. "Download everything" in Settings gives a zip with `stride.json`,
-which can be brought back, and tables for Excel. It leaves out the Strava key.
+which can be brought back, and tables for Excel. It leaves out the Strava and Withings keys.
 
 **The timer** is one sound file for the whole session, made by `core/track.py` from
 the recordings in `cues/`. A phone keeps sound going with the screen off, and

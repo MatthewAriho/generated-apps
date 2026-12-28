@@ -4,7 +4,7 @@
 
 const progOf = () => localStorage.getItem("stride-progress") || "runs";
 const gymTab = () => localStorage.getItem("stride-gymtab") || "lifts";
-const progSeg = () => `<div style="padding-top:8px">${seg("Progress in", "prog", [["runs", "Runs"], ["gym", "Gym"]], progOf())}</div>`;
+const progSeg = () => `<div style="padding-top:8px">${seg("Progress in", "prog", [["runs", "Runs"], ["gym", "Gym"], ["body", "Body"]], progOf())}</div>`;
 const gymTabs = () => `<div class="subtabs" role="group" aria-label="Show">${[["lifts", "Lifts"], ["blocks", "Blocks"], ["muscles", "Muscles"]].map(([k, n]) => `<button data-act="gym-tab" data-v="${k}" aria-pressed="${gymTab() === k}">${n}</button>`).join("")}</div>`;
 ACT.prog = (el) => { localStorage.setItem("stride-progress", el.dataset.v); SCREENS.progress.draw(); SCREENS.progress.load(); };
 ACT["gym-tab"] = (el) => { localStorage.setItem("stride-gymtab", el.dataset.v); gymProgress.draw(); gymProgress.load(); };

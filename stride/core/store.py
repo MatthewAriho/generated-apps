@@ -18,8 +18,10 @@ CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, source TEXT NOT NULL, name
 CREATE INDEX IF NOT EXISTS runs_start ON runs(start);
 CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL, title TEXT NOT NULL, slot TEXT, done TEXT,
   imported INTEGER NOT NULL DEFAULT 0, exercises TEXT NOT NULL, source TEXT);
+CREATE TABLE IF NOT EXISTS weights (id TEXT PRIMARY KEY, source TEXT NOT NULL, at TEXT NOT NULL, kg REAL NOT NULL, fat REAL);
 """
 NOW = "strftime('%Y-%m-%dT%H:%M:%f', 'now')"
+WEIGHT_FIELDS = ("id", "source", "at", "kg", "fat")
 RUN_FIELDS = ("id", "source", "name", "start", "metres", "seconds", "heart", "heart_max", "climb")
 
 
@@ -39,7 +41,7 @@ class Store:
                 db.execute("ALTER TABLE workouts ADD COLUMN source TEXT")  # which block of which spreadsheet
             if new:
                 db.execute("INSERT INTO sessions (name, plan) VALUES ('', ?)", (json.dumps(sessions.EXAMPLE),))
-        os.chmod(str(self.path), 0o600)  # the Strava key is in here
+        os.chmod(str(self.path), 0o600)  # the keys to Strava and Withings are in here
         self.names_changed()
 
     def names_changed(self):
@@ -124,6 +126,28 @@ class Store:
     def delete_runs(self, ids):
         with self._db() as db:
             db.executemany("DELETE FROM runs WHERE id = ?", [(i,) for i in ids])
+
+    # ── weight ──
+    def weights(self) -> list[dict]:
+        with self._db() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM weights ORDER BY at DESC")]
+
+    def save_weight(self, w):
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO weights (id, source, at, kg, fat) VALUES (?, ?, ?, ?, ?)", [w[f] for f in WEIGHT_FIELDS])
+
+    def sync_weights(self, source, since, found) -> int:
+        """`found` is all `source` has since then: what's no longer in it goes. Returns how many are new."""
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            had = {r["id"] for r in db.execute("SELECT id FROM weights WHERE source = ?", (source,))}
+            db.execute("DELETE FROM weights WHERE source = ? AND at >= ?", (source, since))
+            db.executemany("INSERT OR REPLACE INTO weights (id, source, at, kg, fat) VALUES (?, ?, ?, ?, ?)", [[w[f] for f in WEIGHT_FIELDS] for w in found])
+        return len({w["id"] for w in found} - had)
+
+    def delete_typed_weight(self, wid) -> int:
+        with self._db() as db:
+            return db.execute("DELETE FROM weights WHERE id = ? AND source = 'typed'", (wid,)).rowcount
 
     # ── workouts ──
     def workouts(self, finished=True) -> list[dict]:

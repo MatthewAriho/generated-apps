@@ -12,10 +12,10 @@ from datetime import date, datetime, timedelta
 
 from . import lifts
 from .gym import pretty
-from .store import RUN_FIELDS
+from .store import RUN_FIELDS, WEIGHT_FIELDS
 
-# Never in the download: the key to your Strava account, and half-finished work.
-PRIVATE = re.compile(r"^strava|^gym_(waiting|import)$")
+# Never in the download: the keys to your accounts and health data, and half-finished work.
+PRIVATE = re.compile(r"^strava|^withings|^health|^gym_(waiting|import)$")
 COLUMNS = {"sessions": ("id", "name", "plan", "used", "created"), "runs": RUN_FIELDS + ("streams",),
            "workouts": ("id", "date", "title", "slot", "done", "imported", "source", "exercises")}
 JSON_IN = {"sessions": ["plan"], "runs": ["streams"], "workouts": ["exercises"]}
@@ -66,11 +66,13 @@ def _table(rows) -> str:
     return "\ufeff" + out.getvalue()  # so Excel reads ° and × right
 
 
-def pack(store) -> bytes:
-    """A zip: stride.json has everything and can be brought back; the two tables open in Excel or Sheets."""
+def pack(store, body=False) -> bytes:
+    """A zip: stride.json has everything and can be brought back; the two tables open in Excel or Sheets.
+    Anyone with the address can download it, so weight is only there with `body`: from an unlocked device."""
     with store._db() as db:
         db.execute("BEGIN")
         all_ = {t: [dict(r) for r in db.execute(f"SELECT {', '.join(c)} FROM {t} ORDER BY id")] for t, c in COLUMNS.items()}
+        weights = [dict(r) for r in db.execute("SELECT * FROM weights ORDER BY at")]
         settings = {k: json.loads(v) for k, v in db.execute("SELECT key, value FROM settings") if not PRIVATE.search(k)}
     for t, fields in JSON_IN.items():
         for r in all_[t]:
@@ -86,9 +88,12 @@ def pack(store) -> bytes:
         [r["start"], r["name"], round(r["metres"] / 1000, 3), round(r["seconds"]), r["heart"], r["heart_max"], r["climb"]] for r in sorted(all_["runs"], key=lambda r: r["start"])]
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("stride.json", json.dumps({"app": "stride", "version": 1, "made": datetime.now().isoformat(timespec="seconds"), "settings": settings, **all_}, ensure_ascii=False))
+        z.writestr("stride.json", json.dumps({"app": "stride", "version": 1, "made": datetime.now().isoformat(timespec="seconds"), "settings": settings, **all_, **({"weights": weights} if body else {})}, ensure_ascii=False))
         z.writestr("gym sets.csv", _table(sets))
         z.writestr("runs.csv", _table(ran))
+        if body:
+            z.writestr("weight.csv", _table([["date", "time", "kg", "body fat %", "from"]] + [
+                [w["at"][:10], "" if w["source"] == "typed" else w["at"][11:16], round(w["kg"], 2), w["fat"], w["source"]] for w in weights]))
     return out.getvalue()
 
 
@@ -109,6 +114,11 @@ def unpack(data) -> dict:
             date.fromisoformat(r["start"][:10])
             if not (isinstance(r["id"], str) and isinstance(r["name"], str) and r["metres"] + r["seconds"] >= 0):
                 raise ValueError
+        for w in got.get("weights") or []:
+            date.fromisoformat(w["at"][:10])
+            datetime.fromisoformat(w["at"])
+            if not (isinstance(w["id"], str) and w["source"] in ("typed", "withings") and 0 < w["kg"] < 1000 and (w["fat"] is None or 0 <= w["fat"] <= 100)):
+                raise ValueError
         if not all(isinstance(s["plan"], dict) for s in got["sessions"]):
             raise ValueError
     except (zipfile.BadZipFile, KeyError, TypeError, ValueError, AttributeError, OSError, RuntimeError):
@@ -127,8 +137,9 @@ def about(got) -> dict:
     return {"made": made, "workouts": len(got["workouts"]), "runs": len(got["runs"])}
 
 
-def restore(store, got):
-    """Puts back what's in a download in place of what's here, after keeping a copy of that. Strava stays connected."""
+def restore(store, got, body=False):
+    """Puts back what's in a download in place of what's here, after keeping a copy of that. Strava stays connected.
+    Weight only changes with `body`, from an unlocked device."""
     kept = copy(store, f"before-restore-{datetime.now():%Y-%m-%d-%H%M%S}")
     with store._db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -138,6 +149,9 @@ def restore(store, got):
                 r = {**r, **{f: json.dumps(r[f]) if r.get(f) is not None else None for f in JSON_IN[t]}}
                 use = [c for c in columns if r.get(c) is not None]
                 db.execute(f"INSERT INTO {t} ({', '.join(use)}) VALUES ({', '.join('?' * len(use))})", [r[c] for c in use])
+        if body and got.get("weights") is not None:
+            db.execute("DELETE FROM weights")
+            db.executemany("INSERT OR REPLACE INTO weights (id, source, at, kg, fat) VALUES (?, ?, ?, ?, ?)", [[w[f] for f in WEIGHT_FIELDS] for w in got["weights"]])
         for (k,) in db.execute("SELECT key FROM settings").fetchall():
             if not PRIVATE.search(k) or k.startswith("gym_"):
                 db.execute("DELETE FROM settings WHERE key = ?", (k,))

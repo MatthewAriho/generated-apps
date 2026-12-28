@@ -334,6 +334,7 @@ let prog = null;
 SCREENS.progress = {
   draw() {
     if (progOf() === "gym") return gymProgress.draw();
+    if (progOf() === "body") return bodyPage.draw();
     if (!prog) return setView(`${band("Progress", "")}<main class="body" id="body"></main>`);
     if (!prog.any) return setView(`${band("Progress", "")}<main class="body" id="body"><div class="pad">${progSeg()}</div>${empty("Nothing to show yet", "Your weekly distance and speed show here once your runs are in.", prog.strava ? "" : getRuns)}</main>`);
     const s = prog.speed, now = prog.weeks[prog.weeks.length - 1].km;
@@ -362,6 +363,7 @@ SCREENS.progress = {
   },
   async load() {
     if (progOf() === "gym") return gymProgress.load();
+    if (progOf() === "body") return bodyPage.load();
     try { prog = await api("progress"); if (shown() === "progress" && progOf() === "runs") this.draw(); } catch (e) { if (!prog) setBody("progress", failed(e, "again")); }
   },
 };
@@ -383,7 +385,7 @@ SCREENS.settings = {
       ${group("", ['<button class="row do" data-act="import">Bring in runs from a file</button>'], "<p>Strava’s activities.csv, Samsung Health’s exercise file, or a table with date, distance in km and time.</p>")}
       ${group("Backups", [`<div class="row"><span class="name">Copy on the NAS<span class="sub">Made each day, and thinned out as they age</span></span><span class="val">${esc(conf.backup || "Not yet")}</span></div>`,
         `<a class="row do" href="${API}/backup" download>Download everything</a>`, '<button class="row do" data-act="restore">Bring back a download</button>'],
-        "<p>If the NAS fails, its copies go with it. Keep a download on your computer or in Drive now and then. It opens in Excel too.</p>")}
+        "<p>If the NAS fails, its copies go with it. Keep a download on your computer or in Drive now and then. It opens in Excel too. Your weight is only in it if this device has typed your code.</p>")}
       ${group("App", [themeRow(), ...appRows()])}` : ""}</main>`);
   },
   async load() { try { conf = await api("settings"); if (shown() === "settings") this.draw(); } catch (e) { if (!conf) setBody("settings", failed(e, "again")); } },
@@ -486,8 +488,13 @@ pushPage = function (name) {            // eslint-disable-line no-func-assign
 };
 applyTheme();
 show("today");
-const came = new URLSearchParams(location.search).get("strava");
+const came = new URLSearchParams(location.search).get("strava"), weighed = new URLSearchParams(location.search).get("withings");
 if (came) {
   history.replaceState(null, "", "/stride/");
   if (came === "yes") { show("runs"); sync(); } else problem(new Error("Strava didn’t connect. Check the codes and the callback domain."));
+} else if (weighed) {
+  history.replaceState(null, "", "/stride/");
+  localStorage.setItem("stride-progress", "body");
+  show("progress");
+  sync(true);
 } else sync(true);
