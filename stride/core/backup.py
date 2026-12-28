@@ -12,7 +12,7 @@ from datetime import date, datetime, timedelta
 
 from . import lifts
 from .gym import pretty
-from .store import RUN_FIELDS, WEIGHT_FIELDS
+from .store import NIGHT_FIELDS, RUN_FIELDS, WEIGHT_FIELDS
 
 # Never in the download: the keys to your accounts (health_ was a code Stride briefly had), and half-finished work.
 PRIVATE = re.compile(r"^strava|^withings|^health|^gym_(waiting|import)$")
@@ -72,6 +72,7 @@ def pack(store) -> bytes:
         db.execute("BEGIN")
         all_ = {t: [dict(r) for r in db.execute(f"SELECT {', '.join(c)} FROM {t} ORDER BY id")] for t, c in COLUMNS.items()}
         weights = [dict(r) for r in db.execute("SELECT * FROM weights ORDER BY at")]
+        nights = [dict(r) for r in db.execute("SELECT * FROM nights ORDER BY day")]
         settings = {k: json.loads(v) for k, v in db.execute("SELECT key, value FROM settings") if not PRIVATE.search(k)}
     for t, fields in JSON_IN.items():
         for r in all_[t]:
@@ -87,9 +88,10 @@ def pack(store) -> bytes:
         [r["start"], r["name"], round(r["metres"] / 1000, 3), round(r["seconds"]), r["heart"], r["heart_max"], r["climb"]] for r in sorted(all_["runs"], key=lambda r: r["start"])]
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("stride.json", json.dumps({"app": "stride", "version": 1, "made": datetime.now().isoformat(timespec="seconds"), "settings": settings, **all_, "weights": weights}, ensure_ascii=False))
+        z.writestr("stride.json", json.dumps({"app": "stride", "version": 1, "made": datetime.now().isoformat(timespec="seconds"), "settings": settings, **all_, "weights": weights, "nights": nights}, ensure_ascii=False))
         z.writestr("gym sets.csv", _table(sets))
         z.writestr("runs.csv", _table(ran))
+        z.writestr("sleep.csv", _table([["woke up on", "asleep from", "to", "hours asleep", "resting heart rate"]] + [[n["day"], n["start"], n["end"], round(n["asleep"], 2), n["pulse"]] for n in nights]))
         z.writestr("weight.csv", _table([["date", "time", "kg", "body fat %", "from"]] + [
             [w["at"][:10], "" if w["source"] == "typed" else w["at"][11:16], round(w["kg"], 2), w["fat"], w["source"]] for w in weights]))
     return out.getvalue()
@@ -116,6 +118,12 @@ def unpack(data) -> dict:
             date.fromisoformat(w["at"][:10])
             datetime.fromisoformat(w["at"])
             if not (isinstance(w["id"], str) and w["source"] in ("typed", "withings") and 0 < w["kg"] < 1000 and (w["fat"] is None or 0 <= w["fat"] <= 100)):
+                raise ValueError
+        for n in got.get("nights") or []:
+            date.fromisoformat(n["day"])
+            datetime.fromisoformat(n["start"])
+            datetime.fromisoformat(n["end"])
+            if not (0 < n["asleep"] <= 24 and (n["pulse"] is None or 0 < n["pulse"] < 300)):
                 raise ValueError
         if not all(isinstance(s["plan"], dict) for s in got["sessions"]):
             raise ValueError
@@ -149,6 +157,9 @@ def restore(store, got):
         if got.get("weights") is not None:  # older downloads have none
             db.execute("DELETE FROM weights")
             db.executemany("INSERT OR REPLACE INTO weights (id, source, at, kg, fat) VALUES (?, ?, ?, ?, ?)", [[w[f] for f in WEIGHT_FIELDS] for w in got["weights"]])
+        if got.get("nights") is not None:
+            db.execute("DELETE FROM nights")
+            db.executemany('INSERT OR REPLACE INTO nights (day, start, "end", asleep, pulse) VALUES (?, ?, ?, ?, ?)', [[n[f] for f in NIGHT_FIELDS] for n in got["nights"]])
         for (k,) in db.execute("SELECT key FROM settings").fetchall():
             if not PRIVATE.search(k) or k.startswith("gym_"):
                 db.execute("DELETE FROM settings WHERE key = ?", (k,))

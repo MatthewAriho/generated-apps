@@ -12,9 +12,14 @@ Your runs, workouts, sessions, weight and connections are in `~/.stride`.
 never asked for or kept, because the app's address is public. If Strava refuses the
 address, “Connect without the domain” goes through `localhost`, which it always takes.
 
-**Weight** (Progress, Body) is typed in, or comes from Withings (`core/withings.py`, weight and body
-fat only; it needs a free app from developer.withings.com). Where a day has both, the scale's counts.
-Like everything else here, anyone with the address can see it.
+**Progress, Body** (`core/body.py`, `static/body.js`) has weight, body fat, sleep and resting heart rate.
+Weight and body fat are typed in, or come from Withings (`core/withings.py`, nothing else is asked for; it needs a
+free app from developer.withings.com). Where a day has both, the scale's counts. "Usual" is where eight in ten of the
+60 days before this week were. Like everything else here, anyone with the address can see it.
+
+Sleep and heart rate wait for a phone app that can read Health Connect. It sends them to `/stride/api/body/nights` as
+`{"sleep": [{"start", "end", "asleep": minutes}], "heart": [{"at", "bpm"}]}`, times with their offset; sending a night
+again corrects it. `core/nights.py` joins broken nights and takes the lowest half hour as the resting heart rate.
 
 **Today** (`core/today.py`) puts the running plan, the gym plan and what was recorded together
 by date. Where both plans have gym days, the gym plan's own weekdays are used. "How much

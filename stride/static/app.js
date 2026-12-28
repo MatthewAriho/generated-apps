@@ -383,6 +383,10 @@ SCREENS.settings = {
           '<button class="row do" data-act="sync">Check now</button>', '<button class="row do" data-act="disconnect">Disconnect Strava</button>']
         : ['<button class="row do" data-act="strava">Connect Strava</button>'], conf.problem ? `<p>${esc(conf.problem)}</p>` : "")}
       ${group("", ['<button class="row do" data-act="import">Bring in runs from a file</button>'], "<p>Strava’s activities.csv, Samsung Health’s exercise file, or a table with date, distance in km and time.</p>")}
+      ${group("Your weight", conf.withings ? [`<div class="row"><span class="name">Withings</span><span class="val">Connected</span></div>`,
+          `<div class="row"><span class="name">Last checked</span><span class="val">${conf.weighed ? ago(conf.weighed) : "never"}</span></div>`,
+          '<button class="row do" data-act="body-sync">Check now</button>', '<button class="row do" data-act="withings-off">Disconnect Withings</button>']
+        : ['<button class="row do" data-act="withings">Connect Withings</button>'], conf.withings_problem ? `<p>${esc(conf.withings_problem)}</p>` : "")}
       ${group("Backups", [`<div class="row"><span class="name">Copy on the NAS<span class="sub">Made each day, and thinned out as they age</span></span><span class="val">${esc(conf.backup || "Not yet")}</span></div>`,
         `<a class="row do" href="${API}/backup" download>Download everything</a>`, '<button class="row do" data-act="restore">Bring back a download</button>'],
         "<p>If the NAS fails, its copies go with it. Keep a download on your computer or in Drive now and then. It opens in Excel too.</p>")}

@@ -19,9 +19,11 @@ CREATE INDEX IF NOT EXISTS runs_start ON runs(start);
 CREATE TABLE IF NOT EXISTS workouts (id INTEGER PRIMARY KEY, date TEXT NOT NULL, title TEXT NOT NULL, slot TEXT, done TEXT,
   imported INTEGER NOT NULL DEFAULT 0, exercises TEXT NOT NULL, source TEXT);
 CREATE TABLE IF NOT EXISTS weights (id TEXT PRIMARY KEY, source TEXT NOT NULL, at TEXT NOT NULL, kg REAL NOT NULL, fat REAL);
+CREATE TABLE IF NOT EXISTS nights (day TEXT PRIMARY KEY, start TEXT NOT NULL, "end" TEXT NOT NULL, asleep REAL NOT NULL, pulse REAL);
 """
 NOW = "strftime('%Y-%m-%dT%H:%M:%f', 'now')"
 WEIGHT_FIELDS = ("id", "source", "at", "kg", "fat")
+NIGHT_FIELDS = ("day", "start", "end", "asleep", "pulse")
 RUN_FIELDS = ("id", "source", "name", "start", "metres", "seconds", "heart", "heart_max", "climb")
 
 
@@ -148,6 +150,19 @@ class Store:
     def delete_typed_weight(self, wid) -> int:
         with self._db() as db:
             return db.execute("DELETE FROM weights WHERE id = ? AND source = 'typed'", (wid,)).rowcount
+
+    # ── sleep ──
+    def nights(self) -> list[dict]:
+        with self._db() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM nights ORDER BY day")]
+
+    def save_nights(self, nights) -> int:
+        """Sent again, a night is corrected; without heart rates, the one worked out before stays."""
+        with self._db() as db:
+            before = db.execute("SELECT COUNT(*) FROM nights").fetchone()[0]
+            db.executemany('INSERT INTO nights (day, start, "end", asleep, pulse) VALUES (?, ?, ?, ?, ?) ON CONFLICT(day) DO UPDATE SET start = excluded.start, '
+                           '"end" = excluded."end", asleep = excluded.asleep, pulse = COALESCE(excluded.pulse, pulse)', [[n[f] for f in NIGHT_FIELDS] for n in nights])
+            return db.execute("SELECT COUNT(*) FROM nights").fetchone()[0] - before
 
     # ── workouts ──
     def workouts(self, finished=True) -> list[dict]:

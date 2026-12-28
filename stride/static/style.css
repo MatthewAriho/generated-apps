@@ -238,3 +238,10 @@ body { font-variant-numeric: tabular-nums; }
 .split.wide strong.pairof { width: auto; min-width: 62px; white-space: nowrap; } .pairof .sub { display: inline-block; min-width: 26px; margin-left: 6px; font-weight: 400; }
 @media (max-width: 360px) { .plain text, .plain .lab, .zoom text { font-size: 16px; } .shades { gap: 4px 10px; } .bodymap { gap: 12px; } .way { gap: 4px; } .way > svg { margin-left: -13px; } .way .sub { letter-spacing: -.01em; } .told .sub { white-space: nowrap; } }
 .pairs h2 { margin: 18px 0 0; font-size: 18px; } .pairs svg { margin-top: 4px; }
+
+/* Body: weight, body fat, sleep, resting heart rate */
+.zoom .each { fill: var(--soft); stroke: none; } .zoom .night { opacity: 1; } .zoom .usual { fill: var(--accent); opacity: .14; }
+.keyed { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 4px; font-size: 14px; color: var(--muted); } .keyed span { display: flex; align-items: center; gap: 6px; }
+.keyed i { flex: none; width: 18px; } .keyed .k-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--soft); } .keyed .k-line { border-top: 3px solid var(--accent); } .keyed .k-dots { border-top: 3px dotted var(--accent); }
+.keyed .k-area { height: 12px; border-radius: 3px; background: var(--accent); opacity: .2; }
+.btns.stack { flex-direction: column; width: 100%; } .btns.stack .btn { flex: none; width: 100%; }
