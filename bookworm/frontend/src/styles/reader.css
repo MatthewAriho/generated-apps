@@ -24,6 +24,8 @@ footer.reader-bar { bottom: 0; display: flex; align-items: center; gap: 4px; pad
    out of it sideways and the wrapper clips them. Hidden here blanks every page
    after the first. */
 .pages-wrapper { position: absolute; inset: 0; overflow: hidden; user-select: text; -webkit-user-select: text; }
+/* A finger picks words with components/picker.ts, which says why. */
+@media (pointer: coarse) { .pages-wrapper { user-select: none; -webkit-user-select: none; } }
 /* A book that names no font gets a book face, not the app’s. */
 .pages-inner { font-family: Literata, Georgia, serif; height: 100%; column-fill: auto; box-sizing: border-box; overflow: visible; transition: transform .25s ease; overflow-wrap: break-word; }
 .pages-inner img { max-width: 100%; height: auto; }
@@ -44,13 +46,38 @@ footer.reader-bar { bottom: 0; display: flex; align-items: center; gap: 4px; pad
 .rsheet > .row.do { margin-top: 8px; justify-content: center; }
 #ann-comment-selected { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 
-.annotation-picker { position: fixed; z-index: 150; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); display: flex; align-items: center; padding: 4px 6px;
+.annotation-picker { position: absolute; z-index: 30; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); display: flex; align-items: center; padding: 4px 6px;
   border-radius: 14px; background: var(--surface); box-shadow: 0 0 0 1px var(--line), 0 6px 24px rgb(0 0 0 / .3);
   transform: translate(-50%, 12px); opacity: 0; visibility: hidden; transition: opacity .15s, transform .15s, visibility .15s; }
 .annotation-picker.visible { transform: translate(-50%, 0); opacity: 1; visibility: visible; }
 .ann-color-btn { width: 48px; height: 48px; display: grid; place-items: center; }
 .ann-color-btn::before { content: ""; width: 28px; height: 28px; border-radius: 50%; background: #ffd200; }
 .ann-color-btn.green::before { background: #50c878; } .ann-color-btn.blue::before { background: #64b4f0; } .ann-color-btn.pink::before { background: #ff6496; }
+
+.ann-copy { height: 48px; padding: 0 10px; font-weight: 600; font-size: 15px; }
+
+/* Words picked with a finger, and an end to move them by */
+.pick { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.pick b { position: absolute; border-radius: 2px; background: rgb(120 165 255 / .38); }
+.pick-end { position: absolute; width: 48px; height: 48px; margin: -6px 0 0 -14px; pointer-events: auto; touch-action: none; }
+.pick-end.start { margin-left: -34px; }
+.pick-end::before { content: ""; position: absolute; left: 14px; top: 6px; width: 20px; height: 20px; border-radius: 0 50% 50% 50%; background: var(--accent); }
+.pick-end.start::before { border-radius: 50% 0 50% 50%; }
+.pick.moving .pick-end { pointer-events: none; }
+
+/* epub.js draws highlights at under a third of the pen's strength */
+.reader-epub-shell g.bw-highlight { fill-opacity: .8; mix-blend-mode: normal; }
+
+/* From one chapter to the next */
+.reader-epub-shell .epub-container { transition: opacity .13s; }
+.reader-epub-shell.turning .epub-container { opacity: 0; }
+.chapter-end { padding: 40px 24px calc(120px + env(safe-area-inset-bottom)); text-align: center; color: var(--muted); font-size: 15px; }
+.chapter-end .btn { display: block; width: 100%; max-width: 340px; margin: 14px auto 10px; }
+.pull-hint { position: absolute; z-index: 25; left: 50%; padding: 10px 18px; border-radius: 22px; background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line);
+  font-size: 15px; font-weight: 600; white-space: nowrap; max-width: calc(100% - 32px); overflow: hidden; text-overflow: ellipsis; pointer-events: none; opacity: 0; transform: translateX(-50%); transition: opacity .12s; }
+.pull-hint.below { bottom: calc(84px + env(safe-area-inset-bottom)); }
+.pull-hint.above { top: calc(76px + env(safe-area-inset-top)); }
+.pull-hint.visible { opacity: calc(.45 + .55 * var(--pulled, 0)); }
 
 .ann-image-row { margin-top: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .ann-image-preview { display: flex; align-items: center; gap: 10px; }

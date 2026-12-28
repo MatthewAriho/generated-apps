@@ -70,7 +70,7 @@ def test_service_worker_leaves_the_neighbours_alone():
 
 def test_two_highlights_in_a_chapter_get_their_own_ids():
     """Page mode called both of them "first match in chapter 3", so the second replaced the first."""
-    assert "`pages:${chapter}:${occ}:${startOffset}`" in (SRC / "components/ReaderEpub.ts").read_text()
+    assert "`pages:${chapter}:0:${p.start}`" in (SRC / "components/ReaderEpub.ts").read_text()
 
 
 def test_nothing_is_loaded_from_another_site():

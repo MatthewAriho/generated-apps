@@ -3,6 +3,9 @@ import type { Book } from "../api";
 import { books as booksApi, progress as progressApi } from "../api";
 import { icon, iconButton, paintStatusBar, problem, snack, worm } from "../family";
 import { startClock, takeStretch, touchClock } from "../readingClock";
+import { findPassage, placeOf, rangeOf, readWords, textOf, type Words } from "./passage";
+import { dropPick, edgeOf, onTouchScreen, picked, pickedLines, Picker, redrawPick, type Picked } from "./picker";
+import { drawChapterEnd, watchPull, type Turning } from "./chapterTurn";
 import { applyReaderChrome, readerFoot } from "./readerChrome";
 import { typeRows } from "./TypeControls";
 import literata from "../styles/fonts/literata-latin-wght-normal.woff2?url";
@@ -100,8 +103,10 @@ export function renderEpubReader(): string {
 
     <div class="annotation-picker" id="annotation-picker" role="group" aria-label="Highlight colour">
       ${["yellow", "green", "blue", "pink"].map((c) => `<button type="button" class="ann-color-btn ${c}" data-color="${c}" aria-label="${c}"></button>`).join("")}
+      <button type="button" class="ann-copy" id="ann-copy">Copy</button>
       <button type="button" class="ib" id="ann-remove" aria-label="Cancel">${icon("x")}</button>
     </div>
+    <div class="pull-hint" id="pull-hint" aria-hidden="true"></div>
 
     <section class="rsheet" id="ann-comment-sheet" aria-label="Note">${sheetTop("Note")}
       <p class="hl"><q id="ann-comment-selected"></q></p>
@@ -114,7 +119,7 @@ export function renderEpubReader(): string {
           <button type="button" class="small quiet" id="ann-image-remove">Remove</button>
         </div>
       </div>
-      <div class="btns"><button type="button" class="btn" id="ann-comment-skip">Skip</button><button type="button" class="btn main" id="ann-comment-save">Save note</button></div>
+      <div class="btns"><button type="button" class="btn" id="ann-comment-skip">Cancel</button><button type="button" class="btn main" id="ann-comment-save">Save note</button></div>
       <button type="button" class="row do" id="ann-comment-remove">Remove highlight</button>
     </section>`;
 }
@@ -137,7 +142,8 @@ function themeRules() {
     "body": {
       "color": `${t.fg} !important`,
       "line-height": `${state.prefs.lineHeight} !important`,
-      "padding-top": `${margins.top}px !important`,
+      // The bar at the top lies over the page, and covered the chapter's name.
+      "padding-top": `${margins.top + (document.getElementById("reader-toolbar")?.offsetHeight ?? 0)}px !important`,
       "padding-bottom": `${margins.bottom}px !important`,
       "padding-left": `${margins.left}px !important`,
       "padding-right": `${margins.right}px !important`,
@@ -214,6 +220,7 @@ function suppressNativeSelectionMenu(doc: Document | null | undefined) {
     const s = doc.createElement("style");
     s.textContent =
       "* { -webkit-touch-callout: none !important; }\n" +
+      "@media (pointer: coarse) { * { -webkit-user-select: none !important; user-select: none !important; } }\n" +
       "img { -webkit-user-select: none !important; user-select: none !important; }";
     (doc.head || doc.documentElement).appendChild(s);
   } catch {}
@@ -481,26 +488,44 @@ function saveAnnotations(): boolean {
     return false;
   }
 }
+/** Highlights epub.js already has, and what it knows each one by. It draws them
+ *  again itself with every chapter: handing them over twice drew them twice, and
+ *  then removing one left the other behind. */
+const given = new Map<string, string>();
+
+function giveHighlight(ann: Annotation, cfi: string) {
+  try {
+    state.rendition.annotations.highlight(cfi, { ann: ann.cfi }, undefined, "bw-highlight", { fill: ANN_COLORS[ann.color] ?? ANN_COLORS.yellow });
+    given.set(ann.cfi, cfi);
+  } catch (e) { console.warn("[reader] highlight not drawn:", e); }
+}
+function takeHighlight(cfi: string) {
+  const known = given.get(cfi);
+  given.delete(cfi);
+  if (known) try { state.rendition?.annotations.remove(known, "highlight"); } catch {}
+}
 function applyAnnotations() {
   if (state.pageMode.active) { applyPagesAnnotations(); return; }
   if (!state.rendition) return;
-  state.annotations.forEach(ann => {
-    try {
-      state.rendition.annotations.highlight(
-        ann.cfi, {}, undefined, "bw-highlight", { fill: ANN_COLORS[ann.color] ?? ANN_COLORS.yellow }
-      );
-    } catch {}
-  });
+  for (const ann of state.annotations) {
+    if (given.has(ann.cfi)) continue;
+    if (ann.cfi.startsWith("epubcfi(")) { giveHighlight(ann, ann.cfi); continue; }
+    // Made while turning pages: known by its words, so its chapter has to be open.
+    for (const c of state.rendition.getContents?.() ?? []) {
+      if (c.sectionIndex !== annotationChapterIndex(ann)) continue;
+      const words = readWords(c.document.body), hit = locate(words, ann);
+      if (hit) giveHighlight(ann, c.cfiFromRange(rangeOf(words, ...hit)));
+    }
+  }
 }
 
 // ─── Pages-mode annotations (Option B has no rendition) ─────────────────────
 // Pages mode renders plain DOM, so highlights are text-anchored: an annotation
 // created here gets a pseudo-CFI "pages:<chapterIndex>:<occurrence>:<offset>" and is
-// re-anchored by finding the nth occurrence of its stored text. Annotations
-// created in scroll mode (real CFIs) are mapped by extracting the spine index
-// from the CFI's cfiBase and matching their stored text (occurrence 0).
-// Limitation: pages-created highlights are not visible in scroll mode, since
-// a text anchor can't be converted back to a real CFI.
+// found again by its words, nearest that offset. Older ones have no offset, only
+// which occurrence it was. Annotations created in scroll mode (real CFIs) are
+// mapped by extracting the spine index from the CFI's cfiBase and matching their
+// words; applyAnnotations goes the other way.
 
 function annotationChapterIndex(ann: Annotation): number | null {
   const pm = ann.cfi.match(/^pages:(\d+):(\d+)(?::\d+)?$/);
@@ -517,6 +542,11 @@ function annotationChapterIndex(ann: Annotation): number | null {
 function annotationOccurrence(ann: Annotation): number {
   const pm = ann.cfi.match(/^pages:(\d+):(\d+)(?::\d+)?$/);
   return pm ? parseInt(pm[2], 10) : 0;
+}
+
+function locate(words: Words, ann: Annotation): [number, number] | null {
+  const near = ann.cfi.match(/^pages:\d+:\d+:(\d+)$/);
+  return findPassage(words, ann.text, annotationOccurrence(ann), near ? parseInt(near[1], 10) : undefined);
 }
 
 function pagesInnerEl(): HTMLElement | null {
@@ -541,16 +571,8 @@ function applyPagesAnnotations() {
   for (const ann of state.annotations) {
     if (!ann.text) continue;
     if (annotationChapterIndex(ann) !== state.pageMode.chapterIndex) continue;
-    const full = inner.textContent ?? "";
-    const occ = annotationOccurrence(ann);
-    let idx = -1, from = 0;
-    for (let k = 0; k <= occ; k++) {
-      idx = full.indexOf(ann.text, from);
-      if (idx === -1) break;
-      from = idx + 1;
-    }
-    if (idx === -1) continue;
-    wrapTextOffsets(inner, idx, idx + ann.text.length, ann);
+    const hit = locate(readWords(inner), ann);
+    if (hit) wrapTextOffsets(inner, hit[0], hit[1], ann);
   }
 }
 
@@ -565,7 +587,8 @@ function wrapTextOffsets(inner: HTMLElement, start: number, end: number, ann: An
     const len = node.data.length;
     const s = Math.max(start - pos, 0);
     const e = Math.min(end - pos, len);
-    if (s < e) targets.push({ node, s, e });
+    // Not the gaps between paragraphs: a <mark> there adds a line of its own.
+    if (s < e && node.data.slice(s, e).trim()) targets.push({ node, s, e });
     pos += len;
     if (pos >= end) break;
   }
@@ -584,6 +607,64 @@ function wrapTextOffsets(inner: HTMLElement, start: number, end: number, ann: An
   }
 }
 
+/** Makes these words the ones a colour would highlight. */
+function stagePassage(p: Picked): boolean {
+  const text = textOf(p.words, p.start, p.end);
+  if (!text) return false;
+  let cfi: string;
+  if (state.pageMode.active) {
+    const chapter = state.pageMode.chapterIndex;
+    // The same words again are the same highlight, whichever way it was made.
+    cfi = state.annotations.find((a) => {
+      if (annotationChapterIndex(a) !== chapter || a.text !== text) return false;
+      const hit = locate(p.words, a);
+      return hit?.[0] === p.start && hit[1] === p.end;
+    })?.cfi ?? `pages:${chapter}:0:${p.start}`;
+  } else {
+    const c = (state.rendition?.getContents?.() ?? []).find((x: any) => x.document === p.words.root.ownerDocument);
+    if (!c) return false;
+    const real = c.cfiFromRange(rangeOf(p.words, p.start, p.end));
+    cfi = [...given].find(([, known]) => known === real)?.[0] ?? real;
+  }
+  state.pendingCfi = cfi;
+  state.pendingText = text;
+  state.pendingColor = null;
+  return true;
+}
+
+/** The colours, just clear of the words they're for. */
+function openPicker(lines: DOMRect[] = []) {
+  const el = document.getElementById("annotation-picker");
+  if (!el) return;
+  const page = document.getElementById("reader-page")!.getBoundingClientRect();
+  const bars = state.uiVisible, h = 56;
+  const top = page.top + (bars ? document.getElementById("reader-toolbar")!.offsetHeight : 0) + 8;
+  const bottom = page.bottom - (bars ? document.getElementById("reader-controls")!.offsetHeight : 0) - 8;
+  const seen = lines.filter((r) => r.bottom > top && r.top < bottom && r.right > page.left && r.left < page.right);
+  let y: number | null = null;
+  if (seen.length) {
+    const over = seen[0].top - h - 12, under = seen[seen.length - 1].bottom + 40; // 40 for the handles
+    y = under + h <= bottom ? under : over >= top ? over : bottom - h;
+  }
+  el.style.top = y === null ? "" : `${y - page.top}px`;
+  el.style.bottom = y === null ? "" : "auto";
+  el.classList.add("visible");
+}
+
+/** What a finger picked, in either way of reading. */
+function onPick(p: Picked | null) {
+  touchClock();
+  if (!p) { document.getElementById("annotation-picker")?.classList.remove("visible"); return; }
+  if (stagePassage(p)) openPicker(pickedLines());
+}
+
+/** Paints only while there's something picked; a tap elsewhere puts it away. */
+function putAwayPick(): boolean {
+  if (!picked() && !document.getElementById("annotation-picker")?.classList.contains("visible")) return false;
+  hideAnnotationPicker();
+  return true;
+}
+
 // If the user has a live selection inside the pages content, stage it as a
 // pending annotation and show the colour picker. Returns true if handled.
 function pagesCheckSelection(): boolean {
@@ -593,32 +674,14 @@ function pagesCheckSelection(): boolean {
   if (!inner || !sel || sel.isCollapsed || sel.rangeCount === 0) return false;
   const range = sel.getRangeAt(0);
   if (!inner.contains(range.commonAncestorContainer)) return false;
-  const text = sel.toString();
-  if (!text.trim()) return false;
-
-  // Which occurrence of this exact text does the selection start at?
-  const pre = document.createRange();
-  pre.selectNodeContents(inner);
-  pre.setEnd(range.startContainer, range.startOffset);
-  const startOffset = pre.toString().length;
-  const full = inner.textContent ?? "";
-  let occ = 0;
-  let i = full.indexOf(text);
-  while (i !== -1 && i < startOffset) { occ++; i = full.indexOf(text, i + 1); }
-
-  // The offset is what tells two highlights apart: nearly every passage is the
-  // first occurrence of its own text, so without it each new highlight in a
-  // chapter replaced the last. Older ones have no offset, and are found by text.
-  const chapter = state.pageMode.chapterIndex;
-  state.pendingCfi = state.annotations.find(a =>
-    a.text === text && a.cfi.startsWith("pages:") && annotationChapterIndex(a) === chapter && annotationOccurrence(a) === occ,
-  )?.cfi ?? `pages:${chapter}:${occ}:${startOffset}`;
-  state.pendingText = text;
-  state.pendingColor = null;
+  const words = readWords(inner);
+  const from = placeOf(words, range.startContainer, range.startOffset), to = placeOf(words, range.endContainer, range.endOffset);
+  // An end that isn't in a word, such as a whole paragraph, is found by the words.
+  const hit: [number, number] | null = from !== null && to !== null && from < to ? [from, to] : findPassage(words, sel.toString());
+  if (!hit || !stagePassage({ words, start: hit[0], end: hit[1] })) return false;
   // Same treatment as scroll mode — pages mode selects in the main document.
   captureAndClearSelection(document, sel);
-  showUI();
-  document.getElementById("annotation-picker")?.classList.add("visible");
+  openPicker();
   return true;
 }
 
@@ -828,6 +891,7 @@ function hideAnnotationPicker() {
   // Drop the painted selection along with the pending state, else it would
   // linger after the user dismisses the picker.
   clearPendingSelection();
+  dropPick();
 }
 // Set whenever a panel/sheet is opened from a touch gesture; the browser's
 // synthetic post-tap click would otherwise land on the reader-overlay and
@@ -845,21 +909,18 @@ function openCommentSheet() {
   // Editing an existing highlight keeps its picture unless the user removes it.
   state.pendingImage = existing?.image ?? null;
   syncPendingImageUI();
-  const known = !!existing;
-  document.getElementById("ann-comment-remove")!.hidden = !known;
-  document.getElementById("ann-comment-skip")!.textContent = known ? "Cancel" : "Skip";
   sel?.parentElement?.setAttribute("class", `hl ${state.pendingColor ?? ""}`);
   openPanel("ann-comment-sheet");
 }
 
 // ─── Annotation commit ───────────────────────────────────────────────────────
 
-function commitAnnotation(note: string) {
-  if (!state.pendingCfi || !state.pendingColor) return;
+function commitAnnotation(note: string): boolean {
+  if (!state.pendingCfi || !state.pendingColor) return false;
   const { pendingCfi: cfi, pendingColor: color, pendingText: text, pendingImage: image } = state;
   const previous = state.annotations;
   state.annotations = state.annotations.filter(a => a.cfi !== cfi);
-  try { state.rendition?.annotations.remove(cfi, "highlight"); } catch {}
+  takeHighlight(cfi);
   state.annotations.push(image ? { cfi, color, text, note, image } : { cfi, color, text, note });
   if (!saveAnnotations()) {
     // Almost always the localStorage quota, and almost always an attached
@@ -867,23 +928,22 @@ function commitAnnotation(note: string) {
     // highlight was saved, and say which part failed.
     state.annotations = previous;
     saveAnnotations();
+    applyAnnotations();
     problem(new Error(image
       ? "Couldn’t save it, storage full. Try it without the picture."
       : "Couldn’t save the highlight, storage full."));
     hideAnnotationPicker();
     closeAllPanels();
-    return;
+    return false;
   }
   if (state.pageMode.active) {
-    applyPagesAnnotations();
     try { document.getSelection()?.removeAllRanges(); } catch {}
   }
-  try {
-    state.rendition?.annotations.highlight(cfi, {}, undefined, "bw-highlight", { fill: ANN_COLORS[color] });
-  } catch {}
+  applyAnnotations();
   hideAnnotationPicker();
   closeAllPanels();
   resetUiTimer();
+  return true;
 }
 
 // ─── Annotations list ────────────────────────────────────────────────────────
@@ -929,7 +989,11 @@ function renderAnnList() {
           }, 350));
         }
       } else if (state.rendition) {
-        state.rendition.display(cfi);
+        const ann = state.annotations.find(a => a.cfi === cfi), chapter = ann ? annotationChapterIndex(ann) : null;
+        const real = given.get(cfi) ?? (cfi.startsWith("epubcfi(") ? cfi : null);
+        if (real) showPassage(real);
+        // Made while turning pages: its place is known once its chapter is open.
+        else if (chapter !== null) showChapter(chapter).then(() => { const now = given.get(cfi); if (now) showPassage(now); });
       }
       closeAllPanels();
     })
@@ -948,7 +1012,7 @@ function renderAnnList() {
       const cfi = (btn as HTMLElement).dataset.cfi!;
       state.annotations = state.annotations.filter(a => a.cfi !== cfi);
       saveAnnotations();
-      try { state.rendition?.annotations.remove(cfi, "highlight"); } catch {}
+      takeHighlight(cfi);
       if (state.pageMode.active) applyPagesAnnotations();
       renderAnnList();
     })
@@ -1129,6 +1193,20 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
   let touchStartX = 0, touchStartY = 0, touchStartTime = 0;
   let lastTouchNav = 0;
 
+  let turnedAt = 0;
+  const picker = onTouchScreen() ? new Picker({
+    doc: document, root: pagesInnerEl, host: () => state.pageMode.container, changed: onPick,
+    // Held at a side, a passage goes on over the page.
+    edge: (x) => {
+      const way = edgeOf(x, window.innerWidth, 20), pm = state.pageMode, to = pm.currentPage + way;
+      if (!way || Date.now() - turnedAt < 900 || to < 0 || to >= pm.totalPageCount) return false;
+      turnedAt = Date.now();
+      setCustomPage(to);
+      return false; // it slides: drawn again when it gets there
+    },
+  }) : null;
+  inner.addEventListener("transitionend", (e) => { if (e.target === inner) redrawPick(); });
+
   const selectionInInner = (): boolean => {
     const sel = document.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
@@ -1143,6 +1221,7 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
 
   wrapper.addEventListener("touchend", (e: TouchEvent) => {
     lastTouchNav = Date.now();
+    if (picker?.busy || (e.target as HTMLElement).closest?.(".pick-end")) return;
 
     // Long-press selection ends with a touchend: give the browser a beat to
     // finalize the selection, then offer the highlight picker.
@@ -1154,6 +1233,8 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
     const dx = e.changedTouches[0].clientX - touchStartX;
     const dy = e.changedTouches[0].clientY - touchStartY;
     const dt = Date.now() - touchStartTime;
+
+    if (dt < 400 && picker && putAwayPick()) return;
 
     // Swipe
     if (dt < 400 && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 2) {
@@ -1413,6 +1494,65 @@ function navigateToTocItem(href: string) {
 // No overlay, no touch hacks. Links just work.
 // ═══════════════════════════════════════════════════════════════════════════════
 
+const openChapter = (): number => state.rendition?.manager?.views?.first?.()?.section?.index ?? state.lastLocationEvent?.start?.index ?? 0;
+
+/** What the contents list calls a chapter, or "" for parts it leaves out. */
+const chapterLabel = (i: number): string => {
+  let name = "";
+  const look = (items: any[]) => items.forEach((t) => { if (!name && chapterOf(t.href) === i) name = t.label?.trim() ?? ""; look(t.subitems ?? []); });
+  look(state.book?.navigation?.toc ?? []);
+  return name;
+};
+
+/** Fades to another chapter, so it's plain that the page is a new one. Scrolling
+ *  back arrives at the end, where the words before this chapter are. */
+let showing: Promise<void> | null = null;
+function showChapter(i: number, atEnd = false): Promise<void> {
+  const section = state.book?.spine?.spineItems?.[i];
+  if (!section || !state.rendition || showing) return showing ?? Promise.resolve();
+  const viewer = document.getElementById("epub-viewer"), rendition = state.rendition;
+  hideAnnotationPicker();
+  viewer?.classList.add("turning");
+  return (showing = (async () => {
+    try {
+      await new Promise((r) => setTimeout(r, 130));
+      await rendition.display(section.href);
+      const box = viewer?.querySelector<HTMLElement>(".epub-container");
+      // The chapter gets its full height a little after it's shown.
+      for (let n = 0, same = 0, was = -1; box && atEnd && n < 20 && same < 3; n++) {
+        const card = box.querySelector<HTMLElement>(".chapter-end")?.offsetHeight ?? 0;
+        same = box.scrollHeight === was ? same + 1 : 0;
+        was = box.scrollHeight;
+        box.scrollTop = was - box.clientHeight - card + 96;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    } finally {
+      showing = null;
+      viewer?.classList.remove("turning");
+    }
+  })());
+}
+
+/** Goes to a passage, and leaves it clear of the bar at the top. */
+async function showPassage(cfi: string) {
+  await state.rendition?.display(cfi);
+  const box = document.querySelector("#epub-viewer .epub-container");
+  if (box) box.scrollTop -= (document.getElementById("reader-toolbar")?.offsetHeight ?? 0) + 24;
+}
+
+/** The highlight under a tap. epub.js reports a finger touching one, which is also
+ *  how scrolling starts, and the note opened. */
+function highlightAt(e: MouseEvent): string | null {
+  const f = (e.view as Window | null)?.frameElement?.getBoundingClientRect(), x = e.clientX + (f?.left ?? 0), y = e.clientY + (f?.top ?? 0);
+  for (const g of Array.from(document.querySelectorAll<SVGElement>("#epub-viewer g.bw-highlight")).reverse()) {
+    for (const r of Array.from(g.children)) {
+      const b = r.getBoundingClientRect();
+      if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return g.dataset.ann ?? null;
+    }
+  }
+  return null;
+}
+
 async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
   const container = document.getElementById("epub-viewer")!;
   container.style.cssText = "position:absolute;inset:0;overflow:hidden;";
@@ -1425,11 +1565,35 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     });
   } catch (e) { throw unreadable(e); }
 
+  given.clear();
+
+  const turning: Turning = {
+    scroller: () => container.querySelector<HTMLElement>(".epub-container"),
+    next: (way) => {
+      const to = openChapter() + way;
+      return state.book?.spine?.spineItems?.[to] ? chapterLabel(to) : null;
+    },
+    turn: (way) => showChapter(openChapter() + way, way < 0),
+    taken: () => !!picked(),
+  };
+
   // A book's page is a document of its own and can't see the app's fonts.
   state.rendition.hooks.content.register((contents: any) => {
     const style = contents.document.createElement("style");
     style.textContent = `@font-face { font-family: Literata; src: url("${new URL(literata, location.href).href}") format("woff2"); font-weight: 200 900; }`;
     contents.document.head?.append(style);
+    suppressNativeSelectionMenu(contents.document);
+    const doc: Document = contents.document, view = () => doc.defaultView?.frameElement?.parentElement ?? null;
+    if (onTouchScreen()) new Picker({
+      doc, root: () => doc.body, host: view, changed: onPick,
+      edge: (_x, y) => {
+        const box = turning.scroller(), way = edgeOf(y, window.innerHeight), was = box?.scrollTop;
+        if (!box || !way) return false;
+        box.scrollTop += way * 12;
+        return box.scrollTop !== was;
+      },
+    });
+    watchPull(doc, turning);
   });
 
   // Register the theme BEFORE display() so sections are measured with it.
@@ -1492,6 +1656,14 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
 
   applyPrefs();
   applyAnnotations();
+  const ending = () => drawChapterEnd(turning, chapterLabel(openChapter()));
+  ending();
+  state.book.loaded.navigation.then(() => setTimeout(ending)); // once the chapters have names
+  const box = turning.scroller();
+  if (box) watchPull(box, turning);
+  box?.addEventListener("scroll", () => {
+    if (state.pendingCfi && document.getElementById("annotation-picker")?.classList.contains("visible") && picked()) openPicker(pickedLines());
+  }, { passive: true });
 
   // ── Re-apply annotations on every section render ──
   // (Theme is handled by the themes API now — injecting styles here reflowed
@@ -1503,12 +1675,7 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     // too, else they render with the new background but the book's original
     // text colour.
     pushThemeColoursToContents();
-    // Kill Chrome's "Web search" selection popup inside each section iframe
-    // (keeps selection + our highlight picker working).
-    try {
-      (state.rendition.getContents?.() ?? []).forEach((c: any) =>
-        suppressNativeSelectionMenu(c?.document));
-    } catch {}
+    ending();
   });
 
   // ── Tap anywhere (non-link, no selection) toggles the toolbar/controls ──
@@ -1520,6 +1687,9 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
       const sel = state.rendition?.getContents?.()[0]?.window?.getSelection?.()?.toString?.() ?? "";
       if (sel) return;
     } catch {}
+    if (putAwayPick()) return;
+    const hit = highlightAt(e);
+    if (hit) { openPickerForMark(hit); return; }
     if (state.uiVisible) hideUI(); else showUI();
   });
 
@@ -1555,24 +1725,15 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     // Paint our own selection, then drop the native one so Chrome's
     // "Web search" action bar dismisses. Order matters: capture before clear.
     captureAndClearSelection(contents?.document, contents?.window?.getSelection?.());
-    showUI();
-    document.getElementById("annotation-picker")?.classList.add("visible");
-  });
-
-  // ── Tap on existing highlight → show note ──
-  state.rendition.on("markClicked", (cfi: string) => {
-    const ann = state.annotations.find(a => a.cfi === cfi);
-    if (!ann) return;
-    state.pendingCfi = cfi; state.pendingColor = ann.color; state.pendingText = ann.text;
-    openCommentSheet();
+    openPicker();
   });
 
   // ── Prev/Next buttons navigate chapters in scroll mode ──
   document.getElementById("epub-prev-btn")?.addEventListener("click", () => {
-    state.rendition?.prev(); resetUiTimer();
+    turning.next(-1) !== null && showChapter(openChapter() - 1); resetUiTimer();
   });
   document.getElementById("epub-next-btn")?.addEventListener("click", () => {
-    state.rendition?.next(); resetUiTimer();
+    turning.next(1) !== null && turning.turn(1); resetUiTimer();
   });
 
   // Store cleanup handler
@@ -1674,20 +1835,21 @@ export async function initEpubReader(bookData: Book): Promise<void> {
   document.querySelectorAll(".ann-color-btn").forEach(btn =>
     btn.addEventListener("click", () => {
       if (!state.pendingCfi) return;
+      // Saved at once. It used to wait for the note, and closing that lost it.
+      const cfi = state.pendingCfi, had = state.annotations.find(a => a.cfi === cfi);
       state.pendingColor = (btn as HTMLElement).dataset.color!;
-      document.getElementById("annotation-picker")?.classList.remove("visible");
-      openCommentSheet();
+      state.pendingImage = had?.image ?? null;
+      if (commitAnnotation(had?.note ?? "")) snack("Highlighted", { action: had?.note ? "Edit note" : "Add a note", onAction: () => openPickerForMark(cfi) });
     })
   );
-  document.getElementById("ann-remove")?.addEventListener("click", () => {
-    if (state.pendingCfi) {
-      state.annotations = state.annotations.filter(a => a.cfi !== state.pendingCfi);
-      saveAnnotations();
-      try { state.rendition?.annotations.remove(state.pendingCfi, "highlight"); } catch {}
-      if (state.pageMode.active) applyPagesAnnotations();
-    }
+  document.getElementById("ann-copy")?.addEventListener("click", async () => {
+    const text = state.pendingText;
     hideAnnotationPicker();
+    try { await navigator.clipboard.writeText(text); snack("Copied"); }
+    catch { problem(new Error("Couldn’t copy that.")); }
   });
+  // The words picked may already be highlighted: this only puts the colours away.
+  document.getElementById("ann-remove")?.addEventListener("click", hideAnnotationPicker);
 
   document.getElementById("ann-comment-save")?.addEventListener("click", () => {
     const note = (document.getElementById("ann-comment-input") as HTMLTextAreaElement)?.value.trim() ?? "";
@@ -1717,15 +1879,11 @@ export async function initEpubReader(bookData: Book): Promise<void> {
     syncPendingImageUI();
   });
 
-  document.getElementById("ann-comment-skip")?.addEventListener("click", () => {
-    // On a highlight that's already there, leaving must not wipe its note.
-    if (state.annotations.some(a => a.cfi === state.pendingCfi)) { closeAllPanels(); hideAnnotationPicker(); }
-    else commitAnnotation("");
-  });
+  document.getElementById("ann-comment-skip")?.addEventListener("click", () => { closeAllPanels(); hideAnnotationPicker(); });
   document.getElementById("ann-comment-remove")?.addEventListener("click", () => {
     state.annotations = state.annotations.filter(a => a.cfi !== state.pendingCfi);
     saveAnnotations();
-    try { state.rendition?.annotations.remove(state.pendingCfi, "highlight"); } catch {}
+    takeHighlight(state.pendingCfi!);
     if (state.pageMode.active) applyPagesAnnotations();
     closeAllPanels(); hideAnnotationPicker();
   });
