@@ -67,7 +67,7 @@ def nas(tmp_path):
         def deploy(self, where, running="", healthy=None, ok=True, args=(), **extra):
             if healthy:
                 self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "ATTIC", "PUBLIC", "SUDO"))}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "ATTIC", "ACORN", "PUBLIC", "SUDO"))}
             env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
                        PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
             env.update(extra)
@@ -421,14 +421,49 @@ def test_attic_tools_are_built_and_restarted_only_when_they_change(nas):
     assert "Container Manager" in start(ok=False, NO_DOCKER="1")[1]
 
 
-def test_attic_will_not_start_in_the_open(nas):
-    app = nas.copy("attic", "one")
+def test_acorn_new_copy_replaces_the_running_one_and_stays_private(nas):
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", 8340)) == 0:
+            pytest.skip("Acorn is running here")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("cryptography")
+    if not shutil.which("curl"):
+        pytest.skip("no curl")
+    sys.path.insert(0, str(REPO / "stride"))
+    from stop_running import listeners
+    old, new, kept = nas.copy("acorn", "old"), nas.copy("acorn", "new"), nas.home / ".acorn"
+
+    def ask(path, who="owner@example.com", **kw):
+        headers = {"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json", "Tailscale-User-Login": who}
+        try:
+            return json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8340/" + path, headers=headers, **kw)).read())
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        said = nas.deploy(old)
+        key = (kept / "key").read_text().strip()
+        assert key not in said and "https://nas.example:8443/acorn/" in said and "ttic" not in said
+        assert f"tailscale serve --bg --https=8443 --set-path /acorn http://127.0.0.1:8340/{key}" in nas.calls.read_text() and "funnel" not in nas.calls.read_text()
+        assert ask("api/today") == ask(f"{key}/api/today", who="other@example.com") == 403
+        assert ask(f"{key}/api/notify", data=b'{"week": false}', method="POST") == {}
+        nas.deploy(new)
+        pid, = listeners(8340)
+        assert Path(os.readlink(f"/proc/{pid}/cwd")) == new and (kept / "key").read_text().strip() == key
+        assert ask(f"{key}/api/settings")["kinds"][0][3] is False
+    finally:
+        for pid in listeners(8340):
+            os.kill(pid, 15)
+
+
+@pytest.mark.parametrize("name", ["attic", "acorn"])
+def test_private_apps_will_not_start_in_the_open(nas, name):
+    app = nas.copy(name, "one")
     nas.fake("tailscale", FAKES["tailscale"].replace("${PUBLIC:-false}", "true"))
     assert "open to the internet" in nas.deploy(app, ok=False)
     # A NAS signed in with a tag belongs to nobody.
     nas.fake("tailscale", FAKES["tailscale"].replace('"UserID": 7', '"UserID": 7, "Tags": ["tag:nas"]'))
     assert "whose NAS" in nas.deploy(app, ok=False)
-    assert not (nas.home / ".attic").exists()
+    assert not (nas.home / f".{name}").exists()
 
 
 def test_tally_knows_a_copy_in_docker():
@@ -440,7 +475,7 @@ def test_tally_knows_a_copy_in_docker():
     assert container_of("0::/user.slice/session-1.scope\n") is None
 
 
-@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride", "attic"])
+@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride", "attic", "acorn"])
 def test_not_with_sudo(nas, app):
     """Run with sudo, they left files that belong to root, and git pull failed."""
     nas.fake("id", "echo 0")

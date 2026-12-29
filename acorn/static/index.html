@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#4b5320" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>Acorn</title>
+  <link rel="manifest" href="/acorn/manifest.json" />
+  <link rel="icon" href="/acorn/static/icon-192.png?v=1" />
+  <link rel="apple-touch-icon" href="/acorn/static/icon-192.png?v=1" />
+  <script>
+    // Before the first paint, so dark mode never flashes white.
+    (function () {
+      var c = localStorage.getItem("acorn-theme") || "auto";
+      document.documentElement.dataset.theme =
+        c === "auto" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : c;
+    })();
+  </script>
+  <link rel="stylesheet" href="/acorn/static/family.css" />
+  <link rel="stylesheet" href="/acorn/static/style.css" />
+</head>
+<body>
+  <div id="view" class="view"></div>
+  <nav id="nav" class="nav" aria-label="Main"></nav>
+  <div id="snack" role="status" aria-live="polite"></div>
+  <dialog id="sheet" class="sheet"></dialog>
+
+  <script src="/acorn/static/family.js"></script>
+  <script src="/acorn/static/app.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/acorn/sw.js").then((reg) => {
+        // Check for a new worker on every load, not just when the browser
+        // feels like it. Without this a deploy can sit unnoticed for a day.
+        reg.update().catch(() => {});
+      }).catch(() => {});
+      // A new worker taking over means the code on this page is now stale.
+      // Reload once: guarded, and not on the very first install, when there
+      // was no older worker and nothing on the page is out of date.
+      let reloading = !navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (reloading) { reloading = false; return; }
+        // Not while you're reading a sheet or typing: when the app is next opened.
+        const now = () => { if (!busy()) { reloading = true; window.location.reload(); } };
+        now();
+        document.addEventListener("visibilitychange", () => { if (!reloading) now(); });
+      });
+    }
+  </script>
+</body>
+</html>

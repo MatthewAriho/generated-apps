@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<!-- A phone shows about the middle circle of this: centre 54, radius 36. -->
+<rect width="108" height="108" fill="#4b5320"/>
+<path d="M35 51h38c0 15-9 25-19 30C44 76 35 66 35 51z" fill="#d79c58"/>
+<path d="M43 54c0 8 3 14 7 18" fill="none" stroke="#f0c48c" stroke-width="4" stroke-linecap="round"/>
+<path d="M31 51c0-12 10-18 23-18s23 6 23 18z" fill="#fff"/>
+<path d="M54 34c0-5 2-7 5-9" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round"/>
+<path d="M60 31c4-7 11-8 16-6-1 6-8 10-16 6z" fill="#b7cf5a"/>
+</svg>
