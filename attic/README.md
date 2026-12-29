@@ -1,6 +1,7 @@
 # Attic
 
-What fills your Google accounts, and moving old files from Drive to the NAS when you say so.
+What fills your Google accounts, moving old files from Drive to the NAS when you say so, and tools for files:
+convert, make smaller, join and sort PDFs, lock, and make scans searchable.
 Port 8330, `/attic`, on Tailscale only.
 
     source ~/appgen/venv/bin/activate   # unless your prompt already says (venv)
@@ -30,8 +31,23 @@ access because trashing needs it. If Google refuses the private address, "Connec
 **Notifications** (`core/notify.py`, `core/push.py`) come from the NAS through the phone's own push service, encrypted.
 Each is sent once, and waits out the quiet hours. Tapping one only opens a screen.
 
-Not here yet: file tools, server tools, and importing Google Photos from Takeout. Google doesn't let an app move
+**File tools** (`core/tools.py`, `tools/`). LibreOffice, ffmpeg, Ghostscript and the rest aren't on the NAS, so they're
+in a container, `attic-tools`, that `deploy.sh` starts last (`tools/start.sh`). The first build downloads about 650 MB
+and takes 2.5 GB. After that it's built or restarted only when `tools/` changes. Files come from anywhere, so the box
+gets no network, no root, half the memory at most, and two folders: files to read, and jobs to write
+(`~/.attic/work`). Attic checks what comes out as if a stranger had sent it. One slow job at a time.
+
+- What comes out is a new file, kept for a day unless you save it. The file you gave it is never written to.
+- Swapping a Drive file for a smaller one asks first, like a move. The original goes to the NAS and is checked, then
+  the smaller one goes under the same link. Putting it back does the reverse.
+- "Share" on Android lists Attic once it's on the home screen. If it doesn't, remove it from there and add it again.
+- PDF to Word is good with plain text and rough with columns. A scan comes out as text only.
+- Passwords are never saved: one is in the job's folder while it runs, and goes with it.
+- Stuck? `sudo docker logs attic-tools`. To start over: `sudo docker rm -f attic-tools`, then deploy.
+
+Not here yet: server tools, and importing Google Photos from Takeout. Google doesn't let an app move
 photos that are already there, and gives Photos and Gmail as one figure.
 
-**Tests:** `python3 -m pytest attic/tests`. `tests/pretend.py` is a pretend Google that drops lines, spoils
+**Tests:** `python3 -m pytest attic/tests`. `test_box.py` puts real files through the real container, and is skipped
+where there isn't one. `tests/pretend.py` is a pretend Google that drops lines, spoils
 downloads, and changes files half way. Whatever it does, the original has to still be in Drive.

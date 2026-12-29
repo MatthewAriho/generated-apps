@@ -26,10 +26,14 @@ CREATE TABLE IF NOT EXISTS items (job INTEGER NOT NULL, seq INTEGER NOT NULL, ac
   was TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', done INTEGER NOT NULL DEFAULT 0, problem TEXT, PRIMARY KEY (job, seq));
 CREATE TABLE IF NOT EXISTS archive (id INTEGER PRIMARY KEY, account TEXT NOT NULL, file TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
   mime TEXT NOT NULL, size INTEGER NOT NULL, md5 TEXT NOT NULL, place TEXT NOT NULL UNIQUE, folder TEXT NOT NULL, parent TEXT,
-  touched TEXT NOT NULL, saved REAL NOT NULL, trashed REAL, gone INTEGER NOT NULL DEFAULT 0, back TEXT);
+  touched TEXT NOT NULL, saved REAL NOT NULL, trashed REAL, gone INTEGER NOT NULL DEFAULT 0, back TEXT, swapped TEXT);
 CREATE TABLE IF NOT EXISTS usage (account TEXT NOT NULL, day TEXT NOT NULL, used INTEGER NOT NULL, PRIMARY KEY (account, day));
 CREATE TABLE IF NOT EXISTS notices (key TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL,
   link TEXT NOT NULL, made REAL NOT NULL, sent REAL);
+CREATE TABLE IF NOT EXISTS pieces (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL, source TEXT NOT NULL,
+  origin TEXT NOT NULL, state TEXT NOT NULL, got INTEGER NOT NULL DEFAULT 0, problem TEXT, info TEXT, saves TEXT NOT NULL DEFAULT '[]', made REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS chores (id INTEGER PRIMARY KEY, what TEXT NOT NULL, state TEXT NOT NULL, files TEXT NOT NULL, opt TEXT NOT NULL,
+  outs TEXT NOT NULL DEFAULT '[]', lefts TEXT NOT NULL DEFAULT '[]', share REAL, problem TEXT, asked REAL NOT NULL, started REAL, finished REAL);
 CREATE TABLE IF NOT EXISTS phones (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, made REAL NOT NULL);
 """
 
@@ -46,6 +50,8 @@ class Store:
         self.path = folder / "attic.db"
         with self.db() as db:
             db.executescript(SCHEMA)
+            if "swapped" not in [c["name"] for c in db.execute("PRAGMA table_info(archive)")]:  # from before file tools
+                db.execute("ALTER TABLE archive ADD COLUMN swapped TEXT")
         os.chmod(str(self.path), 0o600)  # the keys to your Google accounts are in here
 
     @contextmanager

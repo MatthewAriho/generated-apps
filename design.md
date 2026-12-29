@@ -13,7 +13,7 @@ is each app's colours and the one thing it draws. New apps join the family.
 
 | | Tally | CineQueue | Bookworm | Stride | Attic |
 |---|---|---|---|---|---|
-| Draws | Coins | Film frames | A worm on its way to an apple | A running track, one lap for the whole session | A house: a floor of boxes for each account, and the NAS as the attic above |
+| Draws | Coins | Film frames | A worm on its way to an apple | A running track, one lap for the whole session | A house: a floor of boxes for each account, and the NAS as the attic above. Its tools hang on a pegboard |
 | For | What is safe to spend | Posters, and cards to swipe | How far through a book you are | When to switch, and whether you're getting faster | What fills your Google accounts, and what could go to the NAS |
 | Colours | Its own, light and dark | Its own, light and dark | Eight themes, chosen in Settings | Its own, light and dark | Its own, light and dark |
 | Code | `static/family.css`, `family.js` | the same two files | `src/styles/family.css`, `src/family.ts` | the same two files as Tally | the same two files as Tally |

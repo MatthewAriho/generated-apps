@@ -23,6 +23,7 @@ LOG="$DATA_DIR/server.log"
 BUILD="$(date +%s)"
 
 # Not in Docker: the DS224+ is slow to build an image, so this runs uvicorn directly.
+# Only the file tools are (tools/start.sh), because the NAS doesn't have them.
 
 echo "=== Deploying $APP ==="
 
@@ -119,6 +120,10 @@ for i in $(seq 1 60); do
           echo "There's no $ARCHIVE yet. In DSM: Control Panel, Shared Folder, Create, and name it Attic."
         elif [ ! -w "$ARCHIVE" ]; then
           echo "You ($(id -un)) can't write in $ARCHIVE. In DSM: Control Panel, Shared Folder, Attic, Edit, Permissions."
+        fi
+        # In Docker, unlike Attic itself. Attic works without them, so trouble here isn't a failed deploy.
+        if ! bash tools/start.sh "$DATA_DIR"; then
+          echo "Attic is live, but its Tools tab won't work until this is put right. Then run ./deploy.sh again."
         fi
         exit 0 ;;
       *)

@@ -37,8 +37,19 @@ const keep = (request, response) => {
   return response;
 };
 
+// Files shared from another app come as a form. They wait here, named so that the
+// clean-up above leaves them alone, until the page has asked what to do with them.
+async function takeIn(request) {
+  const files = (await request.formData()).getAll("files").filter((f) => f.size);
+  await caches.delete("shared-with-attic");
+  const inbox = await caches.open("shared-with-attic");
+  await Promise.all(files.map((f, n) => inbox.put(`${PREFIX}/shared/${n}`, new Response(f, { headers: { "X-Name": encodeURIComponent(f.name) } }))));
+  return Response.redirect(PREFIX + "/#shared", 303);
+}
+
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
+  if (e.request.method === "POST" && url.pathname === PREFIX + "/share") return e.respondWith(takeIn(e.request));
   // API: always network, never cache.
   if (e.request.method !== "GET" || url.pathname.startsWith(PREFIX + "/api/")) return;
 

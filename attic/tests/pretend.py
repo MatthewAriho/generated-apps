@@ -141,9 +141,12 @@ class Google:
         busy = self.hook("any", u.path)
         if busy:
             return no(*busy)
-        if u.path == "/upload/drive/v3/files":
+        if u.path.startswith("/upload/drive/v3/files"):
+            over = urllib.parse.unquote(u.path[len("/upload/drive/v3/files/"):])
+            if over and (h.command != "PATCH" or over not in self.files or self.files[over]["who"] != who):
+                return no(404, "notFound")
             self.n += 1
-            self.uploads[str(self.n)] = {"who": who, "meta": json.loads(body), "data": b"", "size": int(h.headers["X-Upload-Content-Length"])}
+            self.uploads[str(self.n)] = {"who": who, "meta": json.loads(body), "data": b"", "over": over, "size": int(h.headers["X-Upload-Content-Length"])}
             return say(200, {}, Location=f"{self.url}/up/{self.n}")
         path = u.path[len("/drive/v3/"):]
         if path == "about":
@@ -200,5 +203,10 @@ class Google:
         if len(up["data"]) < up["size"]:
             return say(308, None, **({"Range": f"bytes=0-{len(up['data']) - 1}"} if up["data"] else {}))
         meta = up["meta"]
-        fid = self.add(up["who"], meta["name"], up["data"] if does != "spoil" else b"spoiled", when=meta["modifiedTime"], parent=(meta.get("parents") or [None])[0])
+        if up["over"]:  # new contents, same file: same link, same sharing
+            f = self.files[up["over"]]
+            self.change(f["id"], up["data"] if does != "spoil" else b"spoiled")
+            f.update(name=meta.get("name", f["name"]), mime=meta.get("mimeType", f["mime"]), when=meta.get("modifiedTime") or "2026-12-01T00:00:00.000Z")
+            return say(200, self.show(f))
+        fid = self.add(up["who"], meta["name"], up["data"] if does != "spoil" else b"spoiled", when=meta.get("modifiedTime") or "2026-12-01T00:00:00.000Z", parent=(meta.get("parents") or [None])[0])
         return say(200, self.show(self.files[fid]))

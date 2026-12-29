@@ -242,9 +242,11 @@ def download(store, aid, fid, start=0):
     return ask(store, aid, f"files/{urllib.parse.quote(fid, safe='')}?alt=media", headers={"Range": f"bytes={start}-"} if start else None, raw=True)
 
 
-def upload(store, aid, path, meta, mime, total, progress=lambda n: None) -> dict:
-    """Sends a file up in pieces, asking Google where to go on from if the line drops."""
-    first = ask(store, aid, UPLOAD + "?" + urllib.parse.urlencode({"uploadType": "resumable", "fields": FIELDS}), "POST", meta,
+def upload(store, aid, path, meta, mime, total, progress=lambda n: None, over=None, last=lambda: None) -> dict:
+    """Sends a file up in pieces, asking Google where to go on from if the line drops.
+    With `over`, it takes the place of that file's contents, and `last` is called just
+    before the piece that makes it so."""
+    first = ask(store, aid, UPLOAD + (f"/{urllib.parse.quote(over, safe='')}" if over else "") + "?" + urllib.parse.urlencode({"uploadType": "resumable", "fields": FIELDS}), "PATCH" if over else "POST", meta,
                 {"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(total)}, raw=True)
     with first:
         to = first.headers["Location"]
@@ -253,6 +255,8 @@ def upload(store, aid, path, meta, mime, total, progress=lambda n: None) -> dict
         while True:
             fh.seek(at)
             piece = fh.read(min(UP_CHUNK, total - at)) if not misses else b""
+            if piece and at + len(piece) == total:
+                last()
             rng = f"bytes {at}-{at + len(piece) - 1}/{total}" if piece else f"bytes */{total}"
             try:
                 return _read(_open(urllib.request.Request(to, data=piece, method="PUT", headers={"Content-Range": rng, "Content-Type": mime}), timeout=180))

@@ -7,14 +7,14 @@ Object.assign(ICONS, {
   box: '<path d="M4 8h16v12H4zM4 8l2-4h12l2 4M10 12h4"/>', edit: '<path d="M4 20l1-4.500L16.500 4l3.500 3.500L8.500 19z"/>',
   sync: '<path d="M19.500 12a7.500 7.500 0 01-13.300 4.800M4.500 12a7.500 7.500 0 0113.300-4.800M18 3.500v4h-4M6 20.500v-4h4"/>',
 });
-const TABS = [["home", "Storage", "house"], ["files", "Files", "file"], ["archive", "Archive", "box"]];
+const TABS = [["home", "Storage", "house"], ["files", "Files", "file"], ["archive", "Archive", "box"], ["tools", "Tools", "tool"]];
 const chev = () => icon("chev", 18);
 const go = (title, sub, act, data = "", end = chev()) =>
   `<button class="row" data-act="${act}" ${data}><span class="name">${esc(title)}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</span>${end}</button>`;
 const line = (name, value) => `<div class="row"><span class="name">${esc(name)}</span><span class="val">${esc(value)}</span></div>`;
 const id = (el) => el.dataset.id;
 const picked = new Map();        // files ticked, on whichever list is open
-const busy = () => picked.size > 0 || $("#sheet").open || !!document.activeElement?.matches?.("input,textarea");
+const busy = () => picked.size > 0 || sending > 0 || page === "bench" || $("#sheet").open || !!document.activeElement?.matches?.("input,textarea");
 const get = (path, name, then, act) => api(path).then(then).catch((e) => setBody(name, failed(e, act)));
 const loading = '<p class="pad note">Loading</p>';
 const pushed = (title, body, buttons = "", foot = "") => setView(`${header(title, buttons, { pushed: true })}<div id="body" class="body">${body}</div>${foot}`);
@@ -22,6 +22,7 @@ const pushed = (title, body, buttons = "", foot = "") => setView(`${header(title
 // Looks again every so often, only while something is going on and the app is in view.
 let _again = null;
 function again(name, every, on = true) {
+  if (shown() !== name) return;    // an answer for the page underneath: it loads again when it's back
   clearTimeout(_again);
   if (on) _again = setTimeout(() => (shown() === name && !document.hidden && !$("#sheet").open ? SCREENS[name].load() : again(name, every)), every);
 }
@@ -45,7 +46,7 @@ function homeBody() {
   return `<div class="head">${read ? `<p>You could move</p><strong class="big">${h.any ? h.could : "Nothing"}</strong>` : "<p>Reading your files. The first time can take a few minutes.</p>"}
     <div class="house">${roof(h.archived.boxes)}<div class="floors">${h.accounts.map(floor).join("")}</div></div>
     ${read ? `<div class="key">${[["go", "Could move"], ["", "Drive"], ["other", "Photos and Gmail"], ["trash", "Trash"]].map(([c, t]) => `<span><i class="bx ${c}"></i>${t}</span>`).join("")}</div>` : ""}</div>
-    ${h.job ? group("", [go({ move: "Moving files", back: "Putting a file back", empty: "Emptying the trash", duplicates: "Clearing duplicates" }[h.job.kind], h.job.so_far, "open", `data-id="job-${h.job.id}"`)]) : ""}
+    ${h.job ? group("", [go({ move: "Moving files", back: "Putting a file back", empty: "Emptying the trash", duplicates: "Clearing duplicates", swap: "Swapping for smaller ones" }[h.job.kind], h.job.so_far, "open", `data-id="job-${h.job.id}"`)]) : ""}
     ${h.needs.length ? `<section class="group"><h2 class="title">Needs you</h2><div class="rows">${h.needs.map((n) => go(n.title, n.sub, "need", `data-id="${esc(n.key)}"`)).join("")}</div></section>` : ""}
     ${group("", [h.archived.any ? go("In the attic", h.archived.files, "tab", 'data-v="archive"', `<strong>${h.archived.size}</strong>`) : `<div class="row"><span class="name">Nothing in the attic yet<span class="sub">What you move to the NAS is counted here</span></span></div>`])}`;
 }
@@ -89,6 +90,7 @@ async function open(link) {
   const [what, ...rest] = String(link).split("-"), one = rest.join("-");
   if (what === "review") { view = "review"; return show("files"); }
   if (what === "trash") return show("archive");
+  if (what === "tools" || what === "chore") { show("tools"); if (one) { chore = { id: +one }; pushPage("chore"); } return; }
   if (tab !== "home") show("home");
   if (what === "job") { job = { id: +one }; return pushPage("job"); }
   if (what === "account") { account = one; return pushPage("account"); }
@@ -123,14 +125,16 @@ const NOTES = {
   duplicates: (j) => `“${j.keep.name}” stays. The rest go to Drive’s trash, where you can get them back for 30 days.`,
   empty: () => "This can’t be undone. Google deletes them for good.",
   back: () => "The file stays on the NAS too.",
+  swap: (j) => `${j.count === 1 ? "The original is" : "The originals are"} copied to the NAS and checked first. The link and sharing in Drive stay the same.`,
 };
 function askSheet(j) {
-  const t = { move: [`Move ${j.files} to the NAS?`, `Move ${j.files}`], duplicates: [`Remove ${j.files}?`, "Move to trash"], empty: [`Delete ${j.files} for good?`, `Delete ${j.files}`], back: ["Put it back in Drive?", "Put it back"] }[j.kind];
+  const t = { move: [`Move ${j.files} to the NAS?`, `Move ${j.files}`], duplicates: [`Remove ${j.files}?`, "Move to trash"], empty: [`Delete ${j.files} for good?`, `Delete ${j.files}`], back: ["Put it back in Drive?", "Put it back"],
+    swap: j.count === 1 ? ["Swap it for a smaller one?", "Swap it"] : [`Swap ${j.files} for smaller ones?`, `Swap ${j.files}`] }[j.kind];
   let answered = false;
-  openSheet(t[0], `<div class="group"><div class="rows">${line("Size", j.size)}${j.kind === "back" ? "" : line("From", j.from)}${j.kind === "move" || j.kind === "back" ? line("To", j.to) : ""}
+  openSheet(t[0], `<div class="group"><div class="rows">${j.kind === "swap" ? line("In Drive now", j.size) + line(j.count === 1 ? "Smaller one" : "Smaller ones", j.small) + line(`Frees in ${j.from}`, j.frees) + line(j.count === 1 ? "Original goes to" : "Originals go to", `${j.to}, on the NAS`) : line("Size", j.size)}${j.kind === "swap" ? "" : j.kind === "back" ? "" : line("From", j.from)}${j.kind === "move" || j.kind === "back" ? line("To", j.to) : ""}
     ${j.kind === "empty" ? line("Copied to the NAS by Attic", j.ours) + line("Put there some other way", j.count - j.ours) : ""}
     <details><summary class="row"><span class="name">See ${j.count === 1 ? "the file" : `the ${j.files}`}</span>${chev()}</summary>${j.items.map((i) => line(i.name, i.size)).join("")}${j.rest ? line(`and ${j.rest} more`, "") : ""}</details></div></div>
-    ${j.shared ? `<p class="note bad">${j.shared === 1 ? "One is" : `${j.shared} are`} shared. The people it’s shared with lose it too.</p>` : ""}<p class="note">${esc(NOTES[j.kind](j))}</p>
+    ${j.shared ? `<p class="note bad">${j.count === 1 ? "It’s" : j.shared === 1 ? "One is" : `${j.shared} are`} shared. ${j.kind === "swap" ? "The people it’s shared with get the smaller one." : "The people it’s shared with lose it too."}</p>` : ""}<p class="note">${esc(NOTES[j.kind](j))}</p>
     <div class="btns">${button("Cancel", "close", "")}${button(t[1], "approve", "main")}</div>`, { onClose: () => { if (!answered) api(`jobs/${j.id}/cancel`, "POST", {}).catch(() => {}); } });
   ACT.approve = async (el) => {
     if (answered) return;
@@ -150,7 +154,7 @@ function lift(j) {
   const up = j.count > 4 ? Math.ceil(j.done / j.count * 4) : j.done, now = j.items.find((i) => i.state === "copying"), rest = Math.min(4, j.count - j.done - j.left - (now ? 1 : 0));
   return `<div class="lift" aria-hidden="true"><span style="top:0">NAS</span><i class="up"></i>${place(up, 12)}${now ? `<i class="bx go rise" style="left:62%;top:${172 - (now.share || 0) * 1.1}px"></i>` : ""}${place(rest, 172, "go")}<span style="bottom:8px">${esc(j.from)}</span></div>`;
 }
-const TITLES = { move: "Moving files", duplicates: "Duplicates", empty: "Emptying the trash", back: "Putting it back" };
+const TITLES = { move: "Moving files", duplicates: "Duplicates", empty: "Emptying the trash", back: "Putting it back", swap: "Swapping" };
 SCREENS.job = {
   draw() {
     const j = job;
@@ -202,7 +206,7 @@ function foot() {
   if (!at) return;
   const n = picked.size;
   at.hidden = !n;
-  at.innerHTML = n ? `<div class="btns">${button("Not now", "skip", "")}${button(`Review ${plural(n, "file")}`, "review", "main")}</div>` : "";
+  at.innerHTML = n ? `${[...picked.values()].every(canShrink) ? `<button class="inline" data-act="shrink">Make ${n === 1 ? "it" : "them"} smaller instead</button>` : ""}<div class="btns">${button("Not now", "skip", "")}${button(`Review ${plural(n, "file")}`, "review", "main")}</div>` : "";
   const all = $("[data-act=all]");
   if (all) all.textContent = listed().every((f) => picked.has(key(f))) ? "Untick all" : "Tick all";
 }
@@ -421,7 +425,7 @@ ACT.copied = async (el) => { const on = el.getAttribute("aria-checked") !== "tru
 
 let past = null;
 SCREENS.jobs = {
-  draw() { pushed("Past moves", !past ? loading : past.length ? group("", past.map((j) => go({ move: `${plural(j.done, "file")} moved`, duplicates: `${plural(j.done, "duplicate")} removed`, empty: "Trash emptied", back: "Put back in Drive" }[j.kind], [j.when, j.freed, j.left ? `${j.left} left` : ""].filter(Boolean).join(", "), "job", `data-id="${j.id}"`))) : empty("No moves yet")); },
+  draw() { pushed("Past moves", !past ? loading : past.length ? group("", past.map((j) => go({ move: `${plural(j.done, "file")} moved`, duplicates: `${plural(j.done, "duplicate")} removed`, empty: "Trash emptied", back: "Put back in Drive", swap: `${plural(j.done, "file")} swapped for smaller` }[j.kind], [j.when, j.freed, j.left ? `${j.left} left` : ""].filter(Boolean).join(", "), "job", `data-id="${j.id}"`))) : empty("No moves yet")); },
   load() { return get("jobs", "jobs", (r) => { past = r.jobs; if (shown() === "jobs") SCREENS.jobs.draw(); }, "reload"); },
 };
 ACT.job = (el) => { job = { id: +id(el) }; pushPage("job"); };
@@ -463,6 +467,8 @@ applyTheme();
 show("home");
 async function arrive(what) {
   if (location.hash) history.replaceState(history.state, "", location.pathname);
+  if (what === "shared") return sharedIn();
+  if (what === "share-again") return snack("Attic is ready for it now. Share it again.");
   if (what === "connected") { pushPage("accounts"); snack("Connected. Reading its files now."); } else if (what === "not-connected") {
     pushPage("accounts");
     try { problem(new Error((await api("google/problem")).said)); } catch {}

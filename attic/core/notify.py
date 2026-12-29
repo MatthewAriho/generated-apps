@@ -5,11 +5,11 @@ import json
 import time
 from datetime import date, datetime, timedelta
 
-from . import drive, move, push, words
+from . import drive, move, push, tools, words
 
 KINDS = {"review": ("Files to review", "Once a week, on Sunday"), "full": ("An account is filling up", "At 80%, 90%, or full within a month"),
          "gone": ("About to be deleted for good", "3 days before Drive empties its trash"), "done": ("A move finished", ""),
-         "stopped": ("A move stopped", "It needs you to continue"), "again": ("Connect again", "Google signed an account out")}
+         "tools": ("A file is ready", "From Tools, when it took over a minute"), "stopped": ("A move stopped", "It needs you to continue"), "again": ("Connect again", "Google signed an account out")}
 QUIET = {"from": "22:00", "until": "08:00"}
 WARN = 3
 
@@ -98,10 +98,20 @@ def finished(store, job):
     done, left = [i for i in items if i["state"] == "done"], [i for i in items if i["state"] == "left"]
     n, more = words.plural(len(done), "file"), f" {words.plural(len(left), 'file')} stayed where {'it was' if len(left) == 1 else 'they were'}." if left else ""
     held = words.size(sum(json.loads(i["was"]).get("quota") or 0 for i in done))
-    title = {"move": f"{n} moved to the NAS", "duplicates": f"{words.plural(len(done), 'duplicate')} moved to Drive’s trash", "empty": "Drive’s trash is emptied", "back": "Your file is back in Drive"}[job["kind"]]
+    title = {"move": f"{n} moved to the NAS", "duplicates": f"{words.plural(len(done), 'duplicate')} moved to Drive’s trash", "empty": "Drive’s trash is emptied", "swap": f"{n} swapped for {'a smaller one' if len(done) == 1 else 'smaller ones'}", "back": "Your file is back in Drive"}[job["kind"]]
     if not done:
-        title = "Nothing was moved" if job["kind"] in ("move", "duplicates") else "That didn’t work"
+        title = "Nothing was moved" if job["kind"] in ("move", "duplicates") else "Nothing was swapped" if job["kind"] == "swap" else "That didn’t work"
     return add(store, f"done:{job['id']}", "done", title, (f"{held} copied and checked." if job["kind"] == "move" and done else f"{held} freed." if job["kind"] == "empty" and done else "") + more, link)
+
+
+def made(store, chore):
+    """Called when a job in Tools ends. Quick ones finish while you watch."""
+    if chore["state"] == "stopped" or chore["finished"] - chore["asked"] < 60:
+        return None
+    t = tools.tell(store, chore)
+    if chore["state"] == "failed":
+        return add(store, f"tools:{chore['id']}", "tools", "That didn’t work", f"{t['title']}. {t['problem']}", f"chore-{chore['id']}")
+    return add(store, f"tools:{chore['id']}", "tools", f"{t['name']} {'is' if len(t['outs']) == 1 else 'are'} ready", (f"{t['now']}, was {t['was']}. " if t["smaller"] else "") + "Kept for a day, or until you save it.", f"chore-{chore['id']}")
 
 
 def look(store, now=None):

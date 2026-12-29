@@ -343,7 +343,9 @@ def test_attic_new_copy_replaces_the_running_one_and_stays_private(nas):
         except urllib.error.HTTPError as e:
             return e.code
     try:
+        nas.fake("docker", "exit 1")  # no Docker, and Attic is live all the same
         said = nas.deploy(old)
+        assert "Attic is live, but its Tools tab" in said
         key = (kept / "key").read_text().strip()
         assert len(key) == 48 and kept.stat().st_mode & 0o777 == 0o700 and (kept / "key").stat().st_mode & 0o777 == 0o600
         assert key not in said and "owner@example.com" in said and "https://nas.example:8443/attic/" in said
@@ -360,6 +362,63 @@ def test_attic_new_copy_replaces_the_running_one_and_stays_private(nas):
     finally:
         for pid in listeners(8330):
             os.kill(pid, 15)
+
+
+# Docker with a memory: which images it has, and which box is running.
+BOXES = r'''echo "$*" >> "$CALLS"; H="$HOME/docker"; mkdir -p "$H"
+case "$1 $2" in
+  "version "*) [ -z "$NO_DOCKER" ] ;;
+  "inspect "*) [ -e "$H/box" ] && echo "true $(cat "$H/box")" ;;
+  "image inspect") grep -qx "$3" "$H/images" 2>/dev/null ;;
+  "images "*) cat "$H/images" 2>/dev/null; true ;;
+  "build "*) [ -z "$BAD_BUILD" ] && echo "$3" >> "$H/images" ;;
+  "rmi "*) grep -vx "$2" "$H/images" > "$H/i"; mv "$H/i" "$H/images" ;;
+  "rm "*) rm -f "$H/box" ;;
+  "run "*) for A in "$@"; do case "$A" in
+      attic=*) echo "${A#attic=}" > "$H/box" ;;
+      BUILD=*) B="${A#BUILD=}" ;;
+      *:/jobs) W="${A%:/jobs}" ;;
+    esac; done; echo "{\"at\": 1, \"build\": \"$B\"}" > "$W/alive.json" ;;
+esac'''
+
+
+def test_attic_tools_are_built_and_restarted_only_when_they_change(nas):
+    app, data, images = nas.copy("attic", "one"), nas.home / ".attic", nas.home / "docker/images"
+    nas.fake("docker", BOXES)
+
+    def start(ok=True, **extra):
+        nas.calls.write_text("")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BOX_")}
+        env.update(HOME=str(nas.home), CALLS=str(nas.calls), PATH=f"{nas.calls.parent / 'bin'}{os.pathsep}{env['PATH']}", **extra)
+        r = subprocess.run(["bash", str(app / "tools/start.sh"), str(data)], env=env, timeout=30,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        assert (r.returncode == 0) == ok, r.stdout
+        calls = nas.calls.read_text().splitlines()
+        return [c.split()[0] for c in calls if c.split()[0] in ("build", "run", "rmi")], r.stdout, calls
+
+    did, said, calls = start()
+    assert did == ["build", "run"] and "650 MB" in said
+    run, = [c for c in calls if c.startswith("run")]
+    assert "--network none" in run and f"--user {os.getuid()}:{os.getgid()}" in run and f"{data}/work/files:/files:ro" in run
+
+    # The same again, and with a change that isn't theirs: left alone, whatever they're in the middle of.
+    assert start()[0] == []
+    (app / "main.py").write_text("# changed")
+    assert start()[0] == []
+    # A change to how it's started needs no build.
+    with open(app / "tools/run.sh", "a") as f:
+        f.write("\n# changed\n")
+    assert start()[0] == ["run"]
+    # A new version replaces the old one, once it's running.
+    with open(app / "tools/do.py", "a") as f:
+        f.write("\n# changed\n")
+    assert start()[0] == ["build", "run", "rmi"] and len(images.read_text().split()) == 1
+    # A build that fails leaves the old box running.
+    with open(app / "tools/do.py", "a") as f:
+        f.write("\n# again\n")
+    before = (nas.home / "docker/box").read_text()
+    assert "run" not in start(ok=False, BAD_BUILD="1")[0] and (nas.home / "docker/box").read_text() == before
+    assert "Container Manager" in start(ok=False, NO_DOCKER="1")[1]
 
 
 def test_attic_will_not_start_in_the_open(nas):

@@ -17,7 +17,7 @@ import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import drive, google, words
+from . import drive, google, tools, words
 
 ASK_LASTS = 3600
 SPARE = 1024 ** 3          # always left free on the NAS
@@ -184,6 +184,28 @@ def ask_back(store, archived, aid) -> int:
     return _write(store, "back", [{"account": aid, "id": f"archive-{a['id']}", "name": a["name"], "size": a["size"], "quota": a["size"], "kind": a["kind"], "md5": a["md5"]}], lambda r: {"archive": a["id"]})
 
 
+def ask_swap(store, pids) -> int:
+    """Smaller ones Attic made, to take the place of the files in Drive they came from."""
+    rows, small = [], {}
+    for pid in dict.fromkeys(pids):
+        p = tools.piece(store, pid)
+        o = p["origin"]
+        now = (_known(store, [o["from"]]) or [None])[0] if o.get("source") == "drive" and o.get("what") == "smaller" and p["state"] == "ready" else None
+        if now and now["can"] and not now["trashed"] and now["md5"] == o["from"]["md5"] and p["size"] < now["size"]:
+            rows.append(now)
+            small[(now["account"], now["id"])] = p
+    rows = _busy(store, rows)
+    if not rows:
+        raise Refused("The original has changed or gone since this was made, so it can’t be swapped. You can still save the smaller one.")
+    if ready():
+        raise Refused(ready())
+
+    def more(r):
+        p = small[(r["account"], r["id"])]
+        return {"piece": p["id"], "small": {"name": p["name"], "size": p["size"], "md5": md5_of(tools.path(store, p["id"]))}}
+    return _write(store, "swap", sorted(rows, key=lambda r: -r["quota"]), more)
+
+
 def approve(store, jid):
     """The person's yes. It works once, and not on a question from an hour ago."""
     if not store.run("UPDATE jobs SET state = 'queued', approved = ? WHERE id = ? AND state = 'asked' AND asked > ?", time.time(), jid, time.time() - ASK_LASTS):
@@ -219,7 +241,7 @@ def work(store, heard=lambda job: None) -> bool:
         if not job:
             return False
         store.run("UPDATE jobs SET state = 'running' WHERE id = ? AND state = 'queued'", job["id"])
-        do = {"move": _move, "duplicates": _duplicate, "empty": _empty, "back": _back}[job["kind"]]
+        do = {"move": _move, "duplicates": _duplicate, "empty": _empty, "back": _back, "swap": _swap}[job["kind"]]
         end, problem = "done", None
         for item in store.rows("SELECT * FROM items WHERE job = ? AND state IN ('waiting', 'copying', 'copied') ORDER BY seq", job["id"]):
             if store.row("SELECT state FROM jobs WHERE id = ?", job["id"])["state"] == "ending":
@@ -231,7 +253,7 @@ def work(store, heard=lambda job: None) -> bool:
                 _mark(store, item, state="done", problem=said, done=was.get("size") or 0)
             except Changed as e:
                 _mark(store, item, state="left", problem=str(e))
-                if job["kind"] == "move" and _part(item, was).exists():
+                if job["kind"] in ("move", "swap") and _part(item, was).exists():
                     _part(item, was).unlink()  # nobody will go on with it
             except google.SignedOut as e:
                 end, problem = "stopped", str(e)
@@ -328,6 +350,38 @@ def _move(store, item, was):
         google.set_trashed(store, item["account"], item["file"], False)
         raise Changed("It changed as it was being moved, so the original was put back.")
     store.run("UPDATE archive SET trashed = ?, gone = 0, back = NULL WHERE id = ?", time.time(), kept["id"])
+
+
+def _swap(store, item, was):
+    """The original goes to the NAS and is checked. Only then does the smaller one take its place."""
+    small, src = was["small"], tools.path(store, was["piece"])
+    kept = store.row("SELECT * FROM archive WHERE account = ? AND file = ? AND md5 = ? ORDER BY id DESC", item["account"], item["file"], was["md5"])
+
+    def swapped():
+        store.run("UPDATE archive SET swapped = ?, trashed = NULL, gone = 0, back = NULL WHERE id = ?", small["md5"], kept["id"])
+    if item["state"] == "copied" and kept and whole(kept, thorough=True):
+        # The NAS went off between sending the smaller one and writing that down.
+        if google.file(store, item["account"], item["file"]).get("md5Checksum") == small["md5"]:
+            return swapped()
+    if not src.is_file() or md5_of(src) != small["md5"]:
+        raise Changed("The smaller one isn’t here any more. Make it again.")
+    _still(store, item, was)
+    if not (kept and whole(kept, thorough=True)):
+        try:
+            kept = _copy(store, item, was)
+        except google.Offline:
+            _still(store, item, was)
+            raise
+    _mark(store, item, state="copied", done=was["size"])
+    # Its date stays, so it isn't suddenly a new file.
+    meta = {"name": small["name"], "mimeType": tools.mime(small["name"]), "modifiedTime": f"{was['modified'][:19]}.000Z"}
+    sent = google.upload(store, item["account"], src, meta, meta["mimeType"], small["size"], over=item["file"], last=lambda: _still(store, item, was))
+    if sent.get("md5Checksum") != small["md5"]:
+        old = google.upload(store, item["account"], root() / kept["place"], {"name": was["name"], "mimeType": was["mime"], "modifiedTime": meta["modifiedTime"]}, was["mime"], was["size"], over=item["file"])
+        if old.get("md5Checksum") != was["md5"]:
+            raise Halt(f"What arrived in Drive was damaged, both ways. {was['name']} is safe on the NAS, in {kept['place']}.")
+        raise Changed("What arrived in Drive didn’t match, so the original was put back.")
+    swapped()
 
 
 def _part(item, was) -> Path:
@@ -481,6 +535,18 @@ def _back(store, item, was):
     if a["account"] == item["account"] and not a["gone"]:
         try:
             f = google.file(store, item["account"], a["file"])
+            if a["swapped"] and f.get("md5Checksum") == a["swapped"] and not f.get("trashed"):
+                over = {"name": a["name"], "mimeType": a["mime"], "modifiedTime": f.get("modifiedTime")}
+
+                def last():
+                    if google.file(store, item["account"], a["file"]).get("md5Checksum") != a["swapped"]:
+                        raise Changed("The smaller one in Drive has changed, so it was left alone.")
+                _mark(store, item, state="copying")
+                got = google.upload(store, item["account"], root() / a["place"], over, a["mime"] or "application/octet-stream", a["size"], lambda n: _mark(store, item, done=n), over=a["file"], last=last)
+                if got.get("md5Checksum") != a["md5"]:
+                    raise Changed("What arrived in Drive didn’t match. The file on the NAS is fine: save it to your phone, or put it back again.")
+                store.run("UPDATE archive SET swapped = NULL, back = ? WHERE id = ?", name, a["id"])
+                return "Back in place of the smaller one, under the same link."
             if f.get("md5Checksum") == a["md5"]:
                 if f.get("trashed"):
                     google.set_trashed(store, item["account"], a["file"], False)
