@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -24,7 +25,11 @@ SKIP = shutil.ignore_patterns("node_modules", "dist", "__pycache__", ".env", "*.
 FAKES = {
     "sudo": 'exec "$@"',
     "npm": '[ "$1 $2" = "run build" ] && mkdir -p ../nginx/dist && cp public/sw.js index.html ../nginx/dist/; echo "npm $*" >> "$CALLS"; exit 0',
-    "tailscale": 'if [ "$1" = status ]; then echo \'{"Self": {"DNSName": "nas.example."}}\'; fi',
+    "tailscale": '''case "$*" in
+  "status --json") echo '{"Self": {"DNSName": "nas.example.", "UserID": 7}, "User": {"7": {"LoginName": "owner@example.com"}, "8": {"LoginName": "other@example.com"}}}' ;;
+  "serve status --json") echo "{\\"AllowFunnel\\": {\\"nas.example:443\\": true, \\"nas.example:8443\\": ${PUBLIC:-false}}}" ;;
+  *) echo "tailscale $*" >> "$CALLS" ;;
+esac''',
     # Knows of one running copy: the folder named in $RUNNING.
     "docker": '''echo "$*" >> "$CALLS"
 case "$*" in
@@ -62,7 +67,7 @@ def nas(tmp_path):
         def deploy(self, where, running="", healthy=None, ok=True, args=(), **extra):
             if healthy:
                 self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "SUDO"))}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "ATTIC", "PUBLIC", "SUDO"))}
             env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
                        PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
             env.update(extra)
@@ -163,7 +168,7 @@ def bookworm(nas):
     def again(**kw):
         nas.calls.write_text("")
         said = nas.deploy(app, running=app, **{"healthy": BW, **kw})
-        did = [c for c in nas.calls.read_text().splitlines() if not c.startswith("inspect")]
+        did = [c for c in nas.calls.read_text().splitlines() if not c.startswith(("inspect", "tailscale"))]
         return said, did
     again.app = app
     return again
@@ -318,6 +323,55 @@ def test_stride_new_copy_replaces_the_running_one(nas):
             os.kill(pid, 15)
 
 
+def test_attic_new_copy_replaces_the_running_one_and_stays_private(nas):
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", 8330)) == 0:
+            pytest.skip("Attic is running here")
+    pytest.importorskip("fastapi")
+    pytest.importorskip("cryptography")
+    if not shutil.which("curl"):
+        pytest.skip("no curl")
+    sys.path.insert(0, str(REPO / "stride"))
+    from stop_running import listeners
+    old, new = nas.copy("attic", "old"), nas.copy("attic", "new")
+    kept = nas.home / ".attic"
+
+    def ask(path, who="owner@example.com", **kw):
+        headers = {"Sec-Fetch-Site": "same-origin", "Content-Type": "application/json", **({"Tailscale-User-Login": who} if who else {})}
+        try:
+            return json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8330/" + path, headers=headers, **kw)).read())
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        said = nas.deploy(old)
+        key = (kept / "key").read_text().strip()
+        assert len(key) == 48 and kept.stat().st_mode & 0o777 == 0o700 and (kept / "key").stat().st_mode & 0o777 == 0o600
+        assert key not in said and "owner@example.com" in said and "https://nas.example:8443/attic/" in said
+        assert f"tailscale serve --bg --https=8443 --set-path /attic http://127.0.0.1:8330/{key}" in nas.calls.read_text()
+        assert "funnel" not in nas.calls.read_text()
+        with open("/proc/net/tcp") as fh:  # this machine only: 127.0.0.1, not every address
+            assert [r.split()[1].split(":")[0] for r in fh if ":208A " in r and " 0A " in r] == ["0100007F"]
+        assert ask("api/home") == ask(f"{key}/api/home", who=None) == ask(f"{key}/api/home", who="other@example.com") == 403
+        assert isinstance(ask(f"{key}/api/copy", data=b'{"on": true}', method="POST"), dict)
+        nas.deploy(new)
+        pid, = listeners(8330)
+        assert Path(os.readlink(f"/proc/{pid}/cwd")) == new and (kept / "key").read_text().strip() == key
+        assert ask(f"{key}/api/settings")["copy"] and key not in (kept / "server.log").read_text()
+    finally:
+        for pid in listeners(8330):
+            os.kill(pid, 15)
+
+
+def test_attic_will_not_start_in_the_open(nas):
+    app = nas.copy("attic", "one")
+    nas.fake("tailscale", FAKES["tailscale"].replace("${PUBLIC:-false}", "true"))
+    assert "open to the internet" in nas.deploy(app, ok=False)
+    # A NAS signed in with a tag belongs to nobody.
+    nas.fake("tailscale", FAKES["tailscale"].replace('"UserID": 7', '"UserID": 7, "Tags": ["tag:nas"]'))
+    assert "whose NAS" in nas.deploy(app, ok=False)
+    assert not (nas.home / ".attic").exists()
+
+
 def test_tally_knows_a_copy_in_docker():
     sys.path.insert(0, str(REPO / "tally-pwa"))
     from stop_running import container_of
@@ -327,7 +381,7 @@ def test_tally_knows_a_copy_in_docker():
     assert container_of("0::/user.slice/session-1.scope\n") is None
 
 
-@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride"])
+@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride", "attic"])
 def test_not_with_sudo(nas, app):
     """Run with sudo, they left files that belong to root, and git pull failed."""
     nas.fake("id", "echo 0")

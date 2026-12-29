@@ -20,6 +20,8 @@ maintaining older Android apps.
 ## Deployment
 
 - All apps deploy on the **Synology DS224+** behind **Tailscale Funnel**.
+- Attic is the exception: it can move and delete files, so it's on `tailscale serve`
+  (port 8443, your devices only), never Funnel. See `attic/README.md`.
 - Path-based routing: each app gets `--set-path /<app>` on Funnel port 10000.
 - Docker with `network_mode: host` for localhost service access.
 - Every app has a `deploy.sh` in its root.
@@ -76,7 +78,7 @@ has it, it's the SW cache.
 A new clone or another branch must start with everything the last one had.
 
 - Each app keeps its settings and data in `~/.<app>` (`~/.tally`, `~/.cinequeue`,
-  `~/.bookworm`, `~/.stride`), never in the code folder. The code finds it through
+  `~/.bookworm`, `~/.stride`, `~/.attic`), never in the code folder. The code finds it through
   `<APP>_DATA_DIR` or `.env`, and `deploy.sh` sets that.
 - `deploy.sh` refuses to run under `sudo`: what it made belonged to root, and `git pull` failed.
 - `deploy.sh` never changes a file that's in git: the next `git pull` would refuse.
@@ -113,6 +115,7 @@ already opened the old version, not only in a clean one.
 | ClearSpend| 8300 | /clearspend |
 | Tally      | 8310 | /tally      |
 | Stride     | 8320 | /stride     |
+| Attic      | 8330 | /attic (Tailscale only, port 8443) |
 | Letters   | 8400 | /letters    |
 
 **Each app's port MUST be unique** — a fork that reuses a sibling's port (Tally

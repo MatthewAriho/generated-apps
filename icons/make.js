@@ -11,6 +11,7 @@ const APPS = {
   bookworm: "bookworm/frontend/public",
   tally: "tally-pwa/static",
   stride: "stride/static",
+  attic: "attic/static",
   "tally-coin": "icons/tally-coin", // a spare; README.md says how to use it
 };
 
