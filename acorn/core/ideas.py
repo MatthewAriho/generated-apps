@@ -5,11 +5,12 @@ import re
 from datetime import date, timedelta
 
 from . import market
-from .words import day, moved, pct
+from .words import day, moved, pct, plain as bare
 
 HOLD = 42          # days before a short-term idea is over, whatever it did
 MOST = {"good": 5, "mixed": 3}
 NEED = {"good": 4, "mixed": 5}  # of the six signals
+FLOOR, GROWING = {"ca": 2e9, "us": 1e10}, 6  # for the ideas for years: worth in US dollars, and sales growth
 CDR_ODD = {"LLY", "IBM", "UPS"}  # where the certificate's name isn't how the company's starts
 
 
@@ -35,6 +36,12 @@ def certificates(ca, us) -> dict:
         if hit:
             out.setdefault(hit["symbol"], c["symbol"])
     return out
+
+
+def at_home(ca, us) -> dict:
+    """US symbol -> the same company's own Canadian listing, such as RY -> RY.TO."""
+    here = {bare(s["name"]): s["symbol"] for s in sorted(ca.values(), key=lambda s: s["traded"]) if s["company"]}
+    return {s["symbol"]: here[bare(s["name"])] for s in us.values() if s["company"] and bare(s["name"]) in here}
 
 
 def signals(s) -> list[dict]:
@@ -125,53 +132,96 @@ def _card(s, certs) -> dict:
     return {"symbol": s["symbol"], "stock": s, "cdr": certs.get(s["symbol"]), "for": [x["text"] for x in signals(s) if x["on"]], "against": against(s)}
 
 
-def hopefuls(part) -> list[dict]:
-    """Big growing companies worth checking the accounts of: only those the feed has accounts for."""
-    fit = [s for s in part["stocks"].values() if market.liquid(s) and s["symbol"] in part["charts"] and s["worth"] >= (1e9 if part["key"] == "ca" else 5e9)
-           and s["stage"] in (1, 2, 3) and s["state"] not in ("exit_risk", "deteriorating") and (s["sales"] or 0) >= 6 and (s["half"] or 0) > 0 and (s["strength"] or 0) >= 55]
-    return sorted(fit, key=lambda s: (-min(s["sales"], 40) - (s["strength"] or 0) / 2, s["symbol"]))[:24]
+def hopefuls(part, skip=(), most=120) -> list[dict]:
+    """The biggest growing companies, whatever their price has done lately: that's for the case against."""
+    floor = FLOOR[part["key"]]
+    fit = [s for s in part["stocks"].values() if s["symbol"] not in skip and market.liquid(s) and s["worth"] >= floor and (s["sales"] or 0) >= GROWING]
+    return sorted(fit, key=lambda s: (-s["worth"], s["symbol"]))[:most]
 
 
 def checks(c, s) -> list[tuple]:
-    """What the accounts say. Banks and property borrow as a business, so debt isn't held against them."""
-    pe = c["ahead_pe"] or c["pe"]
-    out = [(c["margin"] is not None and c["margin"] >= 10, f"Keeps {pct(c['margin'] or 0)} of its sales as profit.", "Keeps little of its sales as profit." if c["margin"] is not None else ""),
-           (c["roe"] is not None and c["roe"] >= 12, f"Earns {pct(c['roe'] or 0)} a year on the money its owners have in it.", "Doesn’t earn much on the money its owners have in it." if c["roe"] is not None else ""),
+    """What the accounts say: (passed, or None if they don't say; the case for; the case against)."""
+    pe, margin, roe, debt = c["ahead_pe"] or c["pe"], c["margin"], c["roe"], c["debt"]
+    if roe is not None and roe > 100:
+        roe = None  # there's next to nothing of the owners' left in it, so the figure means little
+    out = [(None if margin is None else margin >= 10, f"Keeps {pct(margin or 0)} of its sales as profit.", "Keeps little of its sales as profit."),
+           (None if roe is None else roe >= 12, f"Earns {pct(roe or 0)} a year on the money its owners have in it.", "Doesn’t earn much on the money its owners have in it."),
            ((s["sales"] or 0) >= 10, f"Sales are up {pct(s['sales'] or 0)} in a year.", "Sales are growing slowly."),
-           (bool(pe) and pe <= 30, f"Costs {pe or 0:.0f} times a year’s profit, which isn’t extreme.", f"Costs {pe:.0f} times a year’s profit, so a lot of growth is already in the price." if pe else "")]
-    if s["sector"] not in ("Banks and finance", "Property", "Utilities"):
-        out.append((c["debt"] is not None and c["debt"] <= 1, "Doesn’t owe much for its size.", "Owes a lot for its size." if c["debt"] is not None else ""))
+           (None if not pe else pe <= 30, f"Costs {pe or 0:.0f} times a year’s profit, which isn’t extreme.", f"Costs {pe or 0:.0f} times a year’s profit, so a lot of growth is already in the price.")]
+    if s["sector"] not in ("Banks and finance", "Property", "Utilities"):  # they borrow as a business
+        out.append((None if debt is None else debt <= 1, "Doesn’t owe much for its size.", "Owes a lot for its size."))
+    if s["sector"] not in ("Banks and finance", "Property") and margin and c["operating"] is not None and margin > 1.2 * c["operating"] and margin - c["operating"] > 3:
+        # Western Digital "kept" 69% of its sales the year it sold a stake in another company.
+        out.append((False, "", "Its profit includes gains from outside its main business, which may not come again."))
+    if (s["sales"] or 0) >= 60:
+        out.append((False, "", "Sales grew faster than any large company can keep up, so this year’s figures flatter it."))
     if s["sector"] in ("Energy", "Mining and materials") or "Shipping" in s["industry"]:
         # In a boom these look cheap and profitable, right before they aren't.
         out.append((False, "", "Its profits rise and fall with the price of what it sells or ships. Today’s figures may be as good as they get."))
     return out
 
 
-def long(pairs, certs, most=5) -> list[dict]:
-    """Ideas to hold for years, from (stock, its accounts)."""
-    found = []
-    for s, c in pairs:
-        if not c:
-            continue
-        told = checks(c, s)
-        on = sum(bool(t[0]) for t in told)
-        if on >= len(told) - 1 and told[0][0]:
-            found.append((on / len(told), s["cur"] == "CAD" or s["symbol"] in certs, s["strength"] or 0, s, c, told))
-    found.sort(key=lambda f: (-f[0], -f[1], -f[2], f[3]["symbol"]))
+def worth_it(c, s) -> float:
+    """Orders companies that pass equally well: growth, profit, returns and price count the same."""
+    pe = c["ahead_pe"] or c["pe"]
+    return min(s["sales"] or 0, 40) / 40 + min(c["margin"] or 0, 40) / 40 + min(c["roe"] or 0, 40) / 40 + (min(15 / pe, 1) if pe else 0)
+
+
+def lately(s) -> list[str]:
+    """What the price has been doing, for someone who'd keep it for years."""
+    half = s["half"] or 0
+    if half <= -10:
+        return [f"It’s down {pct(half)} in six months. That can be a chance or a warning, so find out why first."]
+    if s["state"] in ("exit_risk", "deteriorating") or s["stage"] == 4:
+        return ["The price has weakened lately. Buying a little at a time saves guessing the moment."]
+    if jumped(s):
+        return [f"It’s {moved(s['month'] or 0)} in a month. For something you’d keep for years, there’s no rush."]
+    return []
+
+
+def judge(s, c) -> dict:
+    """How one company does on the checks for years. The business decides, not the recent price."""
+    told = checks(c, s)
+    known = [t for t in told if t[0] is not None]
+    on = sum(t[0] for t in known)
+    held = [t[2] for t in told if t[0] is False]
+    if len(known) < len(told):
+        held.append("One of the usual figures isn’t in its accounts, so that check couldn’t be made." if len(told) - len(known) == 1 else "Several of the usual figures aren’t in its accounts, so those checks couldn’t be made.")
+    against = lately(s) + held
+    if s["cur"] == "USD":
+        against.append("It trades in US dollars, so changing money costs about 1.5% when you buy. Over years that matters much less.")
+    against.append("Any one company can go wrong in ways no figure shows. A fund that owns everything can’t go to nothing.")
+    # Profit must be known and good, and no more than one thing wrong or one unknown.
+    return {"symbol": s["symbol"], "passed": bool(told[0][0]) and on >= len(known) - 1 and len(told) - len(known) <= 1, "on": on, "of": len(told), "rank": [on / len(told), worth_it(c, s)],
+            "for": [t[1] for t in told if t[0]], "against": against, "held": held, "to": c.get("to")}
+
+
+def long(judged, stocks, certs, charts, most=5) -> list[dict]:
+    """The best few to hold for years, out of everything judged."""
     out, sectors, names = [], {}, set()
-    for _, _, _, s, c, told in found:
+    for j in sorted((j for j in judged if j["passed"]), key=lambda j: (-j["rank"][0], -j["rank"][1], j["symbol"])):
+        s = stocks[j["symbol"]]
         if s["name"] in names or sectors.get(s["sector"], 0) >= 2:
             continue
         names.add(s["name"])
         sectors[s["sector"]] = sectors.get(s["sector"], 0) + 1
-        against = [t[2] for t in told if not t[0] and t[2]]
-        if jumped(s):
-            against.append(f"It’s {moved(s['month'] or 0)} in a month. For something you’d keep for years, there’s no rush.")
-        if s["cur"] == "USD":
-            against.append("It trades in US dollars, so changing money costs about 1.5% when you buy. Over years that matters much less.")
-        against.append("Any one company can go wrong in ways no figure shows. A fund that owns everything can’t go to nothing.")
-        out.append({"symbol": s["symbol"], "stock": s, "cdr": certs.get(s["symbol"]), "kind": "long", "on": sum(bool(t[0]) for t in told), "early": False,
-                    "for": [t[1] for t in told if t[0]], "against": against, "chart": c})
+        out.append({**j, "stock": s, "cdr": certs.get(s["symbol"]), "kind": "long", "early": False, "chart": charts[s["symbol"]]})
         if len(out) == most:
             break
     return out
+
+
+def years(s, j, shown) -> str:
+    """Why a company is or isn't among the ideas for years, for anyone who looks it up."""
+    if shown:
+        return ""
+    if j:
+        said = f"It passes {j['on']} of {j['of']} checks for keeping it for years"
+        return " ".join([said + (", but only the best few are shown." if j["passed"] else ", which isn’t enough.")] + j["held"])
+    if not s["company"] or not s["ok"]:
+        return ""
+    if not market.liquid(s) or s["worth"] < FLOOR[s["market"]]:
+        return "It’s too small for the ideas for years, which are only for large companies."
+    if s["sales"] is None or s["sales"] < GROWING:
+        return "It isn’t considered for the ideas for years, because its sales aren’t growing by 6% a year or more." if s["sales"] is not None else ""
+    return "It isn’t considered for the ideas for years, because Acorn has no accounts for it."

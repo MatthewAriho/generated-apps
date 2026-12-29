@@ -1,6 +1,7 @@
 """Prices, percentages, dates and counts, as people say them."""
 from __future__ import annotations
 
+import re
 from datetime import date
 
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
@@ -44,3 +45,11 @@ def weekday(iso) -> str:
 def listed(things) -> str:
     things = list(things)
     return " and ".join([", ".join(things[:-1]), things[-1]] if len(things) > 1 else things)
+
+
+_ENDINGS = re.compile(r"\b(incorporated|inc|limited|ltd|corporation|corp|company|co|plc|the|new|nv|sa|de|cda|ny|uk|adr|cos|companies)\b")
+
+
+def plain(name) -> str:
+    """A company's name without the parts that different lists write differently."""
+    return " ".join(_ENDINGS.sub(" ", re.sub(r"[^a-z0-9& ]", " ", name.lower().replace(".", ""))).split())

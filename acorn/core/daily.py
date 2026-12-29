@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 
-from . import feed, ideas, lessons, market, proof
+from . import feed, filings, ideas, lessons, market, proof
 from .words import day, moved, money, pct, plural, signed, weekday
 
 STALE = 5  # days, enough for a long weekend
@@ -30,12 +30,15 @@ def update(store, fetch=feed) -> bool:
     if not any(k in parts for k in new):
         raise trouble
     certs = ideas.certificates(parts["ca"]["stocks"], parts["us"]["stocks"]) if len(parts) == 2 else store.get("certs", {})
+    home = ideas.at_home(parts["ca"]["stocks"], parts["us"]["stocks"]) if len(parts) == 2 else store.get("home", {})
+    certs = {**certs, **home}
     store.put("certs", certs)
+    store.put("home", home)
     fund = (parts.get("ca", {}).get("stocks", {}).get(proof.FUND) or {}).get("price") or store.get("fund")
     store.put("fund", fund)
     for k in sorted(new):
         if k in parts:
-            _keep(store, fetch, parts[k], certs, fund)
+            _keep(store, fetch, parts[k], certs, home, fund)
     # Only what you're shown is scored, so the score is of what you could have done.
     picked = chosen(_parts(store))
     for k in sorted(new):
@@ -48,24 +51,27 @@ def update(store, fetch=feed) -> bool:
     return True
 
 
-def _keep(store, fetch, part, certs, fund):
+def _keep(store, fetch, part, certs, home, fund):
     """One market's day."""
     state, stocks = market.state(part["health"]), part["stocks"]
     proof.update(store, part, fund)
-    short = ideas.short(part, state["state"], certs, proof.just_sold(store, part["as_of"]))
-    hopeful = ideas.hopefuls(part)
+    short = ideas.short(part, state["state"], certs, proof.just_sold(store, part["as_of"]) | set(home))
+    hopeful = ideas.hopefuls(part, home)  # a Canadian company is offered where it costs least: here
     need = list(dict.fromkeys([i["symbol"] for i in short] + [s["symbol"] for s in hopeful]))
     paths = [s for s in need if s in part["charts"]]
     charts = {s: feed.chart(raw, s) for s, raw in zip(paths, fetch.many([part["charts"][s] for s in paths]))}
+    # The feed has full accounts for only some companies. The rest file theirs with the US regulator.
+    charts.update(filings.fill(store, [s for s in hopeful if (charts.get(s["symbol"]) or {}).get("margin") is None]))
     reports = market.reports(part["calendar"])
     for i in short:
         i["chart"] = charts.get(i["symbol"])
         when = (i["chart"] or {}).get("reports") or reports.get(i["symbol"])
         if when and part["as_of"] < when <= i["out_by"]:
             i["against"] = ideas.against(i["stock"], when)
-    long = ideas.long([(s, charts.get(s["symbol"])) for s in hopeful], certs)
+    judged = [ideas.judge(s, charts[s["symbol"]]) for s in hopeful if charts.get(s["symbol"])]
+    long = ideas.long(judged, stocks, certs, charts)
     data = {"as_of": part["as_of"], "state": state, "sectors": market.sectors(stocks), "movers": market.movers(stocks), "coming": market.coming(part["calendar"], part["as_of"]),
-            "indexes": market.indexes(part["key_markets"]), "funds": market.funds(stocks) if part["key"] == "ca" else [], "ideas": short + long}
+            "indexes": market.indexes(part["key_markets"]), "funds": market.funds(stocks) if part["key"] == "ca" else [], "ideas": short + long, "judged": {j["symbol"]: j for j in judged}}
     with store.db() as db:
         db.execute("DELETE FROM stocks WHERE market = ?", (part["key"],))
         db.executemany("INSERT OR REPLACE INTO stocks VALUES (?, ?, ?, ?, ?)", [(s["symbol"], part["key"], s["name"], s["worth"], json.dumps(s)) for s in stocks.values()])
@@ -185,19 +191,27 @@ def card(store, symbol):
     mine = {i["kind"]: i for i in p.get("ideas", []) if i["symbol"] == symbol}
     i, long = mine.get("short"), mine.get("long")
     name, said = ideas.verdict(s)
-    certs = store.get("certs", {})
+    certs, judged = store.get("certs", {}), p.get("judged", {}).get(symbol)
+    home = store.get("home", {}).get(symbol)
+    years = "It’s judged by its Toronto listing, where it costs you less to buy." if home else ideas.years(s, judged, long)
+    of = store.stock(next((us for us, ca in certs.items() if ca == symbol), "")) if s["cdr"] else None
+    if of:  # the Canadian-dollar version of a US stock: the business is judged over there
+        there = parts.get("us", {})
+        shown = any(x["symbol"] == of["symbol"] and x["kind"] == "long" for x in there.get("ideas", []))
+        years = f"This is {of['name']} in Canadian dollars. " + ("It’s one of the ideas for years." if shown else ideas.years(of, there.get("judged", {}).get(of["symbol"]), False))
     chart = (i or long or {}).get("chart") or {}
+    if long and not i and name in ("Weak", "Losing steam", "Going sideways"):
+        said = "The price isn’t rising at the moment. For something you’d keep for years, the business matters more."
     out = {"symbol": symbol, "short": symbol.replace(".TO", ""), "name": s["name"], "price": money(s["price"], s["cur"]), "when": day(p["as_of"]) if p else "", "day": signed(s["day"]) if s["day"] is not None else "",
            "verdict": name, "said": said, "about": chart.get("about") or "", "watched": bool(store.row("SELECT 1 FROM watching WHERE symbol = ?", symbol)),
            "facts": [[n, v] for n, v in (("Kind", s["industry"] or s["sector"]), ("Last week", _s(s["week"])), ("Last month", _s(s["month"])), ("Last 3 months", _s(s["quarter"])), ("Last 6 months", _s(s["half"])),
-                                         ("An ordinary day’s move", pct(s["swing"]) if s["swing"] else None), ("Next results", day(chart["reports"]) if chart.get("reports") else None)) if v],
-           "closes": chart.get("closes") or [], "money": "US$" if s["cur"] == "USD" else "$", "kinds": list(mine), "plan": None, "long": None}
+                                         ("An ordinary day’s move", pct(s["swing"]) if s["swing"] else None), ("Next results", day(chart["reports"]) if chart.get("reports") else None), ("Accounts up to", day((judged or {})["to"]) if (judged or {}).get("to") else None)) if v],
+           "closes": chart.get("closes") or [], "money": "US$" if s["cur"] == "USD" else "$", "kinds": list(mine), "plan": None, "years": years.strip()}
     if s["company"] and s["ok"]:
         out["for"], out["against"] = (i or {}).get("for") or [x["text"] for x in ideas.signals(s) if x["on"]], (i or {}).get("against") or ideas.against(s)
     else:  # a fund: company checks don't apply
         out["for"], out["against"] = [], []
     if long:
-        out["long"] = {"for": long["for"], "against": long["against"]}
         if not i:
             out["for"], out["against"] = long["for"], long["against"]
     if i and not old(p["as_of"]):

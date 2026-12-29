@@ -20,12 +20,20 @@ HEALTH = {"breadth_divergence": {"above_sma200_pct": 60, "new_high_52week_count"
 
 class Feed:
     def __init__(self):
-        self.asked, self.broken = [], set()
+        self.asked, self.broken, self.filed, self.bare = [], set(), {}, set()
         self.day = {"ca": "2026-12-28", "us": "2026-12-28"}
         self.health = {"ca": copy.deepcopy(HEALTH), "us": copy.deepcopy(HEALTH)}
         self.rows = {"ca": dull(320, True) + [row("MAPL.TO", "Maple Tools Ltd.", ca=True), row("XEQT.TO", "iShares Core Equity ETF Portfolio", 40.0, adv_usd=None, market_cap_usd=None),
                                               row("ZEB.TO", "BMO Equal Weight Banks Index ETF", 40.0, perf_month=-3.0, ema_50_distance=-2.0), row("GOOD.TO", "Goodco CDR (CAD Hedged)", 12.0)],
                      "us": dull(320, False) + [row("GOOD", "Goodco Inc", 100.0), row("JUMP", "Jumpy Corp", perf_week=30.0, perf_month=60.0, ema_50_distance=40.0)]}
+
+    def fetch(self, url, missing=None):
+        """The SEC's side: `filed` is number -> its answer."""
+        self.asked.append(url)
+        if "sec.gov" in self.broken:
+            from core.feed import FeedError
+            raise FeedError("no")
+        return self.filed.get(int(url[-15:-5]), missing)
 
     def __call__(self, path):
         self.asked.append(path)
@@ -43,10 +51,24 @@ class Feed:
         if "chunks" in path:
             return {"rows": copy.deepcopy(self.rows[m])}
         if path.endswith("charts/index.json"):
-            return {"symbols": [{"symbol": r["symbol"], "path": f"markets/{m}/charts/{r['symbol']}.json"} for r in self.rows[m]]}
+            return {"symbols": [{"symbol": r["symbol"], "path": f"markets/{m}/charts/{r['symbol']}.json"} for r in self.rows[m] if r["symbol"] not in self.bare]}
         symbol = path.rsplit("/", 1)[1][:-5]
         return {"symbol": symbol, "bars": [{"date": f"2026-12-{d:02}", "close": 40.0 + d} for d in range(1, 29)],
                 "fundamentals": {"profit_margin": 20, "roe": 20, "debt_to_equity": .3, "forward_pe": 20, "next_earnings_date": "2027-01-20", "description": "Goodco Inc makes useful things for people who need them. It has 9 offices."}}
 
     def set(self, market, symbol, **new):
         next(r for r in self.rows[market] if r["symbol"] == symbol).update(new)
+
+
+def filing(name, sold=100.0, made=30.0, owned=100.0, owed=20.0, run=None, tag="NetIncomeLoss", wrong=None):
+    """Accounts as the SEC has them: a full year, then this year so far and the same part of last year."""
+    def flow(x):
+        spans = [("2025-01-01", "2025-12-31", x, "10-K"), ("2025-01-01", "2025-09-30", x * .7, "10-Q"), ("2026-01-01", "2026-09-30", x * .8, "10-Q"), ("2026-07-01", "2026-09-30", x * .3, "10-Q")]
+        return {"units": {"USD": [{"start": a, "end": b, "val": v * 1e9, "form": f, "filed": b} for a, b, v, f in spans]}}
+
+    def point(x):
+        return {"units": {"USD": [{"end": "2026-09-30", "val": x * 1e9, "form": "10-Q", "filed": "2026-11-01"}]}}
+    books = {"Revenues": flow(sold), tag: flow(made), "StockholdersEquity": point(owned), "LongTermDebt": point(owed), "OperatingIncomeLoss": flow(run or made * 1.3)}
+    if wrong:
+        books[tag]["units"]["USD"].append({"start": "2025-01-01", "end": "2025-12-31", "val": wrong, "form": "DEF 14A", "filed": "2026-04-01"})
+    return {"entityName": name, "facts": {"us-gaap": books}}

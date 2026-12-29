@@ -9,6 +9,7 @@ import io
 import json
 import math
 import re
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -28,8 +29,13 @@ class FeedError(Exception):
 def get(path):
     if not re.fullmatch(r"[\w./-]+", path) or ".." in path or path.startswith("/"):
         raise FeedError("The feed gave an address that isn’t its own.")
+    return fetch(BASE + path)
+
+
+def fetch(url, missing=None):
+    """One file. `missing` is what to give back if there's no such file, instead of failing."""
     try:
-        ask = urllib.request.Request(BASE + path, headers={"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"})
+        ask = urllib.request.Request(url, headers={"User-Agent": "Acorn personal app", "Accept-Encoding": "gzip"})
         with urllib.request.urlopen(ask, timeout=60) as r:
             raw = r.read(BIG + 1)
             if r.headers.get("Content-Encoding") == "gzip":
@@ -37,6 +43,10 @@ def get(path):
         if len(raw) > BIG:
             raise FeedError("The feed sent far more than it should.")
         return json.loads(raw.decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404 and missing is not None:
+            return missing
+        raise FeedError("The market feed didn’t answer.") from e
     except (OSError, ValueError, EOFError) as e:
         raise FeedError("The market feed didn’t answer.") from e
 
@@ -88,7 +98,7 @@ def stock(r, market):
         "earnings": num(r.get("eps_growth_yy")), "sales": num(r.get("sales_growth_yy")), "swing": num(r.get("se_atr14_pct"), 0, 100),
         "buyers": num(r.get("se_up_down_volume_ratio_10d"), 0), "quiet": num(r.get("se_quiet_days_10d")) or 0,
         "ready": r.get("se_setup_ready") is True or r.get("se_in_early_zone") is True,
-        "worth": num(r.get("market_cap_usd"), 0) or 0, "traded": num(r.get("adv_usd"), 0) or 0,
+        "worth": num(r.get("market_cap_usd"), 0) or 0, "cap": num(r.get("market_cap"), 0) or 0, "traded": num(r.get("adv_usd"), 0) or 0,
         "spark": spark if len(spark) > 1 and None not in spark else [],
     }
 
@@ -101,7 +111,7 @@ def chart(raw, symbol):
     bars = [[day(b.get("date")), num(b.get("close"), 0.0001)] for b in raw.get("bars") or [] if isinstance(b, dict)]
     about = text(f.get("description_yfinance") or f.get("description"), 600)
     return {"closes": [b for b in bars if None not in b][-130:], "about": (re.match(r"(.{40,}?[a-z)]\.)(?= [A-Z]|$)", about) or [""])[0],
-            "margin": num(f.get("profit_margin")), "roe": num(f.get("roe")), "debt": num(f.get("debt_to_equity"), 0), "pe": num(f.get("pe_ratio"), 0),
+            "margin": num(f.get("profit_margin")), "operating": num(f.get("operating_margin")), "roe": num(f.get("roe")), "debt": num(f.get("debt_to_equity"), 0), "pe": num(f.get("pe_ratio"), 0),
             "ahead_pe": num(f.get("forward_pe"), 0), "dividend": num(f.get("dividend_yield"), 0, 40), "reports": day(f.get("next_earnings_date"))}
 
 
