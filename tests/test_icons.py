@@ -14,7 +14,8 @@ APPS = {"cinequeue": ("cinequeue-pwa/manifest.json", "cinequeue-pwa/static", ["c
         "bookworm": ("bookworm/frontend/public/manifest.json", "bookworm/frontend/public", ["bookworm/frontend/index.html"]),
         "tally": ("tally-pwa/static/manifest.json", "tally-pwa/static", ["tally-pwa/static/index.html", "tally-pwa/static/sw.js"]),
         "stride": ("stride/static/manifest.json", "stride/static", ["stride/static/index.html", "stride/static/sw.js"]),
-        "attic": ("attic/static/manifest.json", "attic/static", ["attic/static/index.html", "attic/static/sw.js"])}
+        "attic": ("attic/static/manifest.json", "attic/static", ["attic/static/index.html", "attic/static/sw.js"]),
+        "acorn": ("acorn/static/manifest.json", "acorn/static", ["acorn/static/index.html", "acorn/static/sw.js"])}
 
 
 @pytest.mark.parametrize("app", APPS)

@@ -1,0 +1,55 @@
+/* Acorn's own colours, and its trees. Everything shared is in family.css. */
+:root { --bg: #fff; --surface: #f3f4ea; --ink: #20231a; --muted: #5b604d; --line: #dfe2d2; --band: #4b5320; --on-band: #e4e9c9; --accent: #56601f; --on-accent: #fff;
+  --leaf: #b7cf5a; --bare: #818a52; --bark: #2f3414; --snack: #20231a; --snack-ink: #fff; --snack-act: #cfe07f; color-scheme: light; }
+:root[data-theme=dark] { --bg: #14160f; --surface: #20231a; --ink: #eef0e4; --muted: #a9ae98; --line: #343829; --band: #3f461b; --accent: #c3d472; --on-accent: #1d210c;
+  --bare: #747c49; --bark: #22260f; --snack: #eef0e4; --snack-ink: #20231a; --snack-act: #56601f; color-scheme: dark; }
+body { font-variant-numeric: tabular-nums; }
+.nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.body.flush { padding-top: 0; }
+.pad { padding: 0 20px; }
+.head { background: var(--band); color: #fff; padding: 0 20px 14px; } .head p { color: var(--on-band); font-size: 15px; } .head h2 { margin: 2px 0 6px; font-size: 24px; line-height: 1.25; font-weight: 700; letter-spacing: -.01em; }
+.head :focus-visible { outline-color: #fff; }
+.sub { display: block; font-size: 14px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+.row .name { overflow-wrap: anywhere; } .row strong { white-space: nowrap; } .row > .name { min-width: 30%; }
+.group { margin-top: 22px; margin-bottom: 0; } .body > .group:last-child { margin-bottom: 20px; }
+.group > h2.title { margin-bottom: 8px; font-size: 18px; line-height: 1.3; font-weight: 700; color: var(--ink); }
+.group > p.lead { margin: 0 0 10px; font-size: 16px; color: var(--ink); }
+.late { margin: 14px 20px 0; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--muted); font-weight: 600; }
+
+/* A leaf is 5 of every 100 stocks; a bare one isn't rising */
+.trees { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; border-bottom: 6px solid var(--bark); }
+.tree { min-width: 0; min-height: 44px; display: block; text-align: center; color: #fff; }
+.tree b { display: block; font-size: 20px; line-height: 1.25; } .tree > span { display: block; font-size: 15px; color: var(--on-band); }
+.tree svg { display: block; width: 100%; max-width: 190px; height: auto; margin: 4px auto 0; }
+.key { display: flex; flex-wrap: wrap; gap: 2px 16px; margin-top: 10px; font-size: 14px; color: var(--on-band); } .key span { display: flex; align-items: center; gap: 6px; } .key svg { width: 14px; height: 14px; }
+.mark { width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center; background: var(--line); color: var(--ink); } .mark.yes { background: var(--accent); color: var(--on-accent); }
+
+/* Ideas */
+.picks { padding: 12px 20px 0; }
+.idea { display: block; width: calc(100% - 40px); margin: 12px 20px 0; padding: 14px 16px; border-radius: 14px; background: var(--surface); text-align: left; }
+.idea .l { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; } .idea .l > span { min-width: 0; } .idea b { display: block; font-size: 18px; line-height: 1.25; overflow-wrap: anywhere; }
+.idea p { margin-top: 8px; font-size: 15px; } .spark { flex: none; width: 84px; height: 36px; margin-top: 4px; }
+.spark path, .chart .path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .tag { padding: 2px 10px; border-radius: 8px; background: var(--bg); font-size: 14px; font-weight: 600; } .tag.on { background: var(--accent); color: var(--on-accent); }
+
+/* One stock */
+.price { display: flex; align-items: baseline; gap: 10px; } .price strong { font-size: 34px; line-height: 1.15; letter-spacing: -.02em; } .price span { color: var(--muted); }
+.verdict { margin: 10px 20px 0; } .verdict b { display: block; font-size: 20px; } 
+.chart { margin: 14px 20px 0; position: relative; touch-action: pan-y; } .chart svg { display: block; width: 100%; height: 170px; overflow: visible; } .chart .read { min-height: 1.4em; font-size: 14px; color: var(--muted); }
+.chart .leave { stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; } .chart .at { stroke: var(--muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart .dot { position: absolute; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: var(--accent); outline: 2px solid var(--bg); } .chart .tip { position: absolute; left: 0; padding: 0 4px; background: var(--bg); font-size: 13px; font-weight: 600; line-height: 1.3; }
+.ends { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); margin-top: 4px; } .chart:focus-visible { outline-offset: 6px; border-radius: 4px; }
+.points { margin: 0; padding: 4px 0; list-style: none; } .points li { display: flex; gap: 10px; padding: 8px 0; } .points li + li { border-top: 1px solid var(--line); } .points .i { margin-top: 1px; color: var(--accent); } .points.no .i { color: var(--muted); }
+.plan strong { white-space: normal; text-align: right; font-weight: 600; max-width: 58%; }
+
+/* Lessons */
+.lesson { margin: 12px 20px 0; padding: 16px; border-radius: 14px; background: var(--surface); } .lesson h2, .lesson h3 { font-size: 20px; line-height: 1.25; } .lesson h3 { margin-top: 16px; font-size: 16px; line-height: 1.4; } .lesson p { margin-top: 8px; } .lesson .now { font-weight: 600; }
+.sheet .lesson { margin: 12px 0 0; padding: 0; background: none; } .sheet .lesson h2 { display: none; }
+.pick { width: 100%; min-height: 50px; margin-top: 8px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; font-weight: 500; }
+.pick:disabled { opacity: 1; cursor: default; } .pick.right { border: 2px solid var(--accent); font-weight: 700; } .pick small { font-size: 14px; white-space: nowrap; }
+
+/* Results */
+.bars { margin-top: 12px; } .bar { padding: 8px 0; } .bar .l { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; } .bar i { display: block; height: 14px; margin-top: 6px; border-radius: 0 4px 4px 0; background: var(--muted); min-width: 2px; } .bar.rules i { background: var(--accent); }
+.bar.down i { background: repeating-linear-gradient(135deg, var(--muted) 0 4px, var(--bg) 4px 7px); } .bar.rules.down i { background: repeating-linear-gradient(135deg, var(--accent) 0 4px, var(--bg) 4px 7px); }
+.search { padding: 12px 20px 0; } .search input { width: 100%; height: 48px; padding: 0 14px; border: 1px solid var(--muted); border-radius: 10px; background: var(--bg); appearance: none; } .search input::placeholder { color: var(--muted); opacity: 1; }
+@media (max-width: 350px) { .seg button { padding: 0 6px; } .head h2 { font-size: 21px; } }

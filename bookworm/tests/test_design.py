@@ -49,7 +49,7 @@ def test_paper_is_readable():
 
 def test_family_css_is_the_same_in_every_app():
     mine = (SRC / "styles/family.css").read_text()
-    for other in ("stride", "attic", "tally-pwa", "cinequeue-pwa"):
+    for other in ("stride", "attic", "acorn", "tally-pwa", "cinequeue-pwa"):
         assert (APP.parent / other / "static/family.css").read_text() == mine, f"{other} has a different family.css"
 
 
