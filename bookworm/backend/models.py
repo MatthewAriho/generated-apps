@@ -1,6 +1,6 @@
 from datetime import datetime
 from sqlalchemy import (
-    Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, Enum
+    Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, Enum, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 import enum
@@ -72,6 +72,7 @@ class UserBook(Base):
 
 
 class ReadingSession(Base):
+    """Reading from before pages were timed (PageRead). Still counted, no longer added to."""
     __tablename__ = "reading_sessions"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -86,6 +87,25 @@ class ReadingSession(Base):
 
     user = relationship("User", back_populates="reading_sessions")
     book = relationship("Book", back_populates="reading_sessions")
+
+
+class PageRead(Base):
+    """One stretch of a book, as the reader timed it. Kept as measured: what counts as
+    reading is decided in services/analytics.py, so the rules can change later."""
+    __tablename__ = "page_reads"
+    # A phone sends a stretch again when it didn't hear that it arrived.
+    __table_args__ = (UniqueConstraint("user_id", "book_id", "started_at"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    book_id = Column(Integer, ForeignKey("books.id"), nullable=False)
+    started_at = Column(DateTime, nullable=False)
+    ended_at = Column(DateTime, nullable=False)
+    seconds_before = Column(Float, default=0.0, nullable=False)  # on the same words, before a break
+    words = Column(Integer, nullable=False)
+    passed = Column(Boolean, nullable=False)  # read on past these words, or stopped while they were showing
+    words_known = Column(Boolean, default=True, nullable=False)  # not for a PDF made of pictures
+    chapter = Column(String(256), nullable=True)
 
 
 class ReadingProgress(Base):

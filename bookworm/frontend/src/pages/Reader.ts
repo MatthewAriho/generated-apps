@@ -2,6 +2,7 @@ import "../styles/reader.css";
 import { books as booksApi, type Book } from "../api";
 import { $, button, empty, ACT, iconButton, loading, paintStatusBar, setView } from "../family";
 import type { Route } from "../router";
+import { sendUnsent } from "../unsent";
 import { renderEpubReader, initEpubReader } from "../components/ReaderEpub";
 import { renderPdfReader, initPdfReader } from "../components/ReaderPdf";
 import { applyReaderChrome } from "../components/readerChrome";
@@ -17,6 +18,7 @@ export async function drawReader(route: Route): Promise<void> {
   const page = $("#reader-page")!, here = () => page.isConnected;
   try {
     const book: Book = await booksApi.get(id);
+    await sendUnsent(id); // or it would open where the server last heard of you
     if (!here()) return;
     $("#reader-title")!.textContent = book.title;
     const epub = book.file_type === "epub";

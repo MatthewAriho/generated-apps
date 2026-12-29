@@ -3,6 +3,7 @@ import "./styles/themes.css";
 import "./styles/style.css";
 import { initRouter, navigate, type Route, type RouteName } from "./router";
 import { $, ACT, closeLayer, endSnack, icon } from "./family";
+import { sendUnsent } from "./unsent";
 import { drawLogin } from "./pages/Login";
 import { drawLibrary } from "./pages/Library";
 import { drawReader } from "./pages/Reader";
@@ -46,6 +47,10 @@ ACT.settings = () => navigate("/settings");
 /** Back from a page on top of the tabs: to where it was opened, or the library if it was opened directly. */
 ACT.leave = () => { if (cameFrom && cameFrom !== "login") history.back(); else navigate("/library"); };
 ACT.read = async (el) => { const id = el.dataset.id; await closeLayer(); navigate(`/reader/${id}`); };
+
+// Reading done without a connection goes when there is one.
+sendUnsent();
+addEventListener("online", () => void sendUnsent());
 
 // Register the service worker and pick up new versions. A new worker takes over
 // at once, but the open page keeps the old code until it reloads, and reopening

@@ -156,3 +156,26 @@ Built with TypeScript, JavaScript, CSS (frontend) and Python (backend).
 - [x] Page counter / progress — fixed (spine + displayed.page/total in scroll mode; pageIndex/totalColumns in pages mode)
 - [x] Internal epub links — fixed (no overlay blocking clicks in either mode)
 - [x] Pages go blank — fixed (no overlay interfering with layout in either mode)
+
+---
+
+## Reading better
+
+Agreed 2026-12-29. Speed comes first, understanding is checked so that speed isn't skimming, and
+recall comes last. The mock-up is of one long Stats page that starts with speed.
+
+- [x] **1. Speed that can be relied on.** Words that go by at over 600 a minute aren't reading, time or
+      words. A page left open counts for three times the usual at most. Sittings under 3 minutes count for
+      streaks and hours, not speed. The usual speed is a median. Older sittings are cleaned up as far as they can be.
+- [ ] **2. Stats page and types of book.** In this order: speed against the target with weeks, speed by type,
+      weekly check, Journal, streak, books, lately. Types are fiction, general nonfiction and dense reading:
+      guessed, and corrected by hand, as is a wrong word count. No combined score. The target is 10% over the
+      median, and goes up once held for two weeks with a good weekly check.
+- [ ] **3. Pacer.** A switch in the book's text settings, beside the margins. An underline (or a dot) moves word by
+      word, at the target or a speed from a slider, 100 to 400. It never turns the page. Not in PDFs.
+      Reading with it counts like any other.
+- [ ] **4. Journal.** The Highlights page becomes the Journal. Highlights move from the phone to the server, private,
+      and the phone's copy stays. One optional prompt after a highlight, by type of book.
+- [ ] **5. Weekly check.** A card from Sunday until done or skipped, no notification. One chapter read that week:
+      a few lines from memory, then the chapter again, then a rating from 1 to 5. A low one holds the target.
+- [ ] **Later.** Old thoughts coming back, recall quizzes, questions written by AI, drills, links between books.

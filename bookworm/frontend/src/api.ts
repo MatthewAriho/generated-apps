@@ -1,4 +1,5 @@
 import { clearToken, getAuthHeaders, setToken } from "./auth";
+import type { Read } from "./readingClock";
 
 const BASE = "/bookworm/api";
 
@@ -169,8 +170,7 @@ export const progress = {
     return request("GET", `/progress/${id}`);
   },
   update(id: number, data: {
-    position: string; percentage: number; chapter?: string;
-    session_start?: string; session_end?: string;
+    position: string; percentage: number; chapter?: string; at: string; reads: Read[];
   }): Promise<Progress> {
     return request("POST", `/progress/${id}`, data);
   },
@@ -269,7 +269,7 @@ export interface AnalyticsOverview {
   books_backlog: number;
   total_hours_read: number;
   total_words_read: number;
-  avg_wpm: number;
+  usual_wpm: number;
   books_this_month: number;
 }
 
@@ -448,7 +448,9 @@ const offset = () => `?offset=${-new Date().getTimezoneOffset()}`;
 
 export interface Sitting {
   book_id: number; book_title: string; day: string; started_at: string; ended_at: string;
-  duration_minutes: number; words_read: number; pages_read: number; wpm: number;
+  duration_minutes: number; words_read: number; wpm: number;
+  /** Went by too fast to have been read, so it counts for nothing. */
+  left_out: boolean;
 }
 
 export const analytics = {

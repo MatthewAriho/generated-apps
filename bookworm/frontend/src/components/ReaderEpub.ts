@@ -2,7 +2,9 @@ import ePub from "epubjs";
 import type { Book } from "../api";
 import { books as booksApi, progress as progressApi } from "../api";
 import { icon, iconButton, paintStatusBar, problem, snack, worm } from "../family";
-import { startClock, takeStretch, touchClock } from "../readingClock";
+import { readingClock, type ReadingClock } from "../readingClock";
+import { saveReading } from "../unsent";
+import { countWords, firstPast, type Counted } from "./onScreen";
 import { findPassage, placeOf, rangeOf, readWords, textOf, type Words } from "./passage";
 import { dropPick, edgeOf, onTouchScreen, picked, pickedLines, Picker, redrawPick, type Picked } from "./picker";
 import { drawChapterEnd, watchPull, type Turning } from "./chapterTurn";
@@ -406,6 +408,37 @@ function updateProgressDisplay(pct: number, page: number | null) {
   if (txt) txt.textContent = page != null ? `${pct}% read, page ${page} of ${state.totalPages}` : `${pct}% read`;
 }
 
+// ─── What's been read ────────────────────────────────────────────────────────
+
+let clock: ReadingClock = readingClock();
+/** While a chapter is being laid out its first page shows for a moment, whichever is wanted. */
+let settling = false;
+/** Counting a chapter's words takes a moment, and scrolling asks again and again. */
+let counted: { doc: Document; words: Counted } | null = null;
+
+/** Tells the clock which words are on the screen. */
+function noteView() {
+  try {
+    if (state.pageMode.active) {
+      const inner = pagesInnerEl(), pm = state.pageMode;
+      if (settling || !inner || !pm.columnWidth) return;
+      const c = countWords(inner), left = inner.getBoundingClientRect().left; // highlights change its nodes
+      const startOf = (page: number) => page <= 0 ? 0
+        : firstPast(c, (b) => Math.floor((b.left - left + 1) / pm.columnWidth) >= page);
+      clock.see({ part: pm.chapterIndex, from: startOf(pm.currentPage), to: startOf(pm.currentPage + 1), total: c.starts.length, chapter: chapterName() });
+    } else {
+      const doc: Document | undefined = state.rendition?.getContents?.()[0]?.document;
+      const box = document.querySelector("#epub-viewer .epub-container")?.getBoundingClientRect();
+      const frame = doc?.defaultView?.frameElement?.getBoundingClientRect();
+      if (!doc || !box || !frame || !box.height) return;
+      if (counted?.doc !== doc) counted = { doc, words: countWords(doc.body) };
+      const c = counted.words;
+      clock.see({ part: openChapter(), from: firstPast(c, (b) => b.bottom + frame.top > box.top + 1),
+        to: firstPast(c, (b) => b.top + frame.top >= box.bottom - 1), total: c.starts.length, chapter: chapterName() });
+    }
+  } catch (e) { console.warn("[epub] couldn't tell what's on the screen:", e); }
+}
+
 /** What the book calls the part being read. */
 function chapterName(): string | undefined {
   const at = state.pageMode.active ? state.pageMode.chapterIndex
@@ -660,7 +693,6 @@ function openPicker(lines: DOMRect[] = []) {
 
 /** What a finger picked, in either way of reading. */
 function onPick(p: Picked | null) {
-  touchClock();
   if (!p) { document.getElementById("annotation-picker")?.classList.remove("visible"); return; }
   if (stagePassage(p)) openPicker(pickedLines());
 }
@@ -852,7 +884,6 @@ function openPickerForMark(cfi: string) {
 // ─── UI visibility (auto-hide) ───────────────────────────────────────────────
 
 function showUI() {
-  touchClock();
   state.uiVisible = true;
   document.getElementById("reader-toolbar")?.classList.remove("ui-hidden");
   document.getElementById("reader-controls")?.classList.remove("ui-hidden");
@@ -1301,6 +1332,7 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
   const spineItems = state.book.spine?.spineItems ?? [];
   if (index < 0 || index >= spineItems.length) return;
 
+  settling = true;
   state.pageMode.chapterIndex = index;
   const section = spineItems[index];
 
@@ -1351,6 +1383,7 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
         requestAnimationFrame(() => {
           const last = Math.max(0, state.pageMode.totalPageCount - 1);
           applyPagesAnnotations();
+          settling = false;
           const target = typeof initialPage === "function" ? initialPage(last + 1) : initialPage;
           setCustomPage(target < 0 ? last : Math.min(target, last));
           log?.(`Chapter loaded: ${state.pageMode.totalPageCount} pages`);
@@ -1358,6 +1391,7 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
       });
     });
   } catch (e) {
+    settling = false;
     log?.(`Error loading chapter: ${e}`);
   }
 }
@@ -1474,7 +1508,6 @@ function setCustomPage(page: number) {
     inner.style.transform = `translateX(-${pm.currentPage * pm.columnWidth}px)`;
   }
   updateCustomProgress();
-  touchClock();
   if (pageSave) clearTimeout(pageSave);
   pageSave = setTimeout(() => saveProgress(state.bookId), 800);
 }
@@ -1511,6 +1544,7 @@ function customPagePrev() {
 function updateCustomProgress() {
   const { pct, page } = calcProgress("", null);
   updateProgressDisplay(pct, page);
+  noteView();
 }
 
 /** Which spine section a link in the book belongs to, or -1. */
@@ -1753,7 +1787,7 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
       ?? (typeof location?.start === "string" ? location.start : "");
     state.currentCfi = cfi;
     state.lastLocationEvent = location;
-    touchClock();
+    noteView();
     const { pct, page } = calcProgress(cfi, location);
     updateProgressDisplay(pct, page);
     if (saveDebounce) clearTimeout(saveDebounce);
@@ -1809,7 +1843,9 @@ export async function initEpubReader(bookData: Book): Promise<void> {
   const viewer = document.getElementById("epub-viewer")!;
   for (const [id, name] of Object.entries(ICONS)) document.getElementById(id)!.innerHTML = icon(name);
 
-  startClock();
+  clock = readingClock();
+  counted = null;
+  settling = false;
   state.toc = [];
   state.lastLocationEvent = null;
   state.currentCfi = "";
@@ -1961,13 +1997,14 @@ export async function initEpubReader(bookData: Book): Promise<void> {
 
   // ── Auto-save + cleanup ──
   state.saveTimer = setInterval(() => saveProgress(bookData.id), 30_000);
-  const onHide = () => { if (document.hidden) saveProgress(bookData.id); else startClock(); };
+  const onHide = () => { if (document.hidden) { clock.pause(); saveProgress(bookData.id); } else clock.resume(); };
   document.addEventListener("visibilitychange", onHide);
   document.addEventListener("page:leave", () => {
     if (state.saveTimer) clearInterval(state.saveTimer);
     if (state.uiTimer) clearTimeout(state.uiTimer);
     if (pageSave) clearTimeout(pageSave);
     document.removeEventListener("visibilitychange", onHide);
+    clock.pause();
     saveProgress(bookData.id);
     state.bookId = 0;
     try { state.book?.destroy(); } catch {}
@@ -1986,12 +2023,8 @@ async function saveProgress(bookId: number): Promise<void> {
   const { exact } = calcProgress(state.currentCfi, state.lastLocationEvent);
   // A place saved while scrolling used to win here, and then never moved again.
   const position = pages ? `chapter:${state.pageMode.chapterIndex}:page:${state.pageMode.currentPage}` : state.currentCfi;
-  try {
-    const saved = await progressApi.update(bookId, {
-      position, percentage: exact, chapter: chapterName(), ...takeStretch(),
-    });
-    if (saved.finished) announceFinished(bookId);
-  } catch {}
+  const saved = await saveReading(bookId, { position, percentage: exact, chapter: chapterName() }, clock.take());
+  if (saved?.finished) announceFinished(bookId);
 }
 
 export function announceFinished(bookId: number): void {

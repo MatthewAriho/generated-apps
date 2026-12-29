@@ -2,21 +2,37 @@
 
 Speed was always 0 (the reader never sent any words), every 30-second save was
 listed as a session of its own, days changed at midnight in London, and nothing
-but a tap on the shelf could finish a book."""
+but a tap on the shelf could finish a book. Then flicking through a book counted as
+reading it, and so did a phone put down with a book open."""
 from datetime import datetime, timedelta
 
 import pytest
 
-NOW = datetime(2030, 1, 1, 12)
+NOW = datetime(2025, 1, 6, 12)
 
 
-def save(reader, book, percentage, start=None, minutes=0.5, **more):
-    times = {}
-    if start:
-        times = {"session_start": f"{start.isoformat()}Z", "session_end": f"{(start + timedelta(minutes=minutes)).isoformat()}Z"}
-    r = reader.call("POST", f"/progress/{book}", json={"position": "here", "percentage": percentage, **times, **more})
+def save(reader, book, percentage, **more):
+    r = reader.call("POST", f"/progress/{book}", json={"position": "here", "percentage": percentage, **more})
     assert r.status_code == 200, r.text
     return r.json()
+
+
+def read(start, seconds, words=120, passed=True, before=0):
+    """A stretch as the reader sends it: a page of 120 words, unless told otherwise."""
+    return {"start": f"{start.isoformat()}Z", "end": f"{(start + timedelta(seconds=seconds)).isoformat()}Z",
+            "words": words, "passed": passed, "before": before}
+
+
+def pages(start, count, seconds, **more):
+    return [read(start + timedelta(seconds=seconds * i), seconds, **more) for i in range(count)]
+
+
+def figures(reader):
+    return reader.call("GET", "/analytics/overview").json()
+
+
+def lately(reader):
+    return reader.call("GET", "/analytics/sessions").json()
 
 
 def sat_down(reader, book, *starts, minutes=20, words=5000):
@@ -31,34 +47,122 @@ def sat_down(reader, book, *starts, minutes=20, words=5000):
         db.commit()
 
 
-def test_speed_comes_from_how_far_the_book_moved(reader):
-    book = reader.add_book(words=100_000)
-    save(reader, book, 10, NOW)
-    for i in range(1, 11):  # 0.125% of 100,000 words every half minute
-        save(reader, book, 10 + i * 0.125, NOW + timedelta(seconds=30 * i))
-    stats = reader.call("GET", "/analytics/overview").json()
-    assert 220 <= stats["avg_wpm"] <= 250
+def test_speed_comes_from_the_words_gone_by(reader):
+    book = reader.add_book()
+    save(reader, book, 10, reads=pages(NOW, 20, 36))  # 120 words in 36 seconds
+    f = figures(reader)
+    assert f["usual_wpm"] == 200 and f["total_words_read"] == 2400 and f["total_hours_read"] == 0.2
 
 
-def test_a_jump_is_not_reading(reader):
-    book = reader.add_book(words=100_000)
-    save(reader, book, 1, NOW)
-    save(reader, book, 60, NOW + timedelta(seconds=30))
-    save(reader, book, 20, NOW + timedelta(seconds=60))
-    assert reader.call("GET", "/analytics/overview").json()["total_words_read"] <= 1000
+def test_flicking_through_counts_for_nothing(reader):
+    """Scrolling through a book to try the app out once made a week of 1,511 words a minute."""
+    book = reader.add_book()
+    save(reader, book, 10, reads=pages(NOW, 20, 36) + pages(NOW + timedelta(minutes=12), 100, 2))
+    f, sat = figures(reader), lately(reader)
+    assert f["usual_wpm"] == 200 and f["total_words_read"] == 2400
+    assert len(sat) == 1 and sat[0]["duration_minutes"] == 12 and not sat[0]["left_out"]
 
 
-def test_saves_in_a_row_are_one_sitting(reader):
+def test_a_sitting_of_nothing_but_flicking_says_so(reader):
+    book = reader.add_book()
+    save(reader, book, 10, reads=pages(datetime.utcnow() - timedelta(minutes=5), 100, 2))
+    f, (sat,) = figures(reader), lately(reader)
+    assert f["usual_wpm"] == 0 and f["total_words_read"] == 0 and f["total_hours_read"] == 0
+    assert sat["left_out"] and sat["wpm"] == 0 and sat["duration_minutes"] == 3
+    assert not reader.call("GET", "/analytics/streak").json()["today_active"]
+
+
+def test_a_page_left_open_is_not_read_all_night(reader):
+    book = reader.add_book()
+    save(reader, book, 10, reads=pages(NOW, 20, 36) + [read(NOW + timedelta(minutes=12), 8 * 3600)])
+    # Three times the usual 36 seconds, and no more.
+    assert lately(reader)[0]["duration_minutes"] == 14
+    assert 180 <= figures(reader)["usual_wpm"] <= 200
+
+
+def test_the_page_you_stop_on_is_time_but_not_speed(reader):
+    book = reader.add_book()
+    save(reader, book, 10, reads=pages(NOW, 20, 36) + [read(NOW + timedelta(minutes=12), 60, passed=False)])
+    assert lately(reader)[0]["duration_minutes"] == 13
+    assert figures(reader)["usual_wpm"] == 200 and figures(reader)["total_words_read"] == 2400
+
+
+def test_a_page_begun_before_a_break_is_not_a_fast_one(reader):
+    book = reader.add_book()
+    save(reader, book, 10, reads=[read(NOW, 30, passed=False), read(NOW + timedelta(hours=1), 6, before=30)])
+    assert figures(reader)["total_words_read"] == 120  # 36 seconds in all, not 6
+
+
+def test_short_sittings_say_nothing_about_speed(reader):
+    book = reader.add_book()
+    save(reader, book, 10, reads=pages(datetime.utcnow() - timedelta(minutes=3), 4, 36))
+    assert figures(reader)["usual_wpm"] == 0 and figures(reader)["total_words_read"] == 480
+    assert lately(reader)[0]["wpm"] == 0 and not lately(reader)[0]["left_out"]
+    assert reader.call("GET", "/analytics/streak").json()["today_active"]
+
+
+def test_one_odd_sitting_does_not_move_the_usual_speed(reader):
+    book = reader.add_book()
+    for day in range(6):
+        save(reader, book, 10, reads=pages(NOW + timedelta(days=day), 20, 36))
+    save(reader, book, 10, reads=pages(NOW + timedelta(days=6), 20, 13))  # 554
+    assert figures(reader)["usual_wpm"] == 200
+
+
+def test_the_same_reading_sent_twice_counts_once(reader):
+    """The phone sends it again when it didn't hear back."""
+    book, reads = reader.add_book(), pages(NOW, 20, 36)
+    save(reader, book, 10, reads=reads)
+    save(reader, book, 10, reads=reads + pages(NOW + timedelta(minutes=12), 5, 36))
+    assert figures(reader)["total_words_read"] == 3000
+
+
+def test_reading_done_offline_does_not_undo_a_later_place(reader):
+    book, now = reader.add_book(), datetime.utcnow()
+    save(reader, book, 50, at=f"{now.isoformat()}Z")
+    earlier = now - timedelta(hours=2)
+    r = save(reader, book, 20, at=f"{earlier.isoformat()}Z", reads=pages(earlier, 20, 36))
+    assert r["percentage"] == 50 and reader.call("GET", f"/progress/{book}").json()["percentage"] == 50
+    assert figures(reader)["total_words_read"] == 2400
+
+
+def test_a_pdf_of_pictures_has_time_but_no_words(reader):
+    import models
+    from database import SessionLocal
+    book = reader.add_book(total_pages=300, words=40)
+    with SessionLocal() as db:
+        db.query(models.Book).filter_by(id=book).update({"file_type": models.FileType.pdf})
+        db.commit()
+    save(reader, book, 10, reads=pages(NOW, 20, 60, words=250))
+    f = figures(reader)
+    assert f["total_words_read"] == 0 and f["usual_wpm"] == 0 and f["total_hours_read"] == 0.3
+
+
+def test_stretches_close_together_are_one_sitting(reader):
+    book = reader.add_book()
+    save(reader, book, 8, reads=pages(NOW, 10, 60) + pages(NOW + timedelta(hours=3), 5, 60))
+    assert [s["duration_minutes"] for s in lately(reader)] == [5, 10]
+
+
+def test_older_sittings_are_cleaned_up_too(reader):
+    book = reader.add_book()
+    sat_down(reader, book, NOW, minutes=20, words=4000)
+    sat_down(reader, book, NOW + timedelta(days=1), minutes=10, words=15_110)  # flicked through
+    sat_down(reader, book, NOW + timedelta(days=2), minutes=60, words=100)  # left open
+    f, sat = figures(reader), lately(reader)
+    assert f["usual_wpm"] == 200 and f["total_words_read"] == 4100
+    assert [(s["wpm"], s["left_out"]) for s in sat] == [(0, False), (0, True), (200, False)]
+    assert max(w["wpm"] for w in reader.call("GET", "/analytics/speed").json()) == 200
+
+
+def test_deleting_a_book_takes_its_reading_along(reader):
     import models
     from database import SessionLocal
     book = reader.add_book()
-    for i in range(20):
-        save(reader, book, 5 + i / 10, NOW + timedelta(seconds=30 * i))
-    save(reader, book, 8, NOW + timedelta(hours=3), minutes=5)
-    sessions = reader.call("GET", "/analytics/sessions").json()
-    assert [s["duration_minutes"] for s in sessions] == [5, 10]
+    save(reader, book, 10, reads=pages(NOW, 3, 36))
+    assert reader.call("DELETE", f"/books/{book}").status_code < 300
     with SessionLocal() as db:
-        assert db.query(models.ReadingSession).filter_by(book_id=book).count() == 2
+        assert db.query(models.PageRead).filter_by(book_id=book).count() == 0
 
 
 def test_old_half_minute_rows_are_one_sitting_too(reader):

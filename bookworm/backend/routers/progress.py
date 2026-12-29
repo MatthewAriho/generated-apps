@@ -1,8 +1,9 @@
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -12,14 +13,22 @@ import models
 router = APIRouter()
 
 
+class Read(BaseModel):
+    """A stretch of the book, timed by the reader. See models.PageRead."""
+    start: datetime
+    end: datetime
+    words: int
+    passed: bool
+    before: float = 0.0
+    chapter: Optional[str] = None
+
+
 class ProgressUpdate(BaseModel):
     position: str
     percentage: float
-    words_read: Optional[int] = 0
-    pages_read: Optional[int] = 0
-    session_start: Optional[datetime] = None
-    session_end: Optional[datetime] = None
     chapter: Optional[str] = None
+    at: Optional[datetime] = None  # when the reader was there, if it's only now getting through
+    reads: List[Read] = []
 
 
 class ProgressResponse(BaseModel):
@@ -40,26 +49,22 @@ def naive_utc(t: datetime) -> datetime:
 
 FINISHED_AT = 98.0
 NEARLY_THERE = 80.0
-FASTEST_WPM = 700
 
 
-def read_since(book, before: float, after: float, start: datetime, end: datetime):
-    """Words and pages read between two saves, from how far the book moved on.
+def words_known(book: models.Book) -> bool:
+    """The reader counts the words of an EPUB. A PDF shares out its total, and scans have next to none."""
+    return book.file_type != models.FileType.pdf or (book.total_words or 0) >= 20 * (book.total_pages or 1)
 
-    The reader can't count words, and used to send none, so every speed was 0.
-    A move too big to have been read in the time is a jump, and counts as nothing.
-    """
-    share = (after - before) / 100
-    if share <= 0:
-        return 0, 0
-    minutes = max(0.0, (end - start).total_seconds() / 60)
-    # One screenful can be finished in the first second of the interval.
-    limit = 600 + FASTEST_WPM * minutes
-    words = round(share * (book.total_words or 0))
-    pages = round(share * (book.total_pages or 0))
-    if words > limit or pages > 3 + 4 * minutes:
-        return 0, 0
-    return words, pages
+
+def keep_reads(db: Session, user_id: int, book: models.Book, reads: List[Read]) -> None:
+    latest = datetime.utcnow() + timedelta(days=1)
+    rows = [{
+        "user_id": user_id, "book_id": book.id, "started_at": naive_utc(r.start), "ended_at": naive_utc(r.end),
+        "seconds_before": max(0.0, r.before), "words": max(0, r.words), "passed": r.passed,
+        "words_known": words_known(book), "chapter": (r.chapter or "")[:256] or None,
+    } for r in reads if naive_utc(r.start) < naive_utc(r.end) < latest]
+    if rows:
+        db.execute(insert(models.PageRead).on_conflict_do_nothing(), rows)
 
 
 @router.get("/progress/{book_id}", response_model=ProgressResponse)
@@ -100,33 +105,22 @@ def update_progress(
         progress = models.ReadingProgress(user_id=current_user.id, book_id=book_id)
         db.add(progress)
 
+    keep_reads(db, current_user.id, book, body.reads)
+
+    now = datetime.utcnow()
+    at = min(naive_utc(body.at), now) if body.at else now
+    if progress.updated_at and at < progress.updated_at:
+        # Read without a connection, and since then read further on another device.
+        db.commit()
+        return {"book_id": book_id, "position": progress.position, "percentage": progress.percentage,
+                "updated_at": progress.updated_at}
+
     before = progress.percentage or 0.0
     progress.position = body.position
     progress.percentage = body.percentage
-    progress.updated_at = datetime.utcnow()
+    progress.updated_at = at
     if body.chapter:
         progress.chapter = body.chapter[:256]
-
-    # Log session if times provided
-    if body.session_start and body.session_end:
-        start, end = naive_utc(body.session_start), naive_utc(body.session_end)
-        words, pages = read_since(book, before, body.percentage, start, end)
-        # Carry straight on from the last save rather than add a row every 30 seconds.
-        last = (
-            db.query(models.ReadingSession)
-            .filter_by(user_id=current_user.id, book_id=book_id)
-            .order_by(models.ReadingSession.ended_at.desc())
-            .first()
-        )
-        if last and abs((start - last.ended_at).total_seconds()) < 5 and end > last.ended_at:
-            last.ended_at = end
-            last.words_read = (last.words_read or 0) + words
-            last.pages_read = (last.pages_read or 0) + pages
-        elif end > start:
-            db.add(models.ReadingSession(
-                user_id=current_user.id, book_id=book_id, started_at=start, ended_at=end,
-                words_read=words, pages_read=pages,
-            ))
 
     # Update shelf status to reading if not already read
     ub = db.query(models.UserBook).filter_by(user_id=current_user.id, book_id=book_id).first()

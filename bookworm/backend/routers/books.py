@@ -319,6 +319,7 @@ def delete_book(
     db.query(models.UserBook).filter_by(book_id=book_id).delete()
     db.query(models.ReadingProgress).filter_by(book_id=book_id).delete()
     db.query(models.ReadingSession).filter_by(book_id=book_id).delete()
+    db.query(models.PageRead).filter_by(book_id=book_id).delete()
     db.delete(book)
     db.commit()
 

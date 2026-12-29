@@ -34,9 +34,9 @@ function page(o: AnalyticsOverview, speed: { label: string; wpm: number }[],
     ${group("Books", [fact("Finished this month", o.books_this_month), fact("Finished in all", o.books_read),
       fact("Reading now", o.books_reading), fact("Waiting to be read", o.books_backlog)])}
     ${group("Reading", [fact("Time spent", `${o.total_hours_read} h`),
-      fact("Usual speed", o.avg_wpm ? `${o.avg_wpm} words a minute` : "Not known yet")])}
+      fact("Usual speed", o.usual_wpm ? `${o.usual_wpm} words a minute` : "Not known yet")])}
     ${known.length > 1 ? group("Speed by week, words a minute", known.map((w) => meter(w.label, String(w.wpm), w.wpm / fastest * 100))) : ""}
     ${genres.length ? group("What’s in your library", genres.slice(0, 8).map((g) => meter(g.genre, plural(g.count, "book"), g.percentage))) : ""}
     ${sessions.length ? group("Lately", sessions.slice(0, 10).map((x) =>
-      `<div class="row"><div class="name">${esc(x.book_title)}<p class="muted" style="font-size:15px;font-weight:400">${esc(facts(x.day, x.wpm > 0 && `${x.wpm} words a minute`))}</p></div><span class="val">${time(x.duration_minutes)}</span></div>`)) : ""}`;
+      `<div class="row"><div class="name">${esc(x.book_title)}<p class="muted" style="font-size:15px;font-weight:400">${esc(facts(x.day, x.left_out ? "too quick to be reading, so left out" : x.wpm > 0 && `${x.wpm} words a minute`))}</p></div><span class="val">${time(x.duration_minutes)}</span></div>`)) : ""}`;
 }

@@ -54,6 +54,11 @@ cd frontend && npx tsc --noEmit
 - Highlights are kept in the browser they were made in. *Settings > Export reading
   data* includes them.
 
+- Reading speed: the reader times how long words are on the screen (`src/readingClock.ts`) and the
+  server decides what was reading (the numbers at the top of `services/analytics.py`). Timings are
+  kept as measured in `page_reads`, so changing a rule changes past reading too. `reading_sessions`
+  is reading from before that: still counted, no longer added to.
+- Reading done without a connection waits on the phone (`src/unsent.ts`) and is sent when there is one.
 - `REQUIREMENTS.md` and `BUGS.md` track scope and known issues.
 - All inter-service addresses must respect the bridge-networking constraint
   above — getting this wrong has caused repeated outages.
