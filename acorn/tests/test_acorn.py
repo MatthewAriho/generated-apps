@@ -9,10 +9,10 @@ import pytest
 APP = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(APP), str(APP / "tests")]
 import main  # noqa: E402
-from core import daily, feed, ideas, lessons, market, notify, proof, push, words  # noqa: E402
+from core import daily, feed, filings, ideas, lessons, market, notify, proof, push, words  # noqa: E402
 from core.store import Store  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from pretend import HEALTH, Feed, row  # noqa: E402
+from pretend import HEALTH, Feed, filing, row  # noqa: E402
 
 ME = {"Tailscale-User-Login": "owner@example.com", "Sec-Fetch-Site": "same-origin", "Origin": "https://nas.example:8443"}
 
@@ -28,7 +28,7 @@ class Day(date):
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
     Day.now = date(2026, 12, 29)
-    for m in (daily, words, proof):
+    for m in (daily, words, proof, filings):
         monkeypatch.setattr(m, "date", Day)
     return Day
 
@@ -37,6 +37,8 @@ def clock(monkeypatch):
 def web_feed(monkeypatch):
     f = Feed()
     monkeypatch.setattr(feed, "get", f)
+    monkeypatch.setattr(feed, "fetch", f.fetch)
+    monkeypatch.setattr(filings, "PAUSE", 0)
     return f
 
 
@@ -171,9 +173,101 @@ def test_no_more_than_two_of_a_kind(store, web_feed):
 
 def test_boom_profits_are_held_against_a_company():
     s = feed.stock(row("OIL", "Tanker Co", gics_sector="Energy"), "us")
-    told = ideas.checks({"margin": 60, "roe": 50, "debt": .1, "ahead_pe": 5, "pe": 5}, s)
+    told = ideas.checks(ACCOUNTS, s)
     assert not told[-1][0] and "as good as they get" in told[-1][2]
-    assert ideas.long([(s, None)], {}) == []
+
+
+ACCOUNTS = {"margin": 30, "operating": 35, "roe": 50, "debt": .1, "ahead_pe": 15, "pe": 15}
+
+
+def test_a_weak_price_doesnt_rule_out_a_sound_company(store, web_feed):
+    """Microsoft was kept out of the ideas for years by a few weak weeks."""
+    web_feed.set("us", "GOOD", action_state="exit_risk", stage=4, perf_6m=-18.0, rs_rating=20, market_cap_usd=5e10)
+    daily.update(store)
+    assert "GOOD" in {i["symbol"] for i in daily.shown(store)["long"]}
+    c = daily.card(store, "GOOD")
+    assert "down 18% in six months" in c["against"][0] and c["plan"] is None and "matters more" in c["said"] and c["years"] == ""
+
+
+def test_one_off_gains_and_leaps_are_held_against_a_company():
+    s = feed.stock(row("A", "Atlas Inc"), "us")
+    assert ideas.judge(s, ACCOUNTS)["on"] == ideas.judge(s, ACCOUNTS)["of"] == 5
+    assert any("outside its main business" in a for a in ideas.judge(s, {**ACCOUNTS, "margin": 69})["against"])
+    assert any("keep up" in a for a in ideas.judge({**s, "sales": 73}, ACCOUNTS)["against"])
+    odd = ideas.judge(s, {**ACCOUNTS, "roe": 259, "debt": None})
+    assert not odd["passed"] and "Several" in "".join(odd["against"]) and not any("259" in x for x in odd["for"])
+    assert not ideas.judge(s, {**ACCOUNTS, "margin": None})["passed"]
+
+
+def test_looking_one_up_says_why_it_isnt_there(store, web_feed):
+    web_feed.rows["us"] += [row("SLOW", "Slow Inc", sales_growth_yy=2.0, market_cap_usd=9e10), row("DARK", "Darkco Inc", market_cap_usd=9e10), row("THIN", "Thinco Inc", market_cap_usd=9e10, ibd_group_rank=90)]
+    web_feed.bare = {"DARK"}
+    daily.update(store)
+    said = {k: daily.card(store, k)["years"] for k in ("SLOW", "DARK", "GOOD", "XEQT.TO")}
+    assert "6% a year" in said["SLOW"] and "no accounts" in said["DARK"] and "too small" in said["GOOD"] and said["XEQT.TO"] == ""
+
+
+def test_the_canadian_version_says_how_the_business_does(store, web_feed):
+    """Looking up Microsoft opened its CDR, which said nothing about Microsoft."""
+    web_feed.rows["ca"].append(row("SLOW.TO", "Slow CDR (CAD Hedged)", currency="CAD"))
+    web_feed.rows["us"].append(row("SLOW", "Slow Inc", sales_growth_yy=7.0, market_cap_usd=9e10))
+    daily.update(store)
+    assert store.get("certs")["SLOW"] == "SLOW.TO"
+    said = daily.card(store, "SLOW.TO")["years"]
+    assert said.startswith("This is Slow Inc in Canadian dollars. ") and "one of the ideas" in said
+
+
+def test_a_company_listed_in_both_is_offered_at_home(store, web_feed):
+    web_feed.rows["us"].append(row("MAPL", "Maple Tools Limited", 36.0, market_cap_usd=9e10))
+    daily.update(store)
+    d = daily.shown(store)
+    assert "MAPL.TO" in {i["symbol"] for i in d["short"]} and "MAPL" not in {i["symbol"] for i in d["short"] + d["long"]}
+    c = daily.card(store, "MAPL")
+    assert c["cdr"]["symbol"] == "MAPL.TO" and "Toronto" in c["years"]
+
+
+# ── accounts from the SEC ──
+@pytest.fixture
+def nvda(web_feed):
+    web_feed.rows["us"].append(row("NVDA", "NVIDIA Corp", 140.0, market_cap=3.3e11, market_cap_usd=3.3e11))
+    web_feed.bare = {"NVDA"}
+    web_feed.filed = {1045810: filing("NVIDIA CORP")}
+    return web_feed
+
+
+def test_missing_accounts_come_from_the_sec(store, nvda):
+    daily.update(store)
+    a = json.loads(store.row("SELECT data FROM accounts WHERE symbol = 'NVDA'")["data"])
+    assert [round(a[k], 2) for k in ("margin", "roe", "debt", "pe")] == [30, 33, .2, 10] and a["to"] == "2026-09-30"  # 30 + 24 - 21 over 100 + 80 - 70
+    assert "NVDA" in {i["symbol"] for i in daily.shown(store)["long"]}
+    assert ["Accounts up to", "30 Sep"] in daily.card(store, "NVDA")["facts"]
+    # Kept, and priced afresh, rather than asked for again.
+    nvda.asked.clear()
+    nvda.set("us", "NVDA", market_cap=6.6e11)
+    on(nvda, us="2026-12-29")
+    daily.update(store)
+    assert not any("sec.gov" in u for u in nvda.asked) and any("Costs 20 times" in t for t in daily.card(store, "NVDA")["for"] + json.loads(store.row("SELECT data FROM parts WHERE market = 'us'")["data"])["judged"]["NVDA"]["for"])
+
+
+def test_the_sec_being_down_changes_nothing_else(store, nvda):
+    nvda.broken = {"sec.gov"}
+    assert daily.update(store) and daily.shown(store)["short"] and not store.rows("SELECT * FROM accounts")
+
+
+def test_wrong_company_or_odd_filings_are_refused(store, nvda):
+    s = feed.stock(row("NVDA", "NVIDIA Corp", market_cap=3.3e11), "us")
+    good = filings.read(filing("NVIDIA CORP"), s)
+    assert filings.read(filing("Rogers Corp"), s) is None and filings.read({}, s) is None and filings.read({"entityName": "NVIDIA CORP", "facts": {}}, s) is None
+    # Schwab's letter to shareholders gave its profit in thousands, as if in dollars.
+    assert filings.read(filing("NVIDIA CORP", wrong=8852000), s) == good
+    assert filings.read(filing("NVIDIA CORP", made=-5.0), s)["pe"] is None and filings.read(filing("NVIDIA CORP", owned=-5.0), s)["roe"] is None
+
+
+def test_names_that_are_written_differently():
+    for theirs, ours in (("SCHWAB CHARLES CORP", "Charles Schwab Corp"), ("GENERAL ELECTRIC COMPANY", "GE Aerospace"), ("ROYAL BANK OF CANADA", "Royal Bank of Canada"), ("TORONTO DOMINION BANK", "Toronto-Dominion Bank (The)"), ("JPMORGAN CHASE & CO", "JPMorgan Chase & Co"), ("ARM HOLDINGS PLC /UK", "Arm Holdings Plc ADR"), ("LOWE'S COMPANIES INC", "Lowe's Cos. Inc")):
+        assert filings.same(theirs, ours), theirs
+    for theirs, ours in (("Bank of Montreal", "Bank of Nova Scotia (The)"), ("Rogers Corp", "Roche Holding"), ("", "GE Aerospace"), ("Alphabet Inc.", "NVIDIA Corp")):
+        assert not filings.same(theirs, ours), theirs
 
 
 def test_every_idea_has_a_case_against(store, web_feed):

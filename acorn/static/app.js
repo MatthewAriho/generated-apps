@@ -93,9 +93,9 @@ const ideaCard = (i) => `<button class="idea" data-act="stock" data-id="${esc(i.
 const WAYS = [["turning", "Turning up", "Down over three months, but rising again."], ["rising", "Rising", ""], ["steady", "Steady", ""], ["slipping", "Slipping", ""], ["falling", "Falling", ""]];
 const LISTS = {
   short: (d) => d.short.length ? `<p class="pad note">For the next few weeks, best first. Each has a price to sell at if it goes wrong.${d.note ? ` ${esc(d.note)}` : ""}</p>${d.short.map(ideaCard).join("")}` : empty("Nothing today", d.none),
-  long: (d) => `<p class="pad note">Growing, profitable companies to keep for years. Most people who pick their own still end up behind a plain fund, so that comes first.</p>
+  long: (d) => `<p class="pad note">Large, growing, profitable companies to keep for years, whatever the price has done lately. Most people who pick their own still end up behind a plain fund, so that comes first.</p>
     ${d.funds.filter((f) => f.symbol === "XEQT.TO").map((f) => `<button class="idea" data-act="stock" data-id="${f.symbol}"><b>${esc(f.name)}</b><span class="sub">${esc(f.short)}, the one Acorn measures against</span><p>Thousands of companies at once, for a small yearly fee.</p></button>`).join("")}
-    ${d.long.map(ideaCard).join("")}<p class="pad note">Only companies whose accounts are in the feed can be checked, so some famous ones are missing.</p>`,
+    ${d.long.map(ideaCard).join("")}<p class="pad note">These are the few that do best on the checks today. Look up any other company to see why it isn’t here.</p>`,
   funds: (d) => `<p class="pad note">Funds that follow a whole market or one kind of company. All are sold in Canadian dollars, so there’s no currency fee.</p>${WAYS.map(([w, t, lead]) => {
     const f = d.funds.filter((x) => x.way === w);
     return f.length ? part(t, f.map((x) => stockRow(x, `${x.short}. ${x.text}`)), lead) : "";
@@ -184,7 +184,7 @@ document.addEventListener("keydown", (e) => {
   settle(c, _step);
 });
 const stockBody = (c) => `<div class="pad"><p class="sub">${esc(c.short)}, at the close on ${esc(c.when)}</p><p class="price"><strong>${esc(c.price)}</strong>${c.day ? `<span>${esc(c.day)} that day</span>` : ""}</p></div>
-  <div class="verdict"><b>${esc(c.verdict)}</b><p>${esc(c.said)}</p></div>${chart(c)}
+  <div class="verdict"><b>${esc(c.verdict)}</b><p>${esc(c.said)}</p></div>${c.years ? `<p class="pad note">${esc(c.years)}</p>` : ""}${chart(c)}
   ${c.plan ? `<section class="group plan"><h2 class="title">If you try it</h2><div class="rows">${c.plan.rows.map(([n, v]) => line(n, v)).join("")}</div><p>${esc(c.plan.said)}</p></section>` : ""}
   ${c.cdr ? `<section class="group"><div class="rows">${go(`${c.cdr.short} in Toronto`, c.cdr.text, "stock", `data-id="${esc(c.cdr.symbol)}"`)}</div></section>` : ""}
   ${points("The case for", c.for, "", "check")}${points("The case against", c.against, "no", "minus")}
@@ -237,7 +237,7 @@ SCREENS.settings = {
     pushed("Settings", !set ? loading : `${group("Notifications", [canPush ? swit("On this phone", "", "pushing", mine) : '<div class="row"><span class="name">This browser can’t show them</span></div>', ...(mine ? ['<button class="row do" data-act="pushtest">Send one to try</button>'] : [])])}
       ${group("Which ones", set.kinds.map(([k, t, sub, on]) => swit(t, sub, "which", on, `data-v="${k}"`)))}
       ${group("App", [themeRow(), ...appRows()])}
-      ${group("Figures", [line("Last looked", set.looked ? ago(set.looked) : "Not yet"), '<button class="row do" data-act="look">Look for new ones now</button>'], `<p>${set.trouble ? `${esc(set.trouble)} ` : ""}They come from the open-source stock-screener project, after each day’s close. Acorn’s ideas come from fixed rules and can be wrong. It isn’t financial advice, and it can’t buy or sell anything.</p>`)}`);
+      ${group("Figures", [line("Last looked", set.looked ? ago(set.looked) : "Not yet"), '<button class="row do" data-act="look">Look for new ones now</button>'], `<p>${set.trouble ? `${esc(set.trouble)} ` : ""}They come from the open-source stock-screener project, after each day’s close, and some companies’ accounts come from the US regulator. Acorn’s ideas come from fixed rules and can be wrong. It isn’t financial advice, and it can’t buy or sell anything.</p>`)}`);
   },
   async load() {
     try {
