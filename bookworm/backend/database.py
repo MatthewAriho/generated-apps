@@ -35,6 +35,6 @@ def init_db():
     ModelBase.metadata.create_all(bind=engine)
     # create_all never adds a column to a table that already exists.
     with engine.begin() as conn:
-        have = {row[1] for row in conn.execute(text("PRAGMA table_info(reading_progress)"))}
-        if "chapter" not in have:
-            conn.execute(text("ALTER TABLE reading_progress ADD COLUMN chapter VARCHAR(256)"))
+        for table, column, kind in (("reading_progress", "chapter", "VARCHAR(256)"), ("books", "kind", "VARCHAR(16)")):
+            if column not in {row[1] for row in conn.execute(text(f"PRAGMA table_info({table})"))}:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {kind}"))

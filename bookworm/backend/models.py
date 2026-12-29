@@ -47,6 +47,7 @@ class Book(Base):
     total_pages = Column(Integer, nullable=True)
     total_words = Column(Integer, nullable=True)
     genres = Column(Text, nullable=True)  # JSON-encoded list
+    kind = Column(String(16), nullable=True)  # set by a reader; services/kinds.py guesses until then
     added_at = Column(DateTime, default=datetime.utcnow)
     added_by = Column(Integer, ForeignKey("users.id"), nullable=True)
 

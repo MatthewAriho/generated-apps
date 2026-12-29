@@ -98,6 +98,8 @@ export const auth = {
 
 // ---- Books ----
 
+export type Kind = "fiction" | "general" | "dense";
+
 export interface Book {
   id: number;
   title: string;
@@ -108,6 +110,9 @@ export interface Book {
   total_pages: number | null;
   total_words: number | null;
   genres: string[];
+  kind: Kind | null;
+  /** Nobody has said yet, so the server went by what the book says it's about. */
+  kind_guessed: boolean;
   added_at: string;
   shelf_status: "backlog" | "reading" | "read" | null;
   progress_percentage: number | null;
@@ -130,7 +135,7 @@ export const books = {
     form.append("file", file);
     return request("POST", "/books/upload", form);
   },
-  update(id: number, data: { title?: string; author?: string; genres?: string[] }): Promise<Book> {
+  update(id: number, data: { title?: string; author?: string; genres?: string[]; kind?: Kind; total_words?: number }): Promise<Book> {
     return request("PATCH", `/books/${id}`, data);
   },
   updateShelf(id: number, status: "backlog" | "reading" | "read", rating?: number): Promise<Book> {
@@ -453,7 +458,18 @@ export interface Sitting {
   left_out: boolean;
 }
 
+export interface Week { week: string; label: string; name: string; wpm: number | null; note: string }
+export interface Pace {
+  weeks: Week[];
+  target: { wpm: number; usual: number } | null;
+  kinds: { kind: Kind; wpm: number }[];
+  untyped: { id: number; title: string }[];
+}
+
 export const analytics = {
+  pace(): Promise<Pace> {
+    return request("GET", "/analytics/pace" + offset());
+  },
   overview(): Promise<AnalyticsOverview> {
     return request("GET", "/analytics/overview" + offset());
   },

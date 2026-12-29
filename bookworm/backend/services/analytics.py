@@ -61,7 +61,7 @@ def timed_reads(db: Session, user_id: int) -> List[Dict[str, Any]]:
         out.append({
             "book_id": r.book_id, "start": r.started_at, "end": r.ended_at,
             "seconds": 0 if flicked else min(took, limit), "flicked": took if flicked else 0,
-            "words": r.words if counts else 0, "timed": min(whole, limit) if counts else 0,
+            "words": r.words if counts else 0, "timed": min(whole, limit) if counts else 0, "exact": True,
         })
     return out
 
@@ -76,7 +76,7 @@ def older_reads(db: Session, user_id: int) -> List[Dict[str, Any]]:
             continue
         seconds, words = (r.ended_at - r.started_at).total_seconds(), r.words_read or 0
         out.append({"book_id": r.book_id, "start": r.started_at, "end": r.ended_at, "seconds": seconds,
-                    "flicked": 0, "words": words, "timed": seconds})
+                    "flicked": 0, "words": words, "timed": seconds, "exact": False})
     return out
 
 
@@ -98,7 +98,8 @@ def sittings(db: Session, user_id: int, offset: int = 0) -> List[Dict[str, Any]]
     """Reading as a person would count it, oldest first, in local time.
 
     `seconds` is time spent reading and `flicked` time spent flicking through. A sitting
-    with no `seconds` wasn't reading, and `wpm` is 0 when its speed can't be relied on."""
+    with no `seconds` wasn't reading, and `wpm` is 0 when its speed can't be relied on.
+    `exact` is whether it was timed page by page."""
     older = join_up(older_reads(db, user_id))
     for s in older:
         # Flicking can't be told from reading inside one of these, so it goes as a whole.

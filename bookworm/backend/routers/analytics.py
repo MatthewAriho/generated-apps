@@ -10,6 +10,7 @@ from services.analytics import (
     genre_counts, get_genre_breakdown, get_reading_stats, get_recent_sessions,
     get_speed_over_time, get_streak, sittings,
 )
+from services.pace import get_pace
 
 router = APIRouter()
 
@@ -33,6 +34,16 @@ def speed(
     current_user: models.User = Depends(get_current_user),
 ):
     return get_speed_over_time(db, current_user.id, offset)
+
+
+@router.get("/analytics/pace")
+def pace(
+    offset: int = Offset,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """The last eight weeks' speeds, the target, and speed by type of book."""
+    return get_pace(db, current_user.id, offset)
 
 
 @router.get("/analytics/genres")

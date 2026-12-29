@@ -246,7 +246,9 @@ def test_a_library_from_before_chapters_still_opens(backend):
     from database import engine, init_db
     with engine.begin() as conn:
         conn.execute(text("ALTER TABLE reading_progress DROP COLUMN chapter"))
+        conn.execute(text("ALTER TABLE books DROP COLUMN kind"))
     init_db()
     init_db()  # and again, once it's there
     with engine.begin() as conn:
         assert "chapter" in {r[1] for r in conn.execute(text("PRAGMA table_info(reading_progress)"))}
+        assert "kind" in {r[1] for r in conn.execute(text("PRAGMA table_info(books)"))}

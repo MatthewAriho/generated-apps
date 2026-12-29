@@ -167,10 +167,13 @@ recall comes last. The mock-up is of one long Stats page that starts with speed.
 - [x] **1. Speed that can be relied on.** Words that go by at over 600 a minute aren't reading, time or
       words. A page left open counts for three times the usual at most. Sittings under 3 minutes count for
       streaks and hours, not speed. The usual speed is a median. Older sittings are cleaned up as far as they can be.
-- [ ] **2. Stats page and types of book.** In this order: speed against the target with weeks, speed by type,
+- [x] **2. Stats page and types of book.** In this order: speed against the target with weeks, speed by type,
       weekly check, Journal, streak, books, lately. Types are fiction, general nonfiction and dense reading:
       guessed, and corrected by hand, as is a wrong word count. No combined score. The target is 10% over the
       median, and goes up once held for two weeks with a good weekly check.
+      Built, except what waits for later steps: the weekly check and Journal sections, and the target going
+      up (`services/pace.py` sets it, and then it stays put). A week shows a speed after 10 minutes of reading,
+      a type or the target after 3 sittings.
 - [ ] **3. Pacer.** A switch in the book's text settings, beside the margins. An underline (or a dot) moves word by
       word, at the target or a speed from a slider, 100 to 400. It never turns the page. Not in PDFs.
       Reading with it counts like any other.

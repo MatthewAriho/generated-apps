@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from auth import get_current_user
 import models
+from services.wordcount import words_known
 
 router = APIRouter()
 
@@ -49,11 +50,6 @@ def naive_utc(t: datetime) -> datetime:
 
 FINISHED_AT = 98.0
 NEARLY_THERE = 80.0
-
-
-def words_known(book: models.Book) -> bool:
-    """The reader counts the words of an EPUB. A PDF shares out its total, and scans have next to none."""
-    return book.file_type != models.FileType.pdf or (book.total_words or 0) >= 20 * (book.total_pages or 1)
 
 
 def keep_reads(db: Session, user_id: int, book: models.Book, reads: List[Read]) -> None:

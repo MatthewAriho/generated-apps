@@ -2,16 +2,18 @@ import os
 import json
 import shutil
 from datetime import datetime
-from typing import Optional, List
+from typing import Literal, Optional, List
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from database import get_db
 from auth import get_current_user
 import models
+from services.kinds import kind_of
+from services.wordcount import correct_words
 from services.metadata import extract_epub_metadata, extract_pdf_metadata, fetch_openlibrary_cover
 
 router = APIRouter()
@@ -28,6 +30,8 @@ class BookUpdateRequest(BaseModel):
     title: Optional[str] = None
     author: Optional[str] = None
     genres: Optional[List[str]] = None
+    kind: Optional[Literal["fiction", "general", "dense"]] = None
+    total_words: Optional[int] = Field(None, ge=1, le=20_000_000)
 
 
 class BookResponse(BaseModel):
@@ -40,6 +44,8 @@ class BookResponse(BaseModel):
     total_pages: Optional[int]
     total_words: Optional[int]
     genres: Optional[List[str]]
+    kind: Optional[str] = None
+    kind_guessed: bool = False
     added_at: datetime
     shelf_status: Optional[str] = None
     progress_percentage: Optional[float] = None
@@ -93,6 +99,8 @@ def book_to_response(book: models.Book, user_book: Optional[models.UserBook], pr
         "total_pages": book.total_pages,
         "total_words": book.total_words,
         "genres": genres,
+        "kind": kind_of(book),
+        "kind_guessed": not book.kind,
         "added_at": book.added_at,
         "shelf_status": user_book.status.value if user_book and hasattr(user_book.status, "value") else (user_book.status if user_book else None),
         "progress_percentage": progress.percentage if progress else None,
@@ -341,6 +349,10 @@ def update_book(
         book.author = req.author
     if req.genres is not None:
         book.genres = json.dumps(req.genres)
+    if req.kind is not None:
+        book.kind = req.kind
+    if req.total_words is not None:
+        correct_words(db, book, req.total_words)
 
     db.commit()
     db.refresh(book)
