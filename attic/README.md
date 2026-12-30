@@ -48,6 +48,34 @@ gets no network, no root, half the memory at most, and two folders: files to rea
 Not here yet: server tools, and importing Google Photos from Takeout. Google doesn't let an app move
 photos that are already there, and gives Photos and Gmail as one figure.
 
+## Planned, on hold: backing up phone folders
+
+Mark folders on the phone, have new files in them copied to the NAS without being asked, then be asked to delete the
+phone's copies. Mainly for camera pictures brought onto the phone. Nothing is built, and the suggestions below haven't
+been agreed.
+
+**Attic's page can't do it alone.** It can read a phone folder only while it's open, and deleting needs edit access to
+the whole folder and skips the phone's bin. The choices:
+
+| | Backs up by itself | Asks to delete | Cost |
+|---|---|---|---|
+| Attic's page only | No, open it and tap | Yes, but not to the bin | Smallest build |
+| A small Android app for Attic (suggested) | Yes | Yes, a notification and then Android's own question | An app installed from a file; Google adds steps for those, with a day's wait the first time |
+| Synology Photos | Yes, for chosen folders | No, only More > Free Up Space | None, works today |
+
+Suggested, for the Android app:
+
+- It does folders, uploads and deleting. Everything else stays in Attic.
+- Every file in a marked folder goes, whatever its type, to `Attic/Camera/2026/2026-12-29/`, by the date it was taken
+  and under its own name. RAW and JPG pairs stay together. Nothing is overwritten.
+- It uploads on Wi-Fi with the battery above 20%. "Back up now" can use mobile data.
+- It asks to delete once per batch, after every file has been read back from the NAS and matched. Yes sends them to the
+  phone's bin. No, or no answer, deletes nothing. A file edited since is backed up again first.
+- Until there's a second copy of the NAS, the question says this will be the only copy.
+
+Still to find out: which file types come off the camera, which folder they land in, and how the app would prove to
+Attic whose it is. Mockups come before any code.
+
 **Tests:** `python3 -m pytest attic/tests`. `test_box.py` puts real files through the real container, and is skipped
 where there isn't one. `tests/pretend.py` is a pretend Google that drops lines, spoils
 downloads, and changes files half way. Whatever it does, the original has to still be in Drive.
