@@ -41,6 +41,35 @@ gateway/service names instead.
 uses them: settings in `~/.bookworm/settings.env` (`.env` here is a link to it) and
 the library where `DATA_PATH` in that file says. The first run moves them there.
 
+## Reading better: what's done and what's left
+
+The goal is to read faster without skimming. The rules agreed for each step are in `REQUIREMENTS.md`.
+
+**Done**
+
+1. **Speed that can be relied on.** Flicking through and books left open don't count, and offline reading is kept.
+2. **Stats page and types of book.** Speed against a target, by week and by type of book.
+3. **Pacer.** An underline or dot that moves word by word at the target, or a speed you choose.
+
+**To do**
+
+4. **Journal.** Highlights move from the phone to the NAS, private to you, and the phone's copy stays as a
+   backup. The Highlights page becomes the Journal, with one optional prompt for each highlight.
+5. **Weekly check.** A card in the app from Sunday until it's done or skipped, with no phone notification. It picks
+   a chapter you read that week: write a few lines from memory, see the chapter again, rate your recap from 1 to 5.
+   Ratings show in Stats. The target can then rise, once it's been held for two weeks and the ratings are good. A low
+   rating holds it.
+
+**Later, not planned in detail:** old thoughts from the Journal coming back, recall quizzes, questions written by AI,
+speed drills, and links between ideas in different books. Use steps 1 to 5 for a few weeks before choosing: the
+numbers will show whether speed or memory needs more work.
+
+**After deploying**
+
+- The two weeks of accurate timing that set the target start once step 1 is live on the NAS.
+- Steps 1 to 3 have only been tried with sample books in a phone-sized browser. On the phone, check that the speeds
+  under Lately look right, that the guessed types of book are right, and that the screen stays on with the pacer.
+
 ## Tests
 
 ```bash
