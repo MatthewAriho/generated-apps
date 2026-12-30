@@ -228,3 +228,26 @@ def test_stopping(box):
     (at / "stop").write_text("")
     t = time.time()
     assert box.end(at) == {"ok": False, "stopped": True} and time.time() - t < 3 and not (at / "out").exists()
+
+
+def test_built_from_files_only_their_owner_can_read(tmp_path):
+    """On the NAS the code is private to its owner, and the copies in the image were too:
+    "can't open file '/tools/worker.py': Permission denied", over and over."""
+    image = shutil.which("docker") and docker("images", "--format", "{{.Repository}}:{{.Tag}}", "attic-tools").stdout.split()
+    if not image:
+        pytest.skip("the tools image isn't here")
+    steps = (TOOLS / "Dockerfile").read_text()
+    # The slow steps are in the image already: only what follows them, from private files.
+    (tmp_path / "Dockerfile").write_text(f"FROM {image[0]}\n" + steps[steps.index("COPY worker.py"):])
+    for f in ("worker.py", "do.py"):
+        shutil.copy(str(TOOLS / f), str(tmp_path / f))
+        (tmp_path / f).chmod(0o600)
+    name = f"attic-test-{uuid.uuid4().hex[:8]}"
+    made = docker("build", "-q", "-t", name, str(tmp_path))
+    assert made.returncode == 0, made.stderr
+    try:
+        r = docker("run", "--rm", "--user", "1234:1234", "--tmpfs", "/tmp", name, "/tools/venv/bin/python", "-c",
+                   "import sys; sys.path.insert(0, '/tools'); open('/tools/worker.py').read(); import do")
+        assert r.returncode == 0, r.stderr
+    finally:
+        docker("rmi", name)

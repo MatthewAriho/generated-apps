@@ -12,4 +12,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt /tools/
 RUN python3 -m venv /tools/venv && /tools/venv/bin/pip install --no-cache-dir -q -r /tools/requirements.txt
 COPY worker.py do.py /tools/
+# They arrive as private as they are on the NAS, and the box doesn't run as root.
+RUN chmod 644 /tools/worker.py /tools/do.py
 CMD ["/tools/venv/bin/python", "/tools/worker.py"]
