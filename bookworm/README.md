@@ -59,6 +59,8 @@ cd frontend && npx tsc --noEmit
   kept as measured in `page_reads`, so changing a rule changes past reading too. `reading_sessions`
   is reading from before that: still counted, no longer added to.
 - Reading done without a connection waits on the phone (`src/unsent.ts`) and is sent when there is one.
+- The pacer (`src/components/pacer.ts`) moves a marker along under the words, in EPUBs only. It starts at the
+  target from Stats, waits at the last word showing, and never turns the page.
 - `REQUIREMENTS.md` and `BUGS.md` track scope and known issues.
 - All inter-service addresses must respect the bridge-networking constraint
   above — getting this wrong has caused repeated outages.

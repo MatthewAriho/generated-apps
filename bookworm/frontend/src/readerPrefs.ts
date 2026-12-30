@@ -7,6 +7,8 @@
  * apart (the reader previously inlined its defaults three separate times).
  */
 
+import { getUsername } from "./auth";
+
 export type ReaderTheme = "light" | "sepia" | "dark";
 export type ReadingMode = "scroll" | "pages";
 export type TextAlign = "left" | "justify";
@@ -29,6 +31,11 @@ export interface ReaderPrefs {
   textAlign: TextAlign;
   /** Extra space between paragraphs, in em. */
   paragraphSpacing: number;
+  /** A marker that moves along under the words. Not in PDFs. */
+  pacer: boolean;
+  /** Words a minute, or null to follow the target from Stats. */
+  pacerWpm: number | null;
+  pacerMark: "line" | "dot";
 }
 
 export const STORAGE_KEY = "bookworm_reader_prefs";
@@ -46,7 +53,21 @@ export const DEFAULT_PREFS: ReaderPrefs = {
   // so left-aligned is the friendlier default.
   textAlign: "left",
   paragraphSpacing: 0.6,
+  pacer: false,
+  pacerWpm: null,
+  pacerMark: "line",
 };
+
+export const PACER = { min: 100, max: 400, step: 5, start: 200 };
+
+/** The target as the server last gave it, for reading without a connection. */
+const targetKey = () => `bookworm_target_${getUsername() ?? ""}`;
+export const knownTarget = (): number | null => Number(localStorage.getItem(targetKey())) || null;
+export function keepTarget(wpm: number | null): void {
+  if (wpm) localStorage.setItem(targetKey(), String(wpm)); else localStorage.removeItem(targetKey());
+}
+export const pacerSpeed = (p: ReaderPrefs): number =>
+  Math.min(PACER.max, Math.max(PACER.min, p.pacerWpm ?? knownTarget() ?? PACER.start));
 
 /** Font choices offered in the UI. Empty value = leave the book's own fonts. */
 export const FONT_CHOICES: { label: string; value: string }[] = [

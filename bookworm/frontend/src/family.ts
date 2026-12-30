@@ -13,6 +13,7 @@ const ICONS: Record<string, string> = {
   bars: '<path d="M5 20v-7M12 20V5M19 20v-10"/>', list: '<path d="M4 6h16M4 12h16M4 18h10"/>',
   books: '<path d="M5 4h4v16H5zM9 4h4v16H9zM14.5 5l4-1 3 15.5-4 1z"/>',
   compass: '<circle cx="12" cy="12" r="8.5"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/>',
+  play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>', pause: '<path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="3.4"/>',
   mark: '<path d="M7 4h10v16l-5-4-5 4z"/>',
   type: '<path d="M3 18L8 6l5 12M5 14h6M14 18l3.5-8 3.5 8M15.3 15.5h4.4"/>',
   star: '<path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.7L12 17l-5.1 2.7 1-5.7-4.1-4 5.7-.8z" fill="currentColor"/>',

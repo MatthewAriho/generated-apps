@@ -22,9 +22,9 @@ export function applyReaderChrome(theme: ReaderTheme = loadPrefs().theme): void 
 }
 
 /** The bar under a book: back and forward, with the worm between them. */
-export const readerFoot = (ids: string) => `
+export const readerFoot = (ids: string, extra = "") => `
   <footer class="reader-bar" id="reader-controls">
     <button type="button" class="ib" id="${ids}-prev-btn" aria-label="Back"></button>
     <button type="button" class="how-far" id="${ids}-go"><span id="reader-worm"></span><span id="reader-progress-text">0% read</span></button>
-    <button type="button" class="ib" id="${ids}-next-btn" aria-label="Forward"></button>
+    ${extra}<button type="button" class="ib" id="${ids}-next-btn" aria-label="Forward"></button>
   </footer>`;

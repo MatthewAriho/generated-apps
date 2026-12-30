@@ -1,6 +1,7 @@
 /** Font, size, spacing and paper: the same rows in Settings and inside a book. */
 import { $, ACT, esc, icon, seg } from "../family";
-import { DEFAULT_MARGINS, DEFAULT_PREFS, FONT_CHOICES, loadPrefs, savePrefs, type ReaderMargins, type ReaderPrefs } from "../readerPrefs";
+import { analytics } from "../api";
+import { DEFAULT_MARGINS, DEFAULT_PREFS, FONT_CHOICES, PACER, keepTarget, knownTarget, loadPrefs, pacerSpeed, savePrefs, type ReaderMargins, type ReaderPrefs } from "../readerPrefs";
 
 const SPACING: [string, string][] = [["1.4", "Tight"], ["1.7", "Normal"], ["2", "Loose"]];
 /** Step size and limits for everything with a minus and a plus. */
@@ -33,8 +34,52 @@ export function typeRows(p: ReaderPrefs): string {
       ${choice("Alignment", "type-align", [["left", "Left"], ["justify", "Both edges"]], p.textAlign)}
       ${stepper(p, "Between paragraphs", "para")}
       ${stepper(p, "Top margin", "top")}${stepper(p, "Bottom margin", "bottom")}${stepper(p, "Left margin", "left")}${stepper(p, "Right margin", "right")}
-    </details></div>`;
+    </details><div id="pacer-rows">${pacerRows(p)}</div></div>`;
 }
+
+// ── The pacer ───────────────────────────────────────────────────────────────
+function targetLine(p: ReaderPrefs): string {
+  const target = knownTarget();
+  if (!target) return p.pacerWpm === null ? `<p class="muted">Your target isn’t known yet, so this starts at ${PACER.start}.</p>` : "";
+  return p.pacerWpm === null ? `<p class="muted">This is your target from Stats.</p>`
+    : `<button type="button" data-act="pacer-target">Use my target, ${target}</button>`;
+}
+function pacerRows(p: ReaderPrefs): string {
+  const wpm = pacerSpeed(p);
+  return `${line("Pacer", `<button type="button" class="switch" role="switch" aria-label="Pacer" aria-checked="${p.pacer}" data-act="pacer"><i></i></button>`)}
+    ${p.pacer ? `<div class="pace"><div><label for="pacer-wpm">Speed</label><span><strong id="pacer-now">${wpm}</strong> words a minute</span></div>
+      <input type="range" id="pacer-wpm" min="${PACER.min}" max="${PACER.max}" step="${PACER.step}" value="${wpm}" />
+      <div class="muted" aria-hidden="true"><span>100</span><span>200</span><span>300</span><span>400</span></div>
+      <div id="pacer-target">${targetLine(p)}</div></div>
+    ${choice("Marker", "type-mark", [["line", "Underline"], ["dot", "Dot"]], p.pacerMark)}` : ""}
+    <p class="muted" id="pacer-how">${p.pacer ? "Press play under a book to start. Tap the page to stop. Not for PDFs." : "Moves along under the words at your speed."}</p>`;
+}
+const redrawPacer = () => { const el = $("#pacer-rows"); if (el) el.innerHTML = pacerRows(loadPrefs()); };
+
+/** Asks the server for the target, and tells an open book if it changed. */
+export async function refreshTarget(): Promise<void> {
+  try {
+    const target = (await analytics.pace()).target?.wpm ?? null;
+    if (target === knownTarget()) return;
+    keepTarget(target);
+    const p = loadPrefs();
+    if (p.pacerWpm === null) savePrefs(p);
+    if (document.activeElement?.id !== "pacer-wpm") redrawPacer();
+  } catch { /* the one from last time will do */ }
+}
+
+ACT.pacer = (el) => {
+  const on = el.getAttribute("aria-checked") !== "true";
+  save({ pacer: on });
+  redrawPacer();
+  $<HTMLElement>("#pacer-rows .switch")?.focus();
+  if (on) refreshTarget();
+};
+ACT["pacer-target"] = () => { save({ pacerWpm: null }); redrawPacer(); };
+document.addEventListener("input", (e) => {
+  const el = e.target as HTMLInputElement;
+  if (el.id === "pacer-wpm") $("#pacer-now")!.textContent = el.value;
+});
 
 /** Saving tells whoever is showing the text: an open book, or the preview. */
 function save(patch: Partial<ReaderPrefs>): void { savePrefs({ ...loadPrefs(), ...patch }); }
@@ -50,19 +95,23 @@ ACT["type-set"] = (el) => {
   for (const b of el.parentElement!.children) b.setAttribute("aria-pressed", String(b === el));
   const patches: Record<string, Partial<ReaderPrefs>> = {
     "type-lh": { lineHeight: Number(v) }, "type-align": { textAlign: v as ReaderPrefs["textAlign"] },
-    "type-theme": { theme: v as ReaderPrefs["theme"] }, "type-mode": { readingMode: v as ReaderPrefs["readingMode"] },
+    "type-theme": { theme: v as ReaderPrefs["theme"] }, "type-mark": { pacerMark: v as ReaderPrefs["pacerMark"] }, "type-mode": { readingMode: v as ReaderPrefs["readingMode"] },
   };
   save(patches[el.dataset.what!]);
 };
 document.addEventListener("change", (e) => {
   const el = e.target as HTMLSelectElement;
   if (el.id === "type-font") save({ fontFamily: el.value });
+  if (el.id === "pacer-wpm") {
+    save({ pacerWpm: Number(el.value) });
+    $("#pacer-target")!.innerHTML = targetLine(loadPrefs());
+  }
 });
 
-/** Back to the defaults for the text; the paper and the way of moving stay. */
+/** Back to the defaults for the text; the paper, the way of moving and the pacer stay. */
 export function resetType(): void {
-  const { theme, readingMode } = loadPrefs();
-  const next = { ...DEFAULT_PREFS, margins: { ...DEFAULT_MARGINS }, theme, readingMode };
+  const { theme, readingMode, pacer, pacerWpm, pacerMark } = loadPrefs();
+  const next = { ...DEFAULT_PREFS, margins: { ...DEFAULT_MARGINS }, theme, readingMode, pacer, pacerWpm, pacerMark };
   savePrefs(next);
   $("#type-controls")!.outerHTML = typeRows(next);
 }

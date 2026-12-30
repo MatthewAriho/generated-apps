@@ -155,3 +155,17 @@ details .row { border-top: 1px solid var(--line); }
 .door .switch-mode { min-height: 48px; margin-top: 10px; width: 100%; color: var(--accent); font-weight: 600; }
 @media (max-width: 359px) { .row.fold { flex-wrap: wrap; } .row.fold > * { flex: 1 0 100%; } }
 .kind { margin: 18px 0 6px; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+
+/* The pacer's rows, among the reading settings */
+#pacer-rows { border-top: 1px solid var(--line); }
+.pace { padding: 10px 0; border-top: 1px solid var(--line); }
+.pace > div:first-child, .pace > div[aria-hidden] { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.pace label { font-weight: 500; }
+.pace strong { font-size: 20px; }
+.pace > div:first-child span { color: var(--muted); } .pace > div:first-child strong { color: var(--ink); }
+.pace [aria-hidden] { font-size: 14px; }
+.pace input { display: block; width: 100%; height: 44px; margin: 0; accent-color: var(--accent); }
+#pacer-target { font-size: 15px; } #pacer-target p { margin-top: 8px; }
+#pacer-target button { padding: 0; min-height: 44px; color: var(--accent); font-weight: 600; background: none; }
+.pace + .row { border-top: 1px solid var(--line); }
+#pacer-how { padding: 0 0 14px; font-size: 14px; }

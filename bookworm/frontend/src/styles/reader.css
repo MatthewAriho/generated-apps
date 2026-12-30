@@ -88,3 +88,17 @@ footer.reader-bar { bottom: 0; display: flex; align-items: center; gap: 4px; pad
 .ann-list-item + .ann-list-item { border-top: 1px solid var(--line); }
 .ann-list-meta { display: flex; gap: 20px; }
 .ann-list-meta button { min-height: 44px; color: var(--accent); font-weight: 600; font-size: 15px; }
+
+/* The pacer: a marker under the word to read now */
+.pacer { position: absolute; z-index: 4; display: block; background: var(--accent); pointer-events: none; }
+.pacer.line { height: 3px; margin-top: -2px; border-radius: 2px; }
+.pacer.dot { width: 8px; height: 8px; margin: -3px 0 0 -4px; border-radius: 50%; }
+.pacer.slides { transition: left .12s linear, width .12s linear; }
+@media (prefers-reduced-motion: reduce) { .pacer.slides { transition: none; } }
+#pacer-btn[hidden] { display: none; }
+#pacer-btn { background: var(--accent); color: var(--on-accent); }
+/* After a moment, so it doesn't jump up over the last line while that's being read. */
+.pacer-hint { position: absolute; z-index: 15; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); min-height: 44px; padding: 0 18px; border-radius: 22px;
+  background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--line); font-size: 15px; font-weight: 600; white-space: nowrap;
+  opacity: 0; visibility: hidden; transform: translateX(-50%); }
+.pacer-hint.visible { opacity: 1; visibility: visible; transition: opacity .2s 1s, visibility 0s 1s; }

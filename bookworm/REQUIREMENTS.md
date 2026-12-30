@@ -174,7 +174,7 @@ recall comes last. The mock-up is of one long Stats page that starts with speed.
       Built, except what waits for later steps: the weekly check and Journal sections, and the target going
       up (`services/pace.py` sets it, and then it stays put). A week shows a speed after 10 minutes of reading,
       a type or the target after 3 sittings.
-- [ ] **3. Pacer.** A switch in the book's text settings, beside the margins. An underline (or a dot) moves word by
+- [x] **3. Pacer.** A switch in the book's text settings, beside the margins. An underline (or a dot) moves word by
       word, at the target or a speed from a slider, 100 to 400. It never turns the page. Not in PDFs.
       Reading with it counts like any other.
 - [ ] **4. Journal.** The Highlights page becomes the Journal. Highlights move from the phone to the server, private,

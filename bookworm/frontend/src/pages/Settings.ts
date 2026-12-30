@@ -4,7 +4,7 @@ import { $, ACT, closeLayer, doRow, esc, group, header, openSheet, press, proble
 import { navigate } from "../router";
 import { APP_THEMES, getAppTheme, setAppTheme, type AppTheme } from "../theme";
 import { loadPrefs, PAPER, typographyCss, type ReaderPrefs } from "../readerPrefs";
-import { resetType, typeRows } from "../components/TypeControls";
+import { refreshTarget, resetType, typeRows } from "../components/TypeControls";
 import { allHighlights } from "./Highlights";
 
 const PREVIEW = "Reader, I married him. A quiet wedding we had: he and I, the parson and clerk, were alone present.";
@@ -37,6 +37,7 @@ export function drawSettings(): void {
     if (el) el.textContent = when(u.created_at).toLocaleDateString("en", { day: "numeric", month: "long", year: "numeric" });
   }).catch(() => {});
   checkSources();
+  if (loadPrefs().pacer) refreshTarget();
 }
 
 // ── The sample, styled by the same rules as a book ──────────────────────────

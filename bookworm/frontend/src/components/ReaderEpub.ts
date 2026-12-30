@@ -9,10 +9,11 @@ import { findPassage, placeOf, rangeOf, readWords, textOf, type Words } from "./
 import { dropPick, edgeOf, onTouchScreen, picked, pickedLines, Picker, redrawPick, type Picked } from "./picker";
 import { drawChapterEnd, watchPull, type Turning } from "./chapterTurn";
 import { applyReaderChrome, readerFoot } from "./readerChrome";
-import { typeRows } from "./TypeControls";
+import { refreshTarget, typeRows } from "./TypeControls";
+import { Pacer, type Look } from "./pacer";
 import literata from "../styles/fonts/literata-latin-wght-normal.woff2?url";
 import {
-  DEFAULT_MARGINS, DEFAULT_PREFS, loadPrefs, PAPER, typographyCss,
+  DEFAULT_MARGINS, DEFAULT_PREFS, loadPrefs, pacerSpeed, PAPER, typographyCss,
   type ReaderPrefs,
 } from "../readerPrefs";
 
@@ -91,7 +92,8 @@ export function renderEpubReader(): string {
     `<div class="sheet-top"><h2>${title}</h2>${iconButton("x", "Close", "").replace("data-act=\"\"", `${closeId ? `id="${closeId}"` : "data-close"}`)}</div>`;
   return `
     <div class="reader-epub-shell" id="epub-viewer"></div>
-    ${readerFoot("epub")}
+    ${readerFoot("epub", `<button type="button" class="ib" id="pacer-btn" hidden></button>`)}
+    <button type="button" class="pacer-hint" id="pacer-hint"></button>
     <div class="reader-overlay" id="reader-overlay"></div>
 
     <section class="rsheet" id="toc-panel" aria-label="Contents">${sheetTop("Contents")}<div class="rows" id="toc-list"></div></section>
@@ -328,6 +330,7 @@ function applyPrefs() {
   // Runs before the mode guard: the bars must retheme even if neither renderer
   // is live yet (e.g. theme changed while the book is still loading).
   applyReaderChromeTheme();
+  setUpPacer();
   if (!state.rendition && !state.pageMode.active) return;
   if (state.rendition) applyRenditionTheme();
   if (state.pageMode.active && state.pageMode.container) {
@@ -437,6 +440,96 @@ function noteView() {
         to: firstPast(c, (b) => b.top + frame.top >= box.bottom - 1), total: c.starts.length, chapter: chapterName() });
     }
   } catch (e) { console.warn("[epub] couldn't tell what's on the screen:", e); }
+}
+
+// ─── The pacer ───────────────────────────────────────────────────────────────
+
+let pacer: Pacer | null = null;
+
+/** The words that are showing whole, and where to draw under them. Scrolling, the lines
+ *  at the bottom are for the next screenful: the button to go on lies over them. */
+function pacerLook(): Look | null {
+  if (state.pageMode.active) {
+    const inner = pagesInnerEl(), pm = state.pageMode, host = pm.container;
+    if (settling || !inner || !host || !pm.columnWidth) return null;
+    const c = countWords(inner), left = inner.getBoundingClientRect().left;
+    const startOf = (page: number) => page <= 0 ? 0 : firstPast(c, (b) => Math.floor((b.left - left + 1) / pm.columnWidth) >= page);
+    return { counted: c, part: pm.chapterIndex, from: startOf(pm.currentPage), to: startOf(pm.currentPage + 1), paged: true, host,
+      // Where it will be once the page has slid into place.
+      place: (b) => ({ x: b.left - inner.getBoundingClientRect().left - pm.currentPage * pm.columnWidth, y: b.top - host.getBoundingClientRect().top }) };
+  }
+  const doc: Document | undefined = state.rendition?.getContents?.()[0]?.document;
+  const box = document.querySelector("#epub-viewer .epub-container")?.getBoundingClientRect();
+  const frame = doc?.defaultView?.frameElement as HTMLElement | null | undefined, host = frame?.parentElement;
+  if (showing || !doc || !frame || !host || !box?.height) return null;
+  const c = countWords(doc.body), top = frame.getBoundingClientRect().top;
+  return { counted: c, part: openChapter(), paged: false, host, from: firstPast(c, (b) => b.top + top >= box.top - 2),
+    to: firstPast(c, (b) => b.bottom + top > box.bottom - 60), place: (b) => ({ x: b.left, y: b.top }) };
+}
+
+/** On to more words, because someone tapped. */
+function pacerOnward() {
+  if (state.pageMode.active) { customPageNext(); return; }
+  const v = pacerLook(), box = document.querySelector<HTMLElement>("#epub-viewer .epub-container");
+  if (!v || !box) return;
+  if (v.to >= v.counted.starts.length) {
+    if (state.book?.spine?.spineItems?.[openChapter() + 1]) showChapter(openChapter() + 1);
+    return;
+  }
+  // The next line goes to the top, unless there's a picture to see on the way.
+  const line = rangeOf(v.counted.words, v.counted.starts[v.to], v.counted.starts[v.to] + 1).getClientRects()[0];
+  const frame = (v.host.querySelector("iframe") as HTMLElement).getBoundingClientRect().top - box.getBoundingClientRect().top;
+  const by = Math.min((line?.top ?? Infinity) + frame - 16, box.clientHeight * 0.9);
+  box.scrollBy({ top: by, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+}
+
+function pacerChanged() {
+  const on = !!pacer?.playing, btn = document.getElementById("pacer-btn"), hint = document.getElementById("pacer-hint");
+  if (btn) {
+    btn.innerHTML = icon(on ? "pause" : "play");
+    btn.setAttribute("aria-label", on ? "Stop the pacer" : "Start the pacer");
+  }
+  if (!hint) return;
+  const waiting = on && pacer!.waiting;
+  if (waiting) {
+    const v = pacerLook(), end = !v || v.to >= v.counted.starts.length, last = !state.book?.spine?.spineItems?.[openPart() + 1];
+    hint.textContent = !end ? (state.pageMode.active ? "Turn the page when you’re ready" : "Tap to go on")
+      : last ? "The end" : "Tap for the next chapter";
+  }
+  hint.classList.toggle("visible", waiting);
+}
+const openPart = () => (state.pageMode.active ? state.pageMode.chapterIndex : openChapter());
+
+function setUpPacer() {
+  const btn = document.getElementById("pacer-btn");
+  if (!btn) return;
+  btn.hidden = !state.prefs.pacer;
+  if (!state.prefs.pacer) { pacer?.stop(); pacer = null; return; }
+  const speed = pacerSpeed(state.prefs);
+  if (pacer) pacer.setUp(speed, state.prefs.pacerMark);
+  else pacer = new Pacer({ look: pacerLook, onward: pacerOnward, changed: pacerChanged }, speed, state.prefs.pacerMark);
+  pacerChanged();
+}
+
+/** The bars are out of sight while it runs, and their button with them. */
+function onPacerKey(e: KeyboardEvent) {
+  if (!pacer || e.key !== " " || (e.target as HTMLElement).closest?.("button, input, select, textarea, summary, .rsheet")) return;
+  e.preventDefault();
+  if (pacer.waiting) pacer.tapped(); else togglePacer();
+}
+
+function togglePacer() {
+  if (pacer?.playing) { pacer.pause(); showUI(); return; }
+  closeAllPanels();
+  hideAnnotationPicker();
+  hideUI();
+  pacer?.play();
+}
+/** A tap on the page while it's going is the pacer's: to go on, or to stop. */
+function pacerTapped(): boolean {
+  if (!pacer?.tapped()) return false;
+  if (!pacer.playing) showUI();
+  return true;
 }
 
 /** What the book calls the part being read. */
@@ -674,6 +767,7 @@ function stagePassage(p: Picked): boolean {
 
 /** The colours, just clear of the words they're for. */
 function openPicker(lines: DOMRect[] = []) {
+  pacer?.pause();
   const el = document.getElementById("annotation-picker");
   if (!el) return;
   const page = document.getElementById("reader-page")!.getBoundingClientRect();
@@ -694,6 +788,7 @@ function openPicker(lines: DOMRect[] = []) {
 /** What a finger picked, in either way of reading. */
 function onPick(p: Picked | null) {
   if (!p) { document.getElementById("annotation-picker")?.classList.remove("visible"); return; }
+  pacer?.pause();
   if (stagePassage(p)) openPicker(pickedLines());
 }
 
@@ -910,6 +1005,7 @@ function closeAllPanels() {
   document.getElementById("reader-overlay")?.classList.remove("visible");
 }
 function openPanel(id: string) {
+  pacer?.pause();
   panelGuardAt = Date.now();
   closeAllPanels(); showUI();
   document.getElementById(id)?.classList.add("open");
@@ -918,6 +1014,7 @@ function openPanel(id: string) {
 function openToc() { openPanel("toc-panel"); }
 function openSettings() {
   document.getElementById("type-slot")!.innerHTML = typeRows(loadPrefs());
+  if (state.prefs.pacer) refreshTarget();
   openPanel("settings-sheet");
 }
 function openAnnList() { renderAnnList(); openPanel("ann-list-panel"); }
@@ -1295,7 +1392,7 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
         customPagePrev();
       } else if (tapX > w * 0.7) {
         customPageNext();
-      } else {
+      } else if (!pacerTapped()) {
         if (state.uiVisible) hideUI(); else showUI();
       }
     }
@@ -1320,7 +1417,7 @@ async function initCustomPaginated(bookData: Book, log: (msg: string) => void) {
     const w = wrapper.clientWidth;
     if (e.clientX < w * 0.3) customPagePrev();
     else if (e.clientX > w * 0.7) customPageNext();
-    else { if (state.uiVisible) hideUI(); else showUI(); }
+    else if (!pacerTapped()) { if (state.uiVisible) hideUI(); else showUI(); }
   });
 
   log("Custom paginated mode ready");
@@ -1333,6 +1430,7 @@ async function loadChapter(index: number, log?: (msg: string) => void, initialPa
   if (index < 0 || index >= spineItems.length) return;
 
   settling = true;
+  pacer?.hold();
   state.pageMode.chapterIndex = index;
   const section = spineItems[index];
 
@@ -1545,6 +1643,7 @@ function updateCustomProgress() {
   const { pct, page } = calcProgress("", null);
   updateProgressDisplay(pct, page);
   noteView();
+  pacer?.moved();
 }
 
 /** Which spine section a link in the book belongs to, or -1. */
@@ -1595,6 +1694,7 @@ function showChapter(i: number, atEnd = false): Promise<void> {
   if (!section || !state.rendition || showing) return showing ?? Promise.resolve();
   const viewer = document.getElementById("epub-viewer"), rendition = state.rendition;
   hideAnnotationPicker();
+  pacer?.hold();
   viewer?.classList.add("turning");
   return (showing = (async () => {
     try {
@@ -1612,6 +1712,7 @@ function showChapter(i: number, atEnd = false): Promise<void> {
     } finally {
       showing = null;
       viewer?.classList.remove("turning");
+      pacer?.moved();
     }
   })());
 }
@@ -1771,9 +1872,11 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     } catch {}
     if (putAwayPick()) return;
     const hit = highlightAt(e);
-    if (hit) { openPickerForMark(hit); return; }
+    if (hit) { pacer?.pause(); openPickerForMark(hit); return; }
+    if (pacerTapped()) return;
     if (state.uiVisible) hideUI(); else showUI();
   });
+  state.rendition.on("keydown", onPacerKey);
 
   // ── Progress tracking ──
   // IMPORTANT: use "relocated", NOT "locationChanged". Both fire from
@@ -1788,6 +1891,7 @@ async function initScrolledMode(bookData: Book, log: (msg: string) => void) {
     state.currentCfi = cfi;
     state.lastLocationEvent = location;
     noteView();
+    pacer?.moved();
     const { pct, page } = calcProgress(cfi, location);
     updateProgressDisplay(pct, page);
     if (saveDebounce) clearTimeout(saveDebounce);
@@ -1992,18 +2096,27 @@ export async function initEpubReader(bookData: Book): Promise<void> {
     document.getElementById("epub-next-btn")?.addEventListener("click", () => customPageNext());
   }
 
+  document.getElementById("pacer-btn")?.addEventListener("click", togglePacer);
+  document.getElementById("pacer-hint")?.addEventListener("click", () => pacer?.tapped());
+  document.addEventListener("keydown", onPacerKey);
+  setUpPacer();
+  if (state.prefs.pacer) refreshTarget();
+
   // ── Start UI hide timer ──
   showUI();
 
   // ── Auto-save + cleanup ──
   state.saveTimer = setInterval(() => saveProgress(bookData.id), 30_000);
-  const onHide = () => { if (document.hidden) { clock.pause(); saveProgress(bookData.id); } else clock.resume(); };
+  const onHide = () => { if (document.hidden) { pacer?.pause(); clock.pause(); saveProgress(bookData.id); } else clock.resume(); };
   document.addEventListener("visibilitychange", onHide);
   document.addEventListener("page:leave", () => {
     if (state.saveTimer) clearInterval(state.saveTimer);
     if (state.uiTimer) clearTimeout(state.uiTimer);
     if (pageSave) clearTimeout(pageSave);
     document.removeEventListener("visibilitychange", onHide);
+    document.removeEventListener("keydown", onPacerKey);
+    pacer?.stop();
+    pacer = null;
     clock.pause();
     saveProgress(bookData.id);
     state.bookId = 0;
