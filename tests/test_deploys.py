@@ -27,7 +27,7 @@ FAKES = {
     "npm": '[ "$1 $2" = "run build" ] && mkdir -p ../nginx/dist && cp public/sw.js index.html ../nginx/dist/; echo "npm $*" >> "$CALLS"; exit 0',
     "tailscale": '''case "$*" in
   "status --json") echo '{"Self": {"DNSName": "nas.example.", "UserID": 7}, "User": {"7": {"LoginName": "owner@example.com"}, "8": {"LoginName": "other@example.com"}}}' ;;
-  "serve status --json") echo "{\\"AllowFunnel\\": {\\"nas.example:443\\": true, \\"nas.example:8443\\": ${PUBLIC:-false}}}" ;;
+  "serve status --json") echo "{\\"AllowFunnel\\": {\\"nas.example:443\\": true, \\"nas.example:8443\\": ${PUBLIC:-false}, \\"nas.example:8444\\": ${PUBLIC:-false}}}" ;;
   *) echo "tailscale $*" >> "$CALLS" ;;
 esac''',
     # Knows of one running copy: the folder named in $RUNNING.
@@ -67,7 +67,7 @@ def nas(tmp_path):
         def deploy(self, where, running="", healthy=None, ok=True, args=(), **extra):
             if healthy:
                 self.fake("curl", f"echo '{json.dumps(healthy, separators=(',', ':'))}'")
-            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "ATTIC", "ACORN", "PUBLIC", "SUDO"))}
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TALLY", "CINEQUEUE", "BOOKWORM", "STRIDE", "ATTIC", "ACORN", "LATCHKEY", "PUBLIC", "SUDO"))}
             env.update(HOME=str(self.home), RUNNING=str(running), CALLS=str(self.calls),
                        PATH=os.pathsep.join([str(tmp_path / "bin"), str(Path(sys.executable).parent), env["PATH"]]))
             env.update(extra)
@@ -455,7 +455,7 @@ def test_acorn_new_copy_replaces_the_running_one_and_stays_private(nas):
             os.kill(pid, 15)
 
 
-@pytest.mark.parametrize("name", ["attic", "acorn"])
+@pytest.mark.parametrize("name", ["attic", "acorn", "latchkey"])
 def test_private_apps_will_not_start_in_the_open(nas, name):
     app = nas.copy(name, "one")
     nas.fake("tailscale", FAKES["tailscale"].replace("${PUBLIC:-false}", "true"))
@@ -464,6 +464,41 @@ def test_private_apps_will_not_start_in_the_open(nas, name):
     nas.fake("tailscale", FAKES["tailscale"].replace('"UserID": 7', '"UserID": 7, "Tags": ["tag:nas"]'))
     assert "whose NAS" in nas.deploy(app, ok=False)
     assert not (nas.home / f".{name}").exists()
+
+
+def test_latchkey_new_copy_keeps_the_vault_on_a_port_of_its_own(nas):
+    with socket.socket() as s:
+        if s.connect_ex(("127.0.0.1", 8350)) == 0:
+            pytest.skip("Latchkey is running here")
+    pytest.importorskip("fastapi")
+    if not shutil.which("curl"):
+        pytest.skip("no curl")
+    sys.path.insert(0, str(REPO / "stride"))
+    from stop_running import listeners
+    old, new, kept = nas.copy("latchkey", "old"), nas.copy("latchkey", "new"), nas.home / ".latchkey"
+
+    def vault(key):
+        headers = {"Sec-Fetch-Site": "same-origin", "Tailscale-User-Login": "owner@example.com"}
+        try:
+            return json.loads(urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:8350/{key}api/vault", headers=headers)).read())
+        except urllib.error.HTTPError as e:
+            return e.code
+    try:
+        said = nas.deploy(old)
+        key = (kept / "key").read_text().strip()
+        assert key not in said and "https://nas.example:8444/latchkey/" in said
+        # Pages at the same address and port can read each other, so nothing else may use this one.
+        assert f"tailscale serve --bg --https=8444 --set-path /latchkey http://127.0.0.1:8350/{key}" in nas.calls.read_text() and "funnel" not in nas.calls.read_text()
+        assert not [f for f in REPO.glob("*/deploy.sh") if f.parent.name != "latchkey" and "8444" in f.read_text()]
+        assert vault("") == 403 and vault(key + "/")["version"] == 0
+        with sqlite3.connect(str(kept / "latchkey.db")) as db:
+            db.execute("INSERT INTO vaults VALUES (7, 'x', '{}')")
+        nas.deploy(new)
+        pid, = listeners(8350)
+        assert Path(os.readlink(f"/proc/{pid}/cwd")) == new and vault(key + "/")["version"] == 7
+    finally:
+        for pid in listeners(8350):
+            os.kill(pid, 15)
 
 
 def test_tally_knows_a_copy_in_docker():
@@ -475,7 +510,7 @@ def test_tally_knows_a_copy_in_docker():
     assert container_of("0::/user.slice/session-1.scope\n") is None
 
 
-@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride", "attic", "acorn"])
+@pytest.mark.parametrize("app", ["tally-pwa", "cinequeue-pwa", "bookworm", "stride", "attic", "acorn", "latchkey"])
 def test_not_with_sudo(nas, app):
     """Run with sudo, they left files that belong to root, and git pull failed."""
     nas.fake("id", "echo 0")

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+<!-- A phone shows about the middle circle of this: centre 54, radius 36. -->
+<rect width="108" height="108" fill="#5c2a4d"/>
+<g transform="rotate(-45 54 54)">
+<path fill="#f0c879" fill-rule="evenodd" d="M38 40a14 14 0 1 0 0 28 14 14 0 0 0 0-28zm-4 9a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/>
+<path fill="#f0c879" d="M50 50h32v8h-4v8h-6v-8h-4v11h-6V58H50z"/>
+</g>
+</svg>

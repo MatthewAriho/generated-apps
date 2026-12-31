@@ -1,5 +1,5 @@
 // Draws every app's icon files from the .svg beside this. Needs Playwright:
-//   NODE_PATH=$(npm root -g) node icons/make.js
+//   NODE_PATH=$(npm root -g) node icons/make.js          (add a name for just one app)
 // After changing a drawing, also raise the ?v= on that app's icon addresses
 // (manifest, index.html, sw.js): phones only look again when the address is new.
 const fs = require("fs"), path = require("path");
@@ -13,13 +13,14 @@ const APPS = {
   stride: "stride/static",
   attic: "attic/static",
   acorn: "acorn/static",
+  latchkey: "latchkey/static",
   "tally-coin": "icons/tally-coin", // a spare; README.md says how to use it
 };
 
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
-  for (const [name, folder] of Object.entries(APPS)) {
+  for (const [name, folder] of Object.entries(APPS).filter(([n]) => !process.argv[2] || n === process.argv[2])) {
     const art = fs.readFileSync(path.join(__dirname, `${name}.svg`), "utf8");
     // Android cuts the maskable one to its own shape, so that fills the square.
     // The other is used as it is, so it's already round and closer in.

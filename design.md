@@ -1,7 +1,7 @@
 # Design
 
-How the apps in this repo look and behave. Tally, CineQueue, Bookworm, Stride, Attic and Acorn are
-one family: the same type, header, tabs, sheets, settings and messages. What differs
+How the apps in this repo look and behave. Tally, CineQueue, Bookworm, Stride, Attic, Acorn and
+Latchkey are one family: the same type, header, tabs, sheets, settings and messages. What differs
 is each app's colours and the one thing it draws. New apps join the family.
 
 `CLAUDE.md` covers routing, deploying and caching. The old KivyMD rules are in
@@ -11,17 +11,17 @@ is each app's colours and the one thing it draws. New apps join the family.
 
 ## 1. What is shared, and what is each app's own
 
-| | Tally | CineQueue | Bookworm | Stride | Attic | Acorn |
-|---|---|---|---|---|---|---|
-| Draws | Coins | Film frames | A worm on its way to an apple | A running track, one lap for the whole session | A house: a floor of boxes for each account, and the NAS as the attic above. Its tools hang on a pegboard | A tree for each market: a leaf is 5 of every 100 stocks, green if they’re in a rise |
-| For | What is safe to spend | Posters, and cards to swipe | How far through a book you are | When to switch, and whether you're getting faster | What fills your Google accounts, and what could go to the NAS | What the markets are doing, ideas with the case against them, and whether they work |
-| Colours | Its own, light and dark | Its own, light and dark | Eight themes, chosen in Settings | Its own, light and dark | Its own, light and dark | Its own, light and dark |
-| Code | `static/family.css`, `family.js` | the same two files | `src/styles/family.css`, `src/family.ts` | the same two files as Tally | the same two files as Tally | the same two files as Tally |
+| | Tally | CineQueue | Bookworm | Stride | Attic | Acorn | Latchkey |
+|---|---|---|---|---|---|---|---|
+| Draws | Coins | Film frames | A worm on its way to an apple | A running track, one lap for the whole session | A house: a floor of boxes for each account, and the NAS as the attic above. Its tools hang on a pegboard | A tree for each market: a leaf is 5 of every 100 stocks, green if they’re in a rise | A key: a tooth for each backup code, an outline once it’s used |
+| For | What is safe to spend | Posters, and cards to swipe | How far through a book you are | When to switch, and whether you're getting faster | What fills your Google accounts, and what could go to the NAS | What the markets are doing, ideas with the case against them, and whether they work | Passwords, authenticator keys and backup codes |
+| Colours | Its own, light and dark | Its own, light and dark | Eight themes, chosen in Settings | Its own, light and dark | Its own, light and dark | Its own, light and dark | Its own, light and dark |
+| Code | `static/family.css`, `family.js` | the same two files | `src/styles/family.css`, `src/family.ts` | the same two files as Tally | the same two files as Tally | the same two files as Tally | the same two files as Tally |
 
-- **`family.css` is one file in six places, and the copies must be identical.**
+- **`family.css` is one file in seven places, and the copies must be identical.**
   Change one and copy it to the others; Bookworm's `tests/test_design.py` fails
   if they differ. Anything only one app needs goes in that app's `style.css`.
-- `family.js` is the same in Tally, CineQueue, Stride, Attic and Acorn. Bookworm is written in
+- `family.js` is the same in Tally, CineQueue, Stride, Attic, Acorn and Latchkey. Bookworm is written in
   TypeScript, so it has the same pieces in `family.ts`.
 - Each app draws **one** thing, and it always shows something real: an amount, a
   film, a percentage. It is never decoration.
@@ -43,7 +43,7 @@ Every app sets these, and `family.css` uses nothing else:
 | `--snack`, `--snack-ink`, `--snack-act` | Messages, their text and their action |
 
 - Text has a contrast of at least 4.5:1 with whatever is behind it, in every theme.
-- Tally, CineQueue, Stride, Attic and Acorn follow the phone's light or dark setting. Bookworm has its
+- Tally, CineQueue, Stride, Attic, Acorn and Latchkey follow the phone's light or dark setting. Bookworm has its
   themes instead: Dark, Midnight, Ocean, Forest, Ember, Lavender, Light and Cream.
 - Never let colour say something alone. Put it in words too.
 - Inside a book, the bars follow the paper (white, sepia, black), not the theme.
@@ -130,7 +130,7 @@ started. Loading and failing have their own states; never leave a blank page.
 
 ## 8. The backend owns the logic
 
-ALL business logic lives in the **Python FastAPI backend**. The frontend is a thin
+ALL business logic lives in the **Python FastAPI backend** (except Latchkey’s locking, which the server must not see). The frontend is a thin
 rendering layer — it calls the API and displays results. Never move parsing,
 classification, validation, or data manipulation into JavaScript.
 
